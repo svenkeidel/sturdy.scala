@@ -3,7 +3,9 @@ package sturdy.language.bytecode.analyses
 import org.opalj.br.analyses.Project
 import org.opalj.br.{ArrayType, ClassFile, ClassType, Method, ReferenceType}
 import sturdy.data.{WithJoin, given}
+import sturdy.effect.EffectStack
 import sturdy.effect.allocation.{AAllocatorFromContext, Allocator}
+import sturdy.util.{Lazy, lazily}
 import sturdy.effect.callframe.{DecidableMutableCallFrame, JoinableDecidableCallFrame}
 import sturdy.effect.except.{Except, JoinedExcept}
 import sturdy.effect.failure.{CollectedFailures, Failure}
@@ -13,8 +15,7 @@ import sturdy.effect.symboltable.{DecidableSymbolTable, JoinableDecidableSymbolT
 import sturdy.fix.Fixpoint
 import sturdy.language.bytecode.Interpreter
 import sturdy.language.bytecode.abstractions
-import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, FieldAccessContext, FieldIdent, InvokeContext, Site, StaticMethodDeclaration, given}
-import sturdy.language.bytecode.analyses.ConstantAnalysis.JvmExceptAbstract
+import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exceptions, FieldAccessContext, FieldIdent, InvokeContext, Site, StaticMethodDeclaration, given}
 import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, given}
 import sturdy.language.bytecode.util.given
 import sturdy.values.arrays.ArrayOps
@@ -41,7 +42,7 @@ given CombineNullState[W <: Widening]: Combine[NullState, W] with
 case class PointsToRefValue(objects: Powerset[ObjectValue], arrays: Powerset[ArrayValue], nullState: NullState)
 
 // attempted 1-cfa points-to analysis implementation
-object CFAAnalysis extends Interpreter:
+object CFAAnalysis extends Interpreter, Exceptions:
   override type J[A] = WithJoin[A]
 
   // primitive types (currently unit)
@@ -69,8 +70,6 @@ object CFAAnalysis extends Interpreter:
   override type RefValue = Topped[PointsToRefValue]
 
   private type Exc = JvmExcept[Value]
-  override type ExcV = JvmExceptAbstract[Value]
-  override implicit val except: Except[Exc, ExcV, J] = JoinedExcept[Exc, ExcV]()
 
   override def topI32: I32 = ()
 
@@ -109,7 +108,8 @@ object CFAAnalysis extends Interpreter:
     override val jvV: WithJoin[Value] = implicitly
     override val joinAddr: WithJoin[AddrSet] = implicitly
     override val failure: Failure = CollectedFailures[BytecodeFailure]
-    override val except: Except[Exc, ExcV, J] = implicitly
+    private given Lazy[EffectStack] = lazily(effectStack)
+    override val except: Except[Exc, ExcV, J] = JoinedExcept[Exc, ExcV]()
     override val stack: DecidableOperandStack[Value] = JoinableDecidableOperandStack[Value]()
 
     override val objAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext(site => PowersetAddr(Addr.Object(site)))
@@ -129,11 +129,13 @@ object CFAAnalysis extends Interpreter:
     override val staticFieldTable: DecidableSymbolTable[Unit, FieldIdent, AddrSet] = JoinableDecidableSymbolTable[Unit, FieldName, AddrSet]()
 
     override def exceptionHandler(mth: Method)(using Fixed): Exc => Unit =
-      case JvmExcept.Jump(targetPC) =>
+      case JvmExcept.Jump(targetPC, state) =>
+        restoreExceptionState(state)
         enterMethod(targetPC, mth)
       case JvmExcept.Ret(_) =>
         throw UnsupportedOperationException("ret exceptions are not handled") // TODO
-      case JvmExcept.Return(_) =>
+      case JvmExcept.Return(_, state) =>
+        restoreExceptionState(state)
         ()
-      case JvmExcept.ThrowObject(exception) =>
+      case JvmExcept.ThrowObject(exception, _, _) =>
         ??? // TODO

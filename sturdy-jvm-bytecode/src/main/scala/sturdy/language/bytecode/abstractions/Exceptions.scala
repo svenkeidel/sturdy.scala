@@ -1,39 +1,50 @@
 package sturdy.language.bytecode.abstractions
 
-import sturdy.data.{CombineOption, *}
-import sturdy.data.MayJoin.WithJoin
-import sturdy.values.{Combine, MaybeChanged, Powerset, Widening}
-import sturdy.values.exceptions.Exceptional
-import sturdy.language.bytecode.generic.JvmExcept
+import sturdy.data.{*, given}
+import sturdy.effect.EffectStack
+import sturdy.language.bytecode.Interpreter
+import sturdy.language.bytecode.generic.{FixIn, JvmExcept}
+import sturdy.util.Lazy
+import sturdy.values.{Finite, Join, Widen}
+import sturdy.values.exceptions.{Exceptional, ExceptionalByTarget}
 
-trait Exceptions:
-  case class JvmExceptAbstract[V](jumps: Powerset[Int],
-                                  rets: Option[V],
-                                  returns: Option[V],
-                                  throwObjects: Option[V])
+// targets of abstract exceptions: exceptions with the same target are joined
+enum ExceptionTarget:
+  case Jump(pc: Int)
+  case Return
+  // the pc of the instruction that raised the exception
+  case Throw(pc: Int)
 
-  given exceptionalJvm[V]: Exceptional[JvmExcept[V], JvmExceptAbstract[V], WithJoin] with
-    override def exception(exc: JvmExcept[V]): JvmExceptAbstract[V] = exc match
-      case JvmExcept.Jump(pc) => JvmExceptAbstract(Powerset(pc), None, None, None)
-      case JvmExcept.Ret(pc) => JvmExceptAbstract(Powerset(), Some(pc), None, None)
-      case JvmExcept.Return(returnValue) => JvmExceptAbstract(Powerset(), None, Some(returnValue), None)
-      case JvmExcept.ThrowObject(exception) => JvmExceptAbstract(Powerset(), None, None, Some(exception))
+// there are finitely many targets per program (jump targets and pcs), which permits widening the map of targets pointwise
+given Finite[ExceptionTarget] with {}
 
+// Abstract exceptions for JVM interpreters, analogous to ExceptionByTarget of the WebAssembly analyses:
+// an abstract exception maps each target to the joined value and the joined effect state (see JvmExcept)
+// of all exceptions with this target.
+trait Exceptions extends Interpreter:
+  final type ExcV = Map[ExceptionTarget, ExceptionState]
 
-    override def handle[A](e: JvmExceptAbstract[V])(f: JvmExcept[V] => A): WithJoin[A] ?=> A =
-      val computations =
-        e.jumps.set.map(pc => f(JvmExcept.Jump(pc))) ++
-        e.rets.map(v => f(JvmExcept.Ret(v))) ++
-        e.returns.map(v => f(JvmExcept.Return(v))) ++
-        e.throwObjects.map(v => f(JvmExcept.ThrowObject(v)))
+  // value is the return value or the thrown object, Void for jumps
+  case class ExceptionState(value: Value, effectState: Any)
 
-      mapJoin(computations, identity)
+  given JoinExceptionState(using lazyEffectStack: Lazy[EffectStack], joinValue: Join[Value]): Join[ExceptionState] =
+    (state1, state2) =>
+      lazyEffectStack.value.joinOut[Value](FixIn.Exception)((state1.value, state1.effectState), (state2.value, state2.effectState)).map(ExceptionState.apply)
 
-  given CombineJvmExceptAbstract[V, W <: Widening](using Combine[V, W]): Combine[JvmExceptAbstract[V], W] with
-    override def apply(v1: JvmExceptAbstract[V], v2: JvmExceptAbstract[V]): MaybeChanged[JvmExceptAbstract[V]] =
-      for
-        jumps <- MaybeChanged(v1.jumps ++ v2.jumps, v1.jumps)
-        rets <- CombineOption(v1.rets, v2.rets)
-        returns <- CombineOption(v1.returns, v2.returns)
-        throwObjects <- CombineOption(v1.throwObjects, v2.throwObjects)
-      yield JvmExceptAbstract(jumps, rets, returns, throwObjects)
+  given WidenExceptionState(using lazyEffectStack: Lazy[EffectStack], widenValue: Widen[Value]): Widen[ExceptionState] =
+    (state1, state2) =>
+      lazyEffectStack.value.widenOut[Value](FixIn.Exception)((state1.value, state1.effectState), (state2.value, state2.effectState)).map(ExceptionState.apply)
+
+  given Exceptional[JvmExcept[Value], ExcV, WithJoin] = ExceptionalByTarget[JvmExcept[Value], ExceptionTarget, ExceptionState](
+    {
+      case JvmExcept.Jump(pc, state) => (ExceptionTarget.Jump(pc), ExceptionState(Value.Void, state))
+      case JvmExcept.Return(v, state) => (ExceptionTarget.Return, ExceptionState(v, state))
+      case JvmExcept.ThrowObject(v, pc, state) => (ExceptionTarget.Throw(pc), ExceptionState(v, state))
+      case JvmExcept.Ret(_) => throw UnsupportedOperationException("unsupported instruction: ret")
+    },
+    {
+      case (ExceptionTarget.Jump(pc), st) => JvmExcept.Jump(pc, st.effectState)
+      case (ExceptionTarget.Return, st) => JvmExcept.Return(st.value, st.effectState)
+      case (ExceptionTarget.Throw(pc), st) => JvmExcept.ThrowObject(st.value, pc, st.effectState)
+    }
+  )

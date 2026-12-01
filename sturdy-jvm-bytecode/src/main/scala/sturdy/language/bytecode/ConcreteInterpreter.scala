@@ -1,11 +1,12 @@
 package sturdy.language.bytecode
 
 import org.opalj.br.*
+import org.opalj.br.instructions.Instruction
 import org.opalj.br.analyses.Project
 import sturdy.data.{*, given}
 import sturdy.effect.allocation.{Allocator, CAllocatorIntIncrement}
 import sturdy.effect.callframe.ConcreteCallFrame
-import sturdy.effect.except.{ConcreteExcept, Except}
+import sturdy.effect.except.{ConcreteExcept, ConcreteSturdyException, Except}
 import sturdy.effect.failure.{ConcreteFailure, Failure}
 import sturdy.effect.operandstack.ConcreteOperandStack
 import sturdy.effect.store.{CStore, Store}
@@ -13,7 +14,7 @@ import sturdy.effect.symboltable.ConcreteSymbolTable
 import sturdy.fix
 import sturdy.fix.ConcreteFixpoint
 import sturdy.language.bytecode.abstractions.{ArrayOpContext, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Site, StaticMethodDeclaration, getIdent}
-import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveInterfaceMethod, resolveMethod, selectInterfaceMethod, selectSpecialMethod, selectVirtualMethod}
+import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveMethod, selectMethodForInvocation}
 import sturdy.language.bytecode.generic.*
 import sturdy.language.bytecode.util.ClassTypeValues
 import sturdy.values.arrays.*
@@ -56,7 +57,6 @@ object ConcreteInterpreter extends Interpreter:
 
   override type ExcV = JvmExcept[Value]
 
-  override implicit val except: Except[JvmExcept[Value], ExcV, J] = ConcreteExcept[ExcV]()
 
   override def topI32: Int = throw UnsupportedOperationException()
 
@@ -151,42 +151,15 @@ object ConcreteInterpreter extends Interpreter:
 
     override def invokeMethod(context: InvokeContext)(staticMethod: StaticMth, obj: RefValue, args: Seq[Value])(invoke: (RefValue, Mth, Seq[Value]) => Value): Value = obj match
       case RefValue.Null => throwClass(context._1)(ClassType.NullPointerException)
-      case RefValue.Object(_, cf, _) => context match
-        case (site, InvokeType.Interface, callingClass) =>
-          if !project.classHierarchy.isSubtypeOf(cf.thisType, staticMethod.declaringClass) then
-            throwClass(context._1)(ClassTypeValues.IncompatibleClassChangeError)
-          val resolvedMethod = resolveInterfaceMethod(staticMethod, callingClass.thisType)(using throwClass(context._1))
-          val selectedMethod = selectInterfaceMethod(resolvedMethod, cf)(using throwClass(context._1))
-          // java 6 requires the method to be public; later versions allow private as well
-          if !selectedMethod.isPublic /* && !selectedMethod.isPrivate */ then
-            throwClass(context._1)(ClassTypeValues.IllegalAccessError)
-          if selectedMethod.isAbstract then
-            throwClass(context._1)(ClassTypeValues.AbstractMethodError)
-          invoke(obj, selectedMethod, args)
+      case RefValue.Object(_, cf, _) =>
+        invoke(obj, selectMethodForInvocation(context._2, staticMethod, cf, context._3)(using throwClass(context._1)), args)
 
-        case (site, InvokeType.Virtual, callingClass) =>
-          val resolvedMethod = resolveMethod(staticMethod, callingClass.thisType)(using throwClass(context._1))
-          if resolvedMethod.isStatic then
-            throwClass(context._1)(ClassTypeValues.IncompatibleClassChangeError)
-          val selectedMethod = selectVirtualMethod(resolvedMethod, cf)(using throwClass(context._1))
-          if selectedMethod.isAbstract then
-            throwClass(context._1)(ClassTypeValues.AbstractMethodError)
-          invoke(obj, selectedMethod, args)
-
-        // java 6 does not care whether the method is an interface call
-        case (site, InvokeType.Special(_), callingClass) =>
-          val resolvedMethod = resolveMethod(staticMethod, callingClass.thisType)(using throwClass(context._1))
-          if resolvedMethod.isConstructor && resolvedMethod.classFile.thisType != staticMethod.declaringClass then
-            throwClass(context._1)(ClassTypeValues.NoSuchMethodError)
-          if resolvedMethod.isStatic then
-            throwClass(context._1)(ClassTypeValues.IncompatibleClassChangeError)
-          val selectedMethod = selectSpecialMethod(resolvedMethod, cf, context._3)(using throwClass(context._1))
-          if selectedMethod.isAbstract then
-            throwClass(context._1)(ClassTypeValues.AbstractMethodError)
-          invoke(obj, selectedMethod, args)
-
-      case _ =>
-        throw IllegalStateException(s"attempted to invoke on array $obj") // vm spec doesn't cover this case
+      // arrays only have the methods of java.lang.Object (JLS §10.7), most importantly clone and getClass
+      case RefValue.Array(_, _, _, _) =>
+        val resolvedMethod = resolveMethod(staticMethod.copy(declaringClass = ClassType.Object), context._3.thisType)(using throwClass(context._1))
+        if resolvedMethod.isStatic then
+          throwClass(context._1)(ClassTypeValues.IncompatibleClassChangeError)
+        invoke(obj, resolvedMethod, args)
 
     override def makeNull(): RefValue = RefValue.Null
 
@@ -258,6 +231,12 @@ object ConcreteInterpreter extends Interpreter:
       !this.equ(v1, v2)
 
   class Instance(proj: Project[URL], initStore: Map[Addr, Value]) extends GenericInstance:
+    // output written to System.out and System.err by the interpreted program
+    val stdout: StringBuilder = StringBuilder()
+    val stderr: StringBuilder = StringBuilder()
+    // whether output of the interpreted program should also be printed to the console
+    var echoOutput: Boolean = false
+
     val newFrameData: FrameData = 0
     val args: List[Value] = List()
 
@@ -315,26 +294,120 @@ object ConcreteInterpreter extends Interpreter:
 
     override val fixpoint: ConcreteFixpoint[FixIn, FixOut] = ConcreteFixpoint[FixIn, FixOut]
 
-    override def exceptionHandler(mth: Method)(using Fixed): JvmExcept[ConcreteInterpreter.Value] => Unit =
-      case JvmExcept.Jump(targetPC) =>
-        enterMethod(targetPC, mth)
+    // the concrete interpreter does not need a fixpoint for jumps. instead of entering the jump target recursively
+    // (which consumes stack space for every loop iteration), jumps are executed in a loop.
+    override def enterMethod(startPC: Int, mth: Method)(using Fixed): Unit =
+      var next = startPC
+      while next >= 0 do
+        val pc = next
+        next = -1
+        except.tryCatch {
+          runBody(pc, mth)
+        } {
+          case JvmExcept.Jump(targetPC, state) =>
+            restoreExceptionState(state)
+            next = targetPC
+          case exc => handleExcept(mth, exc)(next = _)
+        }
+
+    override def exceptionHandler(mth: Method)(using Fixed): JvmExcept[ConcreteInterpreter.Value] => Unit = exc =>
+      handleExcept(mth, exc)(enterMethod(_, mth))
+
+    private def handleExcept(mth: Method, exc: JvmExcept[Value])(continueAt: Int => Unit): Unit = exc match
+      case JvmExcept.Jump(targetPC, state) =>
+        restoreExceptionState(state)
+        continueAt(targetPC)
       case JvmExcept.Ret(_) =>
-        ??? // TODO
-      case JvmExcept.Return(_) =>
-        ()
-      case JvmExcept.ThrowObject(exception) =>
-        // otherwise, handle the exception
-        val currPC = frame.data
-        val body = mth.body.get
-        val handler = body.exceptionHandlersFor(currPC)
-          // try to find handler for exception; get is safe to use since finally handlers are not included
-          .find(handlerException => bytecodeOps.typeOps.ifInstanceOf(exception, handlerException.catchType.get)(true)(false))
-          // try to find finally clause to invoke if no handler was found
-          .orElse(body.handlersFor(currPC).find(_.catchType.isEmpty))
-          .getOrElse:
-            // no handler found, throw the exception again
-            stack.clearCurrentOperandFrame()
-            except.throws(JvmExcept.ThrowObject(exception))
-        // handler has been found
-        stack.push(exception)
-        enterMethod(handler.handlerPC, mth)
+        throw UnsupportedOperationException("unsupported instruction: ret")
+      case JvmExcept.Return(_, state) =>
+        restoreExceptionState(state)
+      case JvmExcept.ThrowObject(exception, pc, state) =>
+        restoreExceptionState(state)
+        // the first handler in the exception table that covers the pc and matches the exception's class (JVM spec §2.10)
+        val handler = activeExceptionHandlers(mth, pc).find: h =>
+          h.catchType.forall(catchType => bytecodeOps.typeOps.ifInstanceOf(exception, catchType)(true)(false))
+        // the operand stack is cleared both when the exception is caught and when the frame is left
+        stack.clearCurrentOperandFrame()
+        handler match
+          case Some(h) =>
+            stack.push(exception)
+            continueAt(h.handlerPC)
+          case None =>
+            throwObject(exception, pc)
+
+    // the methods currently being executed, used for debugging
+    val callStack: scala.collection.mutable.Stack[Method] = scala.collection.mutable.Stack()
+    // the call stack at the point where the interpreter failed (not set for exceptions of the interpreted program)
+    var failureCallStack: List[Method] = List()
+
+    override def invoke(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Value =
+      callStack.push(mth)
+      try super.invoke(mth, args)
+      catch
+        case e: ConcreteSturdyException[?] => throw e
+        case e: Throwable =>
+          if failureCallStack.isEmpty then failureCallStack = callStack.toList
+          throw e
+      finally callStack.pop()
+
+    // models of native methods and of JDK methods that rely on VM initialization
+    lazy val natives: ConcreteNatives = ConcreteNatives(this)
+
+    override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
+      natives.invoke(mth, args)
+
+    override protected def classInitialized(classType: ClassType)(using Fixed, Site): Unit =
+      natives.classInitialized(classType)
+
+    override protected def requiresInitialization(classType: ClassType): Boolean =
+      !natives.modeledClasses.contains(classType.fqn)
+
+    // class objects are unique per type
+    private val classObjects = scala.collection.mutable.Map[Type, Value]()
+    private val classObjectTypes = scala.collection.mutable.Map[Addr, Type]()
+
+    override def classObject(t: Type)(using site: Site): Value =
+      classObjects.get(t) match
+        case Some(obj) => obj
+        case None =>
+          val componentObj = t match
+            case at: ArrayType => Some(classObject(at.componentType))
+            case _ => None
+          val obj = createObject(ClassType.Class)
+          val classCF = getClassFile(ClassType.Class)
+          componentObj.foreach(objectOps.setField(site, classCF)(obj, FieldIdent.ClassComponentType, _))
+          classObjects += t -> obj
+          obj.asRef(using failure) match
+            case RefValue.Object(oid, _, _) => classObjectTypes += oid -> t
+            case _ => ()
+          obj
+
+    // the type represented by a class object
+    def typeOfClassObject(v: Value): Type = v.asRef(using failure) match
+      case RefValue.Object(oid, _, _) =>
+        classObjectTypes.getOrElse(oid, throw IllegalArgumentException(s"not a class object: $v"))
+      case RefValue.Null => throwClass(Site.External)(ClassType.NullPointerException)
+      case other => throw IllegalArgumentException(s"not a class object: $other")
+
+    // constant method handles
+    val methodHandles: scala.collection.mutable.Map[Addr, MethodHandle] = scala.collection.mutable.Map()
+
+    override def methodHandleObject(handle: MethodHandle)(using site: Site): Value =
+      val obj = createObject(ClassType("java/lang/invoke/MethodHandle"))
+      obj.asRef(using failure) match
+        case RefValue.Object(oid, _, _) => methodHandles += oid -> handle
+        case _ => ()
+      obj
+
+    // records the call stacks where the JVM raised the last exceptions, for debugging
+    var vmExceptionCallStacks: List[(ClassType, List[Method])] = List()
+
+    override def createThrowable(c: ClassType, message: Option[String])(using site: Site): Value =
+      vmExceptionCallStacks = ((c, callStack.toList) :: vmExceptionCallStacks).take(5)
+      super.createThrowable(c, message)
+
+    // string literals and interned strings
+    val internedStrings: scala.collection.mutable.Map[String, Value] = scala.collection.mutable.Map()
+
+    override def internString(value: String)(create: => Value): Value =
+      internedStrings.getOrElseUpdate(value, create)

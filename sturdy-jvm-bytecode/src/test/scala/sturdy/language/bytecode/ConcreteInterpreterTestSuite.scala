@@ -210,7 +210,7 @@ abstract class ConcreteInterpreterTestSuite extends AnyFunSuite with Matchers wi
       case CFailureException(concreteInterpreter.AbortEval.Native(m), _) => fail(s"[$caseName] native method encountered: $m")
       case e: UnsupportedOperationException if e.getMessage.contains("unsupported instruction") => fail(s"[$caseName] " + e.getMessage)
       case ConcreteSturdyException(e) => e match
-        case JvmExcept.ThrowObject(exception: ConcreteInterpreter.Value) =>
+        case JvmExcept.ThrowObject(exception: ConcreteInterpreter.Value, _, _) =>
           exception.asRef(using concreteInterpreter.failure) match
             case ConcreteInterpreter.RefValue.Object(_, cls, _) => assert(cls.thisType == expectedException)
             case refValue => fail(s"unexpected object thrown: $refValue")

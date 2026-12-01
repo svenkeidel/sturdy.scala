@@ -1,0 +1,244 @@
+# Analyzing real Java programs
+
+This document describes what was missing in the JVM bytecode interpreters (branch `jvm-2`) to execute and analyze
+real Java programs, what was added for each feature, how the features are tested, and which parts of the existing
+code were problematic.
+
+## Test setup
+
+* `src/test/java/sturdy/language/bytecode/programs/*.java`: 18 Java programs, each exercising a group of features
+  (see the table below). Every program has a `main` method that prints its results.
+* `RealProgramsConcreteTest` runs every program on the real JVM (`java` of the JDK that runs the tests) and with the
+  `ConcreteInterpreter`, and compares the printed output **character by character**. The JDK class library is not
+  stubbed: the interpreter executes the bytecode of the JDK 21 classes (`java.util.HashMap`, streams, `StringBuilder`, ...).
+* `ConstantAnalysisTest` analyzes 35 methods of `AnalysisTargets.java` with the constant analysis. For each method it
+  checks soundness (the result of the concrete interpreter is described by the abstract result) and, for 18 methods,
+  precision (the analysis computes the exact constant).
+* `ConstantAnalysisProgramsTest` runs the constant analysis on the `main` method of every program and checks that it
+  terminates without crashing.
+
+Results: all 18 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
+is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 17 of the 18 programs
+within the 60 s budget (`ExpressionEvaluator`, a recursive-descent parser, exceeds it and is reported as canceled).
+The pre-existing tests `test`, `NewTest`, `FullProgramTest` and `AbstractInterpreterTest` pass as well.
+
+All 18 programs produce exactly the same output in the concrete interpreter as on the JVM. Before these changes,
+every one of them failed (most of them at the first `System.out.println`).
+
+| Program | Features |
+|---|---|
+| `WideLocals` | `long`/`double` arguments and locals (two local variable slots) |
+| `Loops` | loops with 200 000 iterations, labeled `continue`, `do`/`while` |
+| `Recursion` | deep recursion (depth 2000), mutual recursion, Ackermann |
+| `Exceptions` | custom exceptions, nested `try`/`catch`/`finally`, exceptions raised by the JVM, multi-catch, rethrow with cause |
+| `Synchronized` | `synchronized` blocks and methods, `StringBuffer`, null monitors |
+| `Strings` | literals, interning, `equals`/`hashCode`, string `switch`, concatenation, `StringBuilder`, `split`, `join`, Unicode |
+| `Numbers` | integer/floating point semantics, conversions, `Math`, `Integer`/`Long`/`Double` utilities, `parseDouble` |
+| `StaticInit` | initialization order of classes, compile-time constants, static initializers |
+| `ArraysTest` | `clone`, multi-dimensional arrays, `Arrays.sort/toString/copyOf/binarySearch`, `System.arraycopy`, `ArrayStoreException`, array classes |
+| `ObjectOriented` | interfaces with default methods, abstract classes, `super` calls, enums, records, inner and anonymous classes, `getClass().getSimpleName()` |
+| `Lambdas` | lambdas, captured variables, method references (static, bound, unbound, constructor), `java.util.function` |
+| `Generics` | generic classes and methods, `Optional`, `Comparator` combinators |
+| `Collections` | `ArrayList`, `HashMap`, `TreeMap`, `HashSet`, `ArrayDeque`, `LinkedList`, `PriorityQueue`, autoboxing, iterators |
+| `ExpressionEvaluator` | tokenizer, recursive-descent parser and evaluator using sealed interfaces, records and pattern matching `instanceof` |
+| `Simulation` | private/static interface methods, varargs, switch expressions, custom `Iterable`, nested classes accessing private members, text blocks |
+| `RandomAndAtomics` | `java.util.Random`, `AtomicInteger`/`AtomicLong`/`AtomicReference`, `Collections.shuffle` |
+| `Streams` | `IntStream`, `Stream`, `Collectors` (`groupingBy`, `joining`, `counting`), `sorted`, `iterate` |
+| `AnalysisTargets` | targets for the constant analysis |
+
+## Missing features and what was added
+
+### 1. Method invocation: local variable layout
+
+**Missing:** `invoke` stored the arguments in consecutive local variable slots and appended one slot per entry of the
+local variable table (which is usually absent). Values of type `long` and `double` occupy two slots (JVMS §2.6.1), so
+every method with a `long`/`double` parameter that is followed by another parameter read the wrong local.
+
+**Added:** `initialLocals` lays out the arguments according to their computational type and fills the frame up to
+`max_locals`. It also checks that the number of arguments matches the descriptor.
+
+### 2. Control flow: loops and instruction lookup
+
+**Missing:** Jumps are modeled as exceptions; the exception handler entered the jump target by a recursive call.
+In the concrete interpreter every loop iteration therefore consumed several JVM stack frames, and loops with a few
+thousand iterations crashed with a `StackOverflowError`. In addition, every instruction was looked up with a linear
+scan of the method body.
+
+**Added:** `runBody` indexes the instruction array directly. The concrete interpreter overrides `enterMethod` and
+executes jumps in a loop (it does not need the fixpoint for jumps). The abstract interpreters keep the recursive
+structure, which the fixpoint algorithm needs to detect loops.
+
+### 3. Exceptions
+
+**Missing / wrong:**
+* exception handlers were tried in the wrong order: all typed handlers before any `finally` handler, while the JVM
+  tries them in exception table order (§2.10). This broke `try`/`finally` nested in `try`/`catch`;
+* the operand stack was not cleared when an exception was caught;
+* exceptions raised by the JVM (e.g., `ArithmeticException`) had no message and an inconsistent `Throwable.cause`;
+* exceptions thrown by static initializers were always replaced by an `ExceptionInInitializerError` without cause
+  (§5.5 step 11: errors are rethrown, other exceptions become the cause);
+* `Throwable.fillInStackTrace` was matched by name and returned an `int`;
+* the abstract `JoinedExcept` collects exceptions and handles them after the evaluation of the current block, at which
+  point `frame.data` no longer contains the pc that raised the exception. Abstract handler lookup was therefore unsound.
+
+**Added:** handler lookup in table order (`activeExceptionHandlers`), clearing of the operand stack, `createThrowable`
+with messages and initialized cause, correct initialization errors, and `JvmExcept.ThrowObject(exception, pc)`: the
+pc is part of the exception, and `invoke` re-tags exceptions that leave a callee with the pc of the call site.
+
+### 4. `monitorenter`/`monitorexit`
+
+**Missing:** both instructions threw `UnsupportedOperationException`, so every `synchronized` block failed – also the
+ones inside the JDK (e.g., `StringBuffer`, `Throwable.printStackTrace`).
+
+**Added:** the interpreter is single-threaded, so acquiring a monitor always succeeds; only `null` monitors raise a
+`NullPointerException`.
+
+### 5. Strings
+
+**Missing:** string literals were created with a `char[]` value, although Java 9+ uses compact strings (a `byte[]` plus
+a `coder`, JEP 254), so every string method of the JDK operated on inconsistent objects. Literals were not interned
+(`"a" == "a"` was `false`, which breaks string `switch`). Instance objects also contained the *static* fields of their
+class.
+
+**Added:** `createStringObj` creates LATIN1 or UTF16 strings (UTF16 byte order is fixed by modeling
+`StringUTF16.isBigEndian`), `internString` interns literals in the concrete interpreter, `String.intern` is modeled,
+and objects contain only instance fields.
+
+### 6. `invokedynamic`
+
+**Missing:** `invokedynamic` was unsupported. javac uses it for lambdas, method references, string concatenation and
+records.
+
+**Added:** OPAL already rewrites these `invokedynamic` instructions into ordinary bytecode when it loads class files
+(lambdas become synthetic proxy classes, string concatenation uses `StringBuilder`, records use constant method
+handles). What was missing to execute the rewritten code:
+* the proxy classes invoke the private synthetic lambda bodies (access control),
+* the proxies use `invokespecial` on private interface methods without the interface flag (method resolution),
+* `ldc` of method handles and `MethodHandle.invokeWithArguments` (records),
+* OPAL's record `toString` uses the binary name (`Outer$Point[...]`) instead of the simple name (`Point[...]`);
+  the interpreter corrects the constant.
+
+Remaining `invokedynamic` instructions (e.g., pattern-matching `switch` with `SwitchBootstraps.typeSwitch`) raise a
+clear `UnsupportedOperationException`.
+
+### 7. Linking: Java 8/11 semantics
+
+**Missing:** method resolution and selection followed the Java 6 specification:
+* default methods of interfaces were never selected (`AbstractMethodError`), and resolution did not search
+  superinterfaces of classes or transitive superinterfaces of interfaces (breaks streams and most of `java.util`);
+* private members of nestmates (inner classes, Java 11) were inaccessible;
+* `invokevirtual`/`invokeinterface` of private methods (nestmates) performed virtual selection;
+* `invokespecial` of private methods of the current class searched the superclass;
+* signature-polymorphic methods (`MethodHandle`, `VarHandle`) could not be resolved;
+* `putstatic` used its own field lookup instead of field resolution, and `getstatic` initialized the referenced class
+  instead of the declaring class (§5.5).
+
+**Added:** maximally-specific superinterface methods (§5.4.3.3, §5.4.6), nest-based access control, Java 11 selection
+rules, `selectMethodForInvocation` (shared by the concrete interpreter and the constant analysis), signature-polymorphic
+resolution, and field resolution for `putstatic`/`getstatic`.
+
+### 8. Native methods and VM-initialized state
+
+**Missing:** natives were matched by **name only** (any method called `isArray`, `getModifiers`, `println`, `print`
+was intercepted), most of them were `???`, `System.arraycopy` was `???`, and `println` printed the internal
+representation of its argument. The JDK relies on state that the VM initializes during startup
+(`System.initPhase1`): `System.out` was `null`.
+
+**Added:** `invokeModel` is a hook of the generic interpreter for models of methods. `ConcreteNatives` identifies
+methods by class, name and descriptor and models:
+* `System.out`/`System.err` (output is collected in `Instance.stdout`/`stderr`), `System.arraycopy`,
+  `identityHashCode`, `nanoTime`, system properties (empty), `lineSeparator`;
+* `Object.hashCode/getClass/clone` (also for arrays), canonical `Class` objects (one per type, also for `ldc`) and the
+  `Class` natives used by the JDK (`isArray`, `isInstance`, `getSuperclass`, `getName`, `getSimpleName`,
+  `getEnumConstantsShared`, ...), `reflect.Array.newArray`, `Reflection.getCallerClass`, `Class.getDeclaredField`;
+* `jdk.internal.misc.Unsafe` field/array access with artificial offsets (`UnsafeModel`), `VarHandle`s for fields and
+  array elements (`VarHandleModel`), `MethodHandles.lookup`;
+* `StrictMath` (delegated to the host JVM), float/double bit conversions, `CDS`, `VM`, `SharedSecrets`,
+  `ArraysSupport.vectorizedMismatch`, `Thread.currentThread`.
+
+The static initializers of the method handle infrastructure are not executed (`requiresInitialization`).
+
+### 9. Arrays and objects
+
+**Missing:** methods could not be invoked on arrays (`array.clone()`, used by every `enum`'s `values()`), all
+sub-arrays of `multianewarray` were the same object, and `ldc` of a class created a new object every time.
+
+**Added:** arrays have the methods of `java.lang.Object` (JLS §10.7), `createMultiArray` creates separate sub-arrays,
+canonical class objects.
+
+### 10. The constant analysis
+
+**Missing:** `ConstantAnalysis` crashed on the first jump (`exceptionHandler = ???`); `getField`, `invokeMethod`,
+`ifInstanceOf`, `typeOf` of null, arrays with unknown size and the join of two objects were `???` or returned `Top`
+for identical objects. `JvmExceptAbstract.handle` evaluated the handlers of all pending exceptions eagerly one after
+another and only joined their values, so the effects of one branch (operand stack, locals, heap) leaked into the next.
+`CFAAnalysis` is a stub.
+
+**Unsound effect handling of abstract jumps, returns and exceptions:** sturdy's computation joiners keep only the
+effect state of the branch that continues when the other branch throws, and `JoinedExcept` only stores exception
+*values*. Since jumps and returns are exceptions, the state of a branch that jumps was replaced by the state of the
+branch that falls through. For `int y = 0; if (x != 3) { y = 1; } return y;` with unknown `x`, the analysis
+reported `y == 1` (the concrete result is 0).
+
+The fix follows the WebAssembly interpreter: `JvmExcept.Jump`, `Return` and `ThrowObject` carry the effect state at
+the throw, which the generic interpreter captures with `effectStack.getOutState(FixIn.Exception)` (the effects of
+`FixIn.Exception` are the operand stack, the locals, the store and the static fields). Every handler continues in the
+state of its exception with `effectStack.setOutState(FixIn.Exception, state)`. The abstract exception domain is
+`ExceptionalByTarget` (`abstractions/Exceptions.scala`): exceptions with the same target (jump target, return, or pc
+that raised an exception) are joined, including their effect states, using `joinOut`/`widenOut` of the effect stack.
+When an exception leaves a callee, it keeps the callee's heap but gets the caller's operand stack and locals. For the
+concrete interpreter the effects are stateless, so the captured state is `()`.
+
+The switch instructions had a related problem: `tableswitch` assigned the target to a variable inside joined branches
+and jumped once afterwards, and both switches compared abstract values with `==`. Now every case is a branch with
+its own jump.
+Additionally, abstract basic blocks end before control-flow join points (`endsBlockBefore`), so the states of all
+paths are joined there instead of analyzing the rest of the method once per path.
+
+**Added:** a new reference domain: a reference is a set of abstract objects and arrays (identified by allocation
+site), plus flags for "may be null" and "may be unknown". Field accesses, virtual calls (dispatch on each possible
+receiver class), array operations (one summary element per array, bounds checks with constant lengths/indices),
+`instanceof`, reference equality and exception dispatch (each abstract exception goes to the first matching handler)
+are implemented on this domain. Heap updates are weak. Handlers are applied lazily per exception target.
+Library (JDK) and native methods are not analyzed: they return an unknown value and are assumed not to modify the
+analyzed program's state; static initializers of library classes are not executed.
+
+## Problematic existing code
+
+* **Jumps as recursive calls** (concrete interpreter): see 2. The design is needed for the abstract fixpoint, but the
+  concrete interpreter should not pay for it; it now overrides `enterMethod`.
+* **`JoinedExcept` + `frame.data`**: deferred exception handling and per-frame mutable "current pc" do not fit
+  together; the pc is now part of `ThrowObject`.
+* **Eager `handle` in `Exceptions.scala`** and **stateless abstract exceptions**: unsound for abstract interpreters,
+  see 10. Every sturdy language that models control flow with `JoinedExcept` has to capture the effect state in the
+  exception; the JVM interpreters now do this the same way as the WebAssembly interpreter. The redundant object-level
+  `except` of `Interpreter` was removed, since the abstract exceptions need the effect stack of an instance.
+* **Name-based native dispatch** (`GenericInterpreterNativeMethods`): matched user methods with the same names and
+  was mostly unimplemented. It was removed in favor of `invokeModel`/`ConcreteNatives`.
+* **Java 6 linking**: modern class files (version ≥ 52) need Java 8/11 semantics; the Java 24 variant in
+  `algorithms/java24` is unused and incomplete. The used algorithms in `algorithms/java6` were updated in place (and
+  should probably be renamed).
+* **Separate allocators sharing one store** (concrete interpreter): `objAlloc`, `arrayAlloc`, ... are independent
+  counters over the same address space `(Site, Int)`. Object ids and array ids collide (harmless today, since they are
+  only compared within their kind), which is fragile.
+* **Value-level performance**: the concrete store is an immutable `Map` keyed by `(Site, Int)` whose hash includes
+  OPAL `Method` objects, every instruction allocates a `FixIn`, field accesses resolve the field every time. Programs
+  with millions of instructions take seconds; a mutable store and caching of resolution results would help.
+* **`TypeOps.ifInstanceOf[A]`** has no `Join[A]`, so abstract interpreters cannot join the two branches. The generic
+  interpreter now only uses it to compute an `int` (0/1) and branches on that value.
+* **Test suites depending on missing resources**: `FullConcreteSuite`/`FullAbstractSuite` expect test cases in
+  `src/test/resources`, which are not in the repository. `FullProgramTest` invoked `main` without its argument.
+
+## Limitations and next steps
+
+* Concrete interpreter: no threads, no class loading/reflection beyond the modeled natives, no `String.format`
+  (needs `Formatter`, regular expressions and locale data), no system properties, no files/IO, no pattern-matching
+  `switch` (`invokedynamic` with `SwitchBootstraps`).
+* Constant analysis: performance – recursive methods are iterated context-insensitively at the level of jump
+  targets, and the in-state of a fixpoint node includes the whole heap, so programs like `ExpressionEvaluator`
+  take long; dataflow-style iteration per basic block would be faster.
+* Constant analysis: library methods are treated optimistically (no side effects, no exceptions, no callbacks into
+  the program), all heap updates are weak (fields of objects allocated once are still joined with their default value
+  – a recency abstraction would fix this), all array elements are summarized, and the analysis is context-insensitive.
+* The abstract analysis of the JDK itself (instead of treating it as opaque) would require the same models as the
+  concrete interpreter, in a sound abstract form.
