@@ -229,6 +229,51 @@ analyzed program's state; static initializers of library classes are not execute
 * **Test suites depending on missing resources**: `FullConcreteSuite`/`FullAbstractSuite` expect test cases in
   `src/test/resources`, which are not in the repository. `FullProgramTest` invoked `main` without its argument.
 
+## OpenJDK tests
+
+The JCK cannot be used (its license forbids copying and running it outside of a licensed setting), so the
+interpreters are evaluated on OpenJDK's own regression tests (GPLv2, not checked in; `openjdk-tests/` is ignored by git):
+
+```
+sbt "sturdy_jvm_bytecode/prepareOpenJdkTests"            # downloads openjdk-21 21.0.13.1+2 sources (Ubuntu archive)
+sbt "sturdy_jvm_bytecode/prepareOpenJdkTests /path/to/openjdk-21_21.0.13.1+2.orig.tar.xz"   # or a local archive
+sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdkConcreteTest"
+sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdkAbstractTest"   # runs both interpreters
+```
+
+`prepareOpenJdkTests` (`project/OpenJdkTests.scala`) extracts `test/hotspot/jtreg/runtime`, `test/jdk/java/lang` and
+`test/lib`, parses the jtreg tags, compiles the `@run main` tests with `javac` (and `.jasm`/`.jcod` files with
+asmtools) and writes `openjdk-tests/tests.tsv` (983 runs) and `skipped.tsv` (tests with `@requires`, shell/driver
+tests, native libraries, negative compilation tests, preview features). Every run is first executed on the real JVM
+(cached in `jvm-results.tsv`); runs that fail there (missing jtreg options, child JVMs, ...) are reported as
+`jvm-fail`. Each run has a 30 s budget. The reports are written to `openjdk-tests/report-concrete.md` and
+`openjdk-tests/report-constant-analysis.md`.
+
+| outcome | concrete interpreter | constant analysis |
+|---|---|---|
+| pass | 186 | 712 |
+| fail | 192 | 22 |
+| unsupported | 347 | 1 |
+| error (crash of the interpreter) | 0 | 4 |
+| timeout | 67 | 53 |
+| jvm-fail | 191 | 191 |
+
+Concrete interpreter: *pass* means the program terminates normally (or throws if `@run main/fail`). Almost all
+*unsupported* results are native methods that are not modeled yet, mostly reflection (`Class.forName0`,
+`getDeclaredMethods0/Fields0/Constructors0`, `getRawAnnotations`, 140 runs), `Thread.getNextThreadIdOffset` (38),
+`java.lang.ref.Reference` (55) and `UnixFileSystem.initIDs` (26). Most *fail* results are consequences of the same
+gaps: `NoClassDefFoundError`/`ExceptionInInitializerError` raised because the initialization of a JDK class
+(`java.lang.management`, `java.lang.invoke.MethodHandles`, the class loaders) hit an unmodeled part of the VM.
+
+Constant analysis: *pass* means the analysis terminates without crashing, and *fail* means it is unsound – the
+concrete interpreter completes `main` normally, but the analysis concludes that `main` always throws. All 22 unsound
+results are consequences of the documented assumption that library methods throw no exceptions: the tests check that
+JDK methods throw (`Integer.decode("bad")`, `StringBuffer.getChars` out of bounds, ...) with the pattern
+`try { libraryCall(); throw new RuntimeException("failed"); } catch (ExpectedException e) {}`. The 4 crashes are
+`jsr`/`ret` (`LastJsrTest`, an `ArrayIndexOutOfBoundsException` instead of an unsupported-instruction report), a
+`NoSuchElementException: key not found: ()` in two tests that use `MethodHandles.Lookup` (`TestPrivateLookup`,
+`WinCommand`), and an out-of-memory error in `UmodUpkgDiffCL_Umod`.
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading/reflection beyond the modeled natives, no `String.format`
