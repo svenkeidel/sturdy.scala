@@ -14,6 +14,11 @@ object ClassTypeValues:
   val NoSuchMethodError: ClassType = ClassType("java/lang/NoSuchMethodError")
   val NoSuchFieldError: ClassType = ClassType("java/lang/NoSuchFieldError")
   val PrintStream: ClassType = ClassType("java/io/PrintStream")
+  val System: ClassType = ClassType("java/lang/System")
+  val StrictMath: ClassType = ClassType("java/lang/StrictMath")
+  val Thread: ClassType = ClassType("java/lang/Thread")
+  val Array: ClassType = ClassType("java/lang/reflect/Array")
+  val CloneNotSupportedException: ClassType = ClassType("java/lang/CloneNotSupportedException")
   val VerifyError: ClassType = ClassType("java/lang/VerifyError")
 
 given Finite[ClassType] with {}

@@ -111,7 +111,6 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   private def fail(k: FailureKind, what: String) = failure.fail(k, what)
 
   private lazy val num = GenericInterpreterNumerics[V, ReferenceType](bytecodeOps)
-  private lazy val native = GenericInterpreterNativeMethods[V, Addr, ObjType, Addr, Addr, ObjRep, TypeRep, ExcV, InvokeContext, J](this)
 
   def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
     implicit val site: Site = Site.Instruction(mth, pc)
@@ -133,32 +132,28 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         stack.push(num.evalNumericOp(inst))
       case inst: LoadFloat =>
         stack.push(num.evalNumericOp(inst))
-      case LoadClass(_) =>
-        val cls = createObject(ClassType.Class)
-        stack.push(cls)
+      case LoadClass(t) =>
+        stack.push(classObject(t))
       case LoadString(value) =>
-        stack.push(makeStringObj(value))
-      case LoadDynamic(_, _, _) =>
-        ??? // TODO
-      case LoadMethodHandle(_) =>
-        ??? // TODO
-      case LoadMethodType(_) =>
-        ??? // TODO
+        stack.push(makeStringObj(fixRecordToStringPrefix(mth, value)))
+      case LoadMethodHandle(handle) =>
+        stack.push(methodHandleObject(handle))
+      case inst@(LoadDynamic(_, _, _) | LoadMethodType(_)) =>
+        throw UnsupportedOperationException(s"unsupported instruction: $inst")
 
       // LDC_W opcode 19
       case inst: LoadInt_W =>
         stack.push(num.evalNumericOp(inst))
       case inst: LoadFloat_W =>
         stack.push(num.evalNumericOp(inst))
-      case LoadClass_W(_) =>
-        val cls = createObject(ClassType.Class)
-        stack.push(cls)
+      case LoadClass_W(t) =>
+        stack.push(classObject(t))
       case LoadString_W(value) =>
-        stack.push(makeStringObj(value))
-      case LoadMethodHandle_W(_) =>
-        ??? // TODO
-      case LoadMethodType_W(_) =>
-        ??? // TODO
+        stack.push(makeStringObj(fixRecordToStringPrefix(mth, value)))
+      case LoadMethodHandle_W(handle) =>
+        stack.push(methodHandleObject(handle))
+      case inst@LoadMethodType_W(_) =>
+        throw UnsupportedOperationException(s"unsupported instruction: $inst")
 
 
       // LDC2_W opcode 20
@@ -166,8 +161,8 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         stack.push(num.evalNumericOp(inst))
       case inst: LoadDouble =>
         stack.push(num.evalNumericOp(inst))
-      case LoadDynamic2_W(_, _, _) =>
-        ??? // TODO
+      case inst@LoadDynamic2_W(_, _, _) =>
+        throw UnsupportedOperationException(s"unsupported instruction: $inst")
 
       // load Local variable opcode 21 - 45
       case inst@LoadLocalVariableInstruction(_, lvIndex) =>
@@ -321,7 +316,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       // Arithmetic Ops opcode 96 - 115
       case inst if 96 <= inst.opcode && inst.opcode <= 115 =>
         val (v1, v2) = stack.pop2OrAbort()
-        stack.push(num.evalNumericBinOp(() => throwClass(ClassType.ArithmeticException))(inst, v1, v2))
+        stack.push(num.evalNumericBinOp(() => throwClassWithMessage(ClassType.ArithmeticException, "/ by zero"))(inst, v1, v2))
 
       // Negation Ops opcode 116 - 119
       case inst if 116 <= inst.opcode && inst.opcode <= 119 =>
@@ -331,7 +326,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       // Bitshift Ops opcode 120 - 131
       case inst if 120 <= inst.opcode && inst.opcode <= 131 =>
         val (v1, v2) = stack.pop2OrAbort()
-        stack.push(num.evalNumericBinOp(() => throwClass(ClassType.ArithmeticException))(inst, v1, v2))
+        stack.push(num.evalNumericBinOp(() => throwClassWithMessage(ClassType.ArithmeticException, "/ by zero"))(inst, v1, v2))
 
       // iinc opcode 132
       case inst@IINC(lvIndex, constValue) =>
@@ -346,7 +341,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       // Numeric Comparison opcode 148 - 152
       case inst if 148 <= inst.opcode && inst.opcode <= 152 =>
         val (v1, v2) = stack.pop2OrAbort()
-        stack.push(num.evalNumericBinOp(() => throwClass(ClassType.ArithmeticException))(inst, v1, v2))
+        stack.push(num.evalNumericBinOp(() => throwClassWithMessage(ClassType.ArithmeticException, "/ by zero"))(inst, v1, v2))
 
       // Branching opcode 153 - 166
       case IFEQ(branchoffset) =>
@@ -431,11 +426,8 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
       case PUTSTATIC(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
-        val field = project.classHierarchy.allSuperclassesIterator(declaringClass, true)(project).flatMap(cfs => cfs.fields).find:
-          ident.matchesField
-        .getOrElse:
-          throwClass(ClassTypeValues.NoSuchFieldError)
-        runAccessControl(field, mth)
+        // field resolution (§5.4.3.2) also performs access control
+        val field = resolveField(ident, mth.classFile.thisType)
         if field.isNotStatic then
           throwClass(ClassTypeValues.IncompatibleClassChangeError)
         // the omitted requirement was added in java 7
@@ -477,7 +469,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       case INVOKESTATIC(declaringClass, isInterface, name, descriptor) =>
         // correct java 6 semantics would require no special handling for interface calls and to always use resolveMethod.
         // however, this breaks our tests and aligning the semantics with later java versions is the easiest solution here
-        val resolvedMethod = if isInterface then
+        val resolvedMethod = if isInterface || project.classHierarchy.isInterface(declaringClass).isYes then
           resolveInterfaceMethod(StaticMethodDeclaration(declaringClass, name, descriptor), mth.classFile.thisType)
         else resolveMethod(StaticMethodDeclaration(declaringClass, name, descriptor), mth.classFile.thisType)
         ensureInitialization(mth)(resolvedMethod.classFile.thisType)
@@ -497,8 +489,11 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       case INVOKEINTERFACE(declaringClass, name, methodDescriptor) =>
         handleObjectInvocation(mth)(declaringClass, name, methodDescriptor)(InvokeType.Interface)
 
-      case INVOKEDYNAMIC(_, _, _) =>
-        throw UnsupportedOperationException("unsupported instruction: invokedynamic")
+      case inst: INVOKEDYNAMIC =>
+        // OPAL rewrites the invokedynamic instructions generated by javac for lambdas, method references,
+        // string concatenation and records into ordinary bytecode when it loads the class files.
+        // All remaining invokedynamic instructions (e.g., pattern-matching switches) are unsupported.
+        throw UnsupportedOperationException(s"unsupported instruction: invokedynamic ${inst.bootstrapMethod}")
 
       // NEW opcode 187
       case NEW(classType) =>
@@ -558,17 +553,15 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
           }
         }
 
-      // monitorenter opcode 194
-      case MONITORENTER =>
-        // TODO: why was this the implementation?
-        // stack.popOrAbort()
-        throw UnsupportedOperationException("unsupported instruction: monitorenter")
-
-      // monitorexit opcode 195
-      case MONITOREXIT =>
-        // TODO: why was this the implementation?
-        // stack.popOrAbort()
-        throw UnsupportedOperationException("unsupported instruction: monitorexit")
+      // monitorenter opcode 194, monitorexit opcode 195
+      // the interpreter is single-threaded, hence locking a monitor always succeeds immediately.
+      // we only need to check for null references (and ignore IllegalMonitorStateExceptions,
+      // which javac-generated code never triggers).
+      case MONITORENTER | MONITOREXIT =>
+        val objectref = stack.popOrAbort()
+        branchOpsUnit.boolBranch(objectOps.isNull(objectref)) {
+          throwClass(ClassType.NullPointerException)
+        } {}
 
       // WIDE opcode 196
       case WIDE =>
@@ -612,6 +605,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       case inst if inst.opcode == 202 =>
         ()
 
+  // OPAL rewrites the toString method of records (ObjectMethods.bootstrap) into bytecode that starts with the constant
+  // "<binary simple name>[", e.g., "Outer$Point[" for nested records. The JDK uses Class.getSimpleName instead ("Point[").
+  private def fixRecordToStringPrefix(mth: Method, value: String): String =
+    if mth != null && mth.isSynthetic && mth.name.startsWith("$object_methods$toString") && value.endsWith("[") && value.contains('$') then
+      value.substring(value.lastIndexOf('$') + 1)
+    else value
+
   // returns the class file of a given type or throws an exception
   def getClassFile(classType: ClassType)(using Site): ClassFile =
     project.classFile(classType).getOrElse:
@@ -620,6 +620,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // ensures that the static initializer of a given class has been invoked
   // and its static fields have been added to the static address map and store
   def ensureInitialization(mth: Method)(classType: ClassType)(using Fixed, Site): Unit =
+    if !requiresInitialization(classType) then return
     try classInitializationState.get((), classType).option(initializeClass(mth)(classType)):
       case InitializationResult.Ongoing | InitializationResult.Success => ()
       case InitializationResult.Failure => throwClass(ClassTypeValues.NoClassDefFoundError)
@@ -630,7 +631,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       initializeClass(mth)(classType)
 
   // expects unit to be present in the state and field tables
-  def initializeClass(mth: Method)(classType: ClassType)(using Fixed, Site): Unit =
+  def initializeClass(mth: Method)(classType: ClassType)(using fixed: Fixed, site: Site): Unit =
     // need to make sure the class is registered in the table to avoid exceptions
     classInitializationState.set((), classType, InitializationResult.Ongoing)
     val cf = getClassFile(classType)
@@ -654,18 +655,43 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       } {
         case JvmExcept.ThrowObject(obj) =>
           classInitializationState.set((), classType, InitializationResult.Failure)
-          // TODO: throw correct error according to step 11
-          throwClass(ClassType.ExceptionInInitializerError)
+          // JVM spec §5.5 step 11: errors are rethrown, other exceptions are wrapped in an ExceptionInInitializerError
+          typeOps.ifInstanceOf(obj, ClassType("java/lang/Error")) {
+            except.throws(JvmExcept.ThrowObject(obj))
+          } {
+            val error = createThrowable(ClassType.ExceptionInInitializerError, None)
+            objectOps.setField(site, getClassFile(ClassType.Throwable))(error, FieldIdent.ThrowableCause, obj)
+            except.throws(JvmExcept.ThrowObject(error))
+          }
         case e => except.throws(e)
       }
     // if nothing was thrown, the initialization was successful
     classInitializationState.set((), classType, InitializationResult.Success)
+    classInitialized(classType)
 
+  // classes whose static initializer should not be executed, because the interpreter models them
+  protected def requiresInitialization(classType: ClassType): Boolean = true
+
+  // hook that is called after a class has been initialized successfully.
+  // used by the concrete interpreter to set up the parts of the JDK that are normally initialized by the VM (e.g., System.out)
+  protected def classInitialized(classType: ClassType)(using Fixed, Site): Unit = ()
+
+  // the object of type java.lang.invoke.MethodHandle that represents the given constant method handle.
+  // OPAL's rewriting of records generates such constants.
+  def methodHandleObject(handle: MethodHandle)(using site: Site): V =
+    throw UnsupportedOperationException(s"unsupported instruction: ldc of method handle $handle")
+
+  // allocates an object of the given class without running a constructor.
+  // all instance fields (including inherited ones) are initialized to their default values.
   def createObject(classType: ClassType)(using site: Site): V =
     val cf = getClassFile(classType)
-    val inheritedFields = project.classHierarchy.allSuperclassesIterator(classType, true)(project).map(cfs => cfs.fields).toSeq.distinct
-    val fields = inheritedFields.flatMap(buildFieldSeq)
-    objectOps.makeObject(objAlloc(site), cf, fields)
+    val instanceFields = project.classHierarchy.allSuperclassesIterator(classType, true)(project).toSeq.distinct.flatMap(_.fields.filter(_.isNotStatic))
+    objectOps.makeObject(objAlloc(site), cf, buildFieldSeq(instanceFields))
+
+  // the object of type java.lang.Class that represents the given type.
+  // the generic implementation allocates a fresh object, interpreters that track class objects precisely override this.
+  def classObject(t: Type)(using site: Site): V =
+    createObject(ClassType.Class)
 
   // handle invoke{interface, special, virtual}, including all side effects
   private def handleObjectInvocation(mth: Method)(declaringClass: ReferenceType, name: String, methodDescriptor: MethodDescriptor)(invType: InvokeType)(using site: Site)(using Fixed): Unit =
@@ -692,49 +718,62 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   def createArray(size: V, componentType: FieldType)(using site: Site): V =
     arrayOps.makeArray(site)(arrayAlloc(site), defaultValue(componentType), ArrayType(componentType), size)
 
-  private def createMultiArray(arrayType: ArrayType, dims: List[V])(using site: Site): V =
-    val (size, elementSupplier) = dims match
-      case size :: Nil => (size, defaultValue(arrayType.componentType))
-      case size :: xs => (size, createMultiArray(arrayType.componentType.asArrayType, xs))
-      case Nil => throw IllegalStateException("dims.size must be >= 1 at all times")
-    arrayOps.makeArray(site)(arrayAlloc(site), elementSupplier, arrayType, size)
+  // the element supplier is passed by name, such that every element of the outer array is a separate inner array
+  private def createMultiArray(arrayType: ArrayType, dims: List[V])(using site: Site): V = dims match
+    case size :: Nil => arrayOps.makeArray(site)(arrayAlloc(site), defaultValue(arrayType.componentType), arrayType, size)
+    case size :: xs => arrayOps.makeArray(site)(arrayAlloc(site), createMultiArray(arrayType.componentType.asArrayType, xs), arrayType, size)
+    case Nil => throw IllegalStateException("dims.size must be >= 1 at all times")
 
   def invokeWrapper(using Site)(obj: V, mth: Method, args: Seq[V])(using Fixed): V =
     invoke(mth, obj +: args)
 
+  // models of methods whose semantics are not (or cannot be) given by their bytecode, most importantly native methods.
+  // returns None if the method has no model and should be executed normally.
+  // for void methods, models must return voidOps.value().
+  def invokeModel(mth: Method, args: Seq[V])(using site: Site)(using Fixed): Option[V] = None
+
   // every invoke instruction will call this function
+  // args contains the receiver as first element for non-static methods
   def invoke(mth: Method, args: Seq[V])(using site: Site)(using Fixed): V =
-    val newFrameData = 0
-    // TODO: remove this println summary
-    if (mth.name == "println" || mth.name == "print")
-      val array = objectOps.getField(site, getClassFile(ClassType.String))(args(1), FieldIdent.StringValue)
-      println(array)
-      return voidOps.value()
     // we are currently unable to properly deal with System.exit
-    if mth.classFile.thisType.simpleName == "System" && mth.name == "exit" then
+    if mth.classFile.thisType == ClassTypeValues.System && mth.name == "exit" then
       fail(AbortEval.Exit(args.head), "System.exit")
 
-    if native.nativeFunList.contains(mth.name) then
-      val ret = native.invokeClassMethod(mth, args)
-      return if mth.descriptor.returnType.isVoidType then voidOps.value() else ret
+    invokeModel(mth, args) match
+      case Some(ret) => return ret
+      case None => ()
 
     val body = mth.body.getOrElse:
       if mth.isNative then
-        fail(AbortEval.Native(mth), "native method encountered")
+        fail(AbortEval.Native(mth), s"native method encountered: ${mth.toJava}")
       else
         throw UnsupportedOperationException(s"body of ${mth.toString} is empty")
 
-    // TODO: this always hits orElse in testing, does the reader configuration need to be adjusted?
-    val locals = body.localVariableTable.map(_.map(lv => defaultValue(lv.fieldType))).getOrElse:
-      Seq.fill(body.maxLocals)(i32ops.integerLit(0))
-
     stack.withNewFrame(0):
-      frame.withNew(newFrameData, (args ++ locals).zipWithIndex.map((x, y) => (y, Some(x))), Site.Instruction(mth, newFrameData)):
+      frame.withNew(0, initialLocals(mth, args, body.maxLocals).zipWithIndex.map((x, y) => (y, Some(x))), site):
         enterMethod(0, mth)
         if mth.descriptor.returnType.isVoidType then
           voidOps.value()
         else
           stack.popOrAbort()
+
+  // the local variable array of a method invocation, see JVM spec §2.6.1:
+  // arguments are stored starting at index 0, values of type long and double occupy two consecutive slots.
+  // the remaining slots up to max_locals are filled with dummy values that are never read by verified code.
+  private def initialLocals(mth: Method, args: Seq[V], maxLocals: Int): Seq[V] =
+    val paramTypes = if mth.isStatic then mth.parameterTypes else mth.classFile.thisType +: mth.parameterTypes
+    if paramTypes.size != args.size then
+      throw IllegalArgumentException(s"method ${mth.toJava} expects ${paramTypes.size} arguments, but got ${args.size}")
+    val locals = scala.collection.mutable.ArrayBuffer[V]()
+    args.zip(paramTypes).foreach: (arg, ty) =>
+      locals += arg
+      if ty.computationalType.operandSize == 2 then
+        locals += unusedLocal
+    while locals.size < maxLocals do
+      locals += unusedLocal
+    locals.toSeq
+
+  private def unusedLocal: V = i32ops.integerLit(0)
 
   // external entrypoint to invoke a function, expecting its arguments on the stack
   def invokeExternal(mth: Method): V = external:
@@ -774,22 +813,30 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
   def exceptionHandler(mth: Method)(using Fixed): JvmExcept[V] => Unit
 
-  // evaluates each instruction of the given method's body, starting with pc
-  @tailrec
-  private def runBody(pc: Int, mth: Method)(using Fixed): Unit =
+  // the exception handlers that are active at the given pc, in the order in which they have to be tried (JVM spec §2.10).
+  // handlers without catch type (finally) must not be tried after typed handlers, they are interleaved in table order.
+  def activeExceptionHandlers(mth: Method, pc: Int): Seq[ExceptionHandler] =
+    mth.body.get.exceptionHandlers.filter(h => h.startPC <= pc && pc < h.endPC)
+
+  // evaluates each instruction of the given method's body, starting with pc.
+  // the evaluation of a basic block ends when an instruction throws (jumps, returns and exceptions are modeled as JvmExcept)
+  protected def runBody(startPC: Int, mth: Method)(using Fixed): Unit =
     val body = mth.body.getOrElse:
       throw IllegalStateException(s"method $mth has no body")
-    // get is safe to call as unapply always returns Some here
-    val currInst = body.iterator.find(_.pc == pc).map(_.instruction).getOrElse:
-      throw IllegalStateException(s"can't find instruction with pc $pc")
-    frame.setData(pc)
-    evalFix(currInst, mth, pc)
+    val instructions = body.instructions
+    var pc = startPC
+    while pc < instructions.length do
+      val currInst = instructions(pc)
+      if currInst == null then
+        throw IllegalStateException(s"can't find instruction with pc $pc in ${mth.toJava}")
+      frame.setData(pc)
+      evalFix(currInst, mth, pc)
+      // instructions without fall-through successor (goto, return, athrow, switch) always throw,
+      // so we only reach this point for instructions that continue with the next instruction
+      pc = currInst.indexOfNextInstruction(pc)(body)
+    throw IllegalStateException(s"fell off the end of the code of ${mth.toJava}")
 
-    if currInst.nextInstructions(pc)(body).nonEmpty then
-      val nextPC = currInst.indexOfNextInstruction(pc)(body)
-      runBody(nextPC, mth)
-
-  private def defaultValue: FieldType => V =
+  def defaultValue: FieldType => V =
     case _: CTIntType => i32ops.integerLit(0)
     case LongType => i64ops.integerLit(0)
     case FloatType => f32ops.floatingLit(0)
@@ -812,22 +859,37 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     case ConstantLong(l) => i64ops.integerLit(l)
     case ConstantString(s) => makeStringObj(s)
 
-  // copied from the loadstring/loadstring_w cases of eval
+  // string literal (ldc and ConstantValue attributes). string literals are interned (JLS §3.10.5)
   def makeStringObj(value: String)(using site: Site): V =
-    val stringArray = arrayOps.makeArray(site)(arrayAlloc(site), defaultValue(CharType), ArrayType(CharType), i32ops.integerLit(value.length))
-    // insert string in array
-    value.zipWithIndex.foreach: (v, index) =>
-      arrayOps.set(site)(stringArray, i32ops.integerLit(index), i32ops.integerLit(v.toInt))
-    // create object and set field
+    internString(value)(createStringObj(value))
+
+  // interning of string literals. the generic implementation does not intern strings.
+  def internString(value: String)(create: => V): V = create
+
+  // creates a new java.lang.String object with the given content.
+  // since Java 9, strings are represented by a byte array and a coder (compact strings, JEP 254):
+  // LATIN1 (coder 0) stores one byte per character, UTF16 (coder 1) stores two bytes per character.
+  // the byte order of UTF16 strings is determined by StringUTF16.isBigEndian, which we model to return true.
+  def createStringObj(value: String)(using site: Site): V =
+    val isLatin1 = value.forall(_ <= '\u00ff')
+    val bytes: Seq[Int] =
+      if isLatin1 then value.map(_.toByte.toInt)
+      else value.flatMap(c => Seq((c >> 8).toByte.toInt, c.toByte.toInt))
+    val stringArray = arrayOps.makeArray(site)(arrayAlloc(site), defaultValue(ByteType), ArrayType(ByteType), i32ops.integerLit(bytes.length))
+    bytes.zipWithIndex.foreach: (b, index) =>
+      arrayOps.set(site)(stringArray, i32ops.integerLit(index), i32ops.integerLit(b))
     val stringObj = createObject(ClassType.String)
-    objectOps.setField(site, getClassFile(ClassType.String))(stringObj, FieldIdent.StringValue, stringArray)
+    val stringCF = getClassFile(ClassType.String)
+    objectOps.setField(site, stringCF)(stringObj, FieldIdent.StringValue, stringArray)
+    objectOps.setField(site, stringCF)(stringObj, FieldIdent.StringCoder, i32ops.integerLit(if isLatin1 then 0 else 1))
     stringObj
 
-  // constructs the fields for an object allocation
-  def buildFieldSeq(fields: Fields)(using site: Site): Seq[(V, Site, FieldIdent)] = fields.map: field =>
+  // constructs the instance fields for an object allocation, initialized with their default values.
+  // note that ConstantValue attributes are ignored for instance fields (JVM spec §4.7.2)
+  def buildFieldSeq(fields: Seq[Field])(using site: Site): Seq[(V, Site, FieldIdent)] = fields.map: field =>
     val ident = FieldIdent(field.classFile.thisType, field.name, field.fieldType)
     val fieldSite = Site.FieldInitialization(site, ident)
-    (fieldValue(field)(using fieldSite), fieldSite, ident)
+    (defaultValue(field.fieldType), fieldSite, ident)
 
   // helper function for all if instructions
   private def handleIfInst(predicate: V => V, target: Int): Unit =
@@ -849,8 +911,9 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     handleIfInst(cmpOp(_, v2), target)
 
   private def getStaticFieldAddr(caller: ClassType, mth: Method, ident: FieldIdent)(using Fixed, Site): Addr =
-    ensureInitialization(mth)(ident.declaringClass)
     val resolvedField = resolveField(ident, caller)
+    // only the class that declares the field is initialized (JVM spec §5.5)
+    ensureInitialization(mth)(resolvedField.classFile.thisType)
     staticFieldTable.get((), resolvedField.getIdent).option(fail(BytecodeFailure.FieldNotFound, ident.toString))(identity)
 
   enum AbortEval extends FailureKind:
@@ -859,9 +922,23 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     // native method encountered
     case Native(m: Method)
 
+  // throws an exception of the given class (used for exceptions raised by the JVM itself).
+  // the exception object is allocated without running a constructor, we only initialize the fields
+  // of java.lang.Throwable that would otherwise be inconsistent.
   private implicit def throwClass(c: ClassType)(using site: Site): Nothing =
+    except.throws(JvmExcept.ThrowObject(createThrowable(c, None)))
+
+  def throwClassWithMessage(c: ClassType, message: String)(using site: Site): Nothing =
+    except.throws(JvmExcept.ThrowObject(createThrowable(c, Some(message))))
+
+  def createThrowable(c: ClassType, message: Option[String])(using site: Site): V =
     val exc = createObject(c)
-    except.throws(JvmExcept.ThrowObject(exc))
+    val throwableCF = getClassFile(ClassType.Throwable)
+    // Throwable.cause == this means that the cause has not been initialized yet
+    objectOps.setField(site, throwableCF)(exc, FieldIdent.ThrowableCause, exc)
+    message.foreach: msg =>
+      objectOps.setField(site, throwableCF)(exc, FieldIdent.ThrowableDetailMessage, makeStringObj(msg))
+    exc
 
   // used by concrete/abstract interpreters
   given throwClass: ThrowClass = site => classType =>

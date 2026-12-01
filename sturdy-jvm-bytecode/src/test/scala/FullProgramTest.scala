@@ -24,6 +24,8 @@ class FullProgramTest extends AnyFunSuite:
       val absInterp = new ConstantAnalysis.Instance(pWithLibrary, Map())
       println("- - - - - - - - - - - - - - - - -")
       println("Executing Method: " ++ mth.name ++ " from " ++ mth.classFile.thisType.simpleName)
+      // main expects a String[] argument
+      interp.stack.push(interp.createArray(ConcreteInterpreter.Value.Int32(0), org.opalj.br.ClassType.String)(using sturdy.language.bytecode.abstractions.Site.External))
       println("Concrete Interpretation: " ++ interp.invokeExternal(mth).toString)
       println("Abstract Interpretation: " ++ absInterp.invokeExternal(mth).toString)
       //println(interp.arrayValStore.entries.toSeq.sortBy(_._1))
