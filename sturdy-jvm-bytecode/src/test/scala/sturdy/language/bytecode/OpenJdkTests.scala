@@ -144,12 +144,23 @@ object OpenJdkTests:
             val excType = interp.natives.typeOf(exc)
             // for exceptions raised by the JVM itself, the method that raised it
             val raisedAt = interp.vmExceptionCallStacks.find(_._1 == excType).flatMap(_._2.headOption).map(m => s" (raised in ${m.toJava})").getOrElse("")
-            outcome(run, completed = false, s"${excType.toJava}${message.map(": " + _).getOrElse("")}$raisedAt")
+            outcome(run, completed = false, s"${excType.toJava}${message.map(": " + _).getOrElse("")}$raisedAt${causes(interp, exc)}")
           case e: UnsupportedOperationException => Outcome.Unsupported(String.valueOf(e.getMessage).take(200))
           case e: InterruptedException => throw e
           case e: Throwable =>
             val where = interp.failureCallStack.headOption.map(m => s" in ${m.toJava}").getOrElse("")
             Outcome.Error(s"$e$where".take(300))
+
+  // the chain of causes of an exception (Throwable.cause, which is the exception itself if not set)
+  private def causes(interp: ConcreteInterpreter.Instance, exc: ConcreteInterpreter.Value, depth: Int = 0): String =
+    if depth >= 3 then return ""
+    try
+      val cause = interp.natives.readField(exc, abstractions.FieldIdent.ThrowableCause)
+      if interp.natives.isNull(cause) || interp.natives.identityHash(cause) == interp.natives.identityHash(exc) then ""
+      else
+        val message = Option(interp.natives.hostString(interp.natives.readField(cause, abstractions.FieldIdent.ThrowableDetailMessage)))
+        s"; caused by ${interp.natives.typeOf(cause).toJava}${message.map(": " + _).getOrElse("")}${causes(interp, cause, depth + 1)}"
+    catch case _: Throwable => ""
 
   // ------------------------------------------------------------------------------------------------------------
   // constant analysis
@@ -203,6 +214,10 @@ abstract class OpenJdkTestSuite(name: String) extends AnyFunSuite:
 
   private val results = scala.collection.mutable.ArrayBuffer[(TestRun, Outcome)]()
 
+  // additional reports that a suite produces (name -> results)
+  protected val extraResults: scala.collection.mutable.Map[String, scala.collection.mutable.ArrayBuffer[(TestRun, Outcome)]] =
+    scala.collection.mutable.Map()
+
   def runTest(run: TestRun): Outcome
 
   if runs.isEmpty then
@@ -211,7 +226,9 @@ abstract class OpenJdkTestSuite(name: String) extends AnyFunSuite:
 
   for run <- runs do
     test(run.id):
-      val o = if passesOnJvm(run) then runTest(run) else Outcome.JvmFail
+      val o = if passesOnJvm(run) then runTest(run) else
+        extraResults.values.foreach(_ += run -> Outcome.JvmFail)
+        Outcome.JvmFail
       results.synchronized(results += run -> o)
       o match
         case Outcome.Pass => ()
@@ -225,11 +242,17 @@ abstract class OpenJdkTestSuite(name: String) extends AnyFunSuite:
     test("report"):
       val file = writeReport(name, results.toSeq)
       info(s"report: $file")
+      for (extra, rs) <- extraResults do info(s"report: ${writeReport(extra, rs.toSeq)}")
 
 class OpenJdkConcreteTest extends OpenJdkTestSuite("concrete"):
   override def runTest(run: OpenJdkTests.TestRun): OpenJdkTests.Outcome = OpenJdkTests.runConcrete(run)
 
+// also reports the results of the concrete interpreter, which it needs for the soundness check
 class OpenJdkAbstractTest extends OpenJdkTestSuite("constant-analysis"):
+  private val concreteResults = scala.collection.mutable.ArrayBuffer[(OpenJdkTests.TestRun, OpenJdkTests.Outcome)]()
+  extraResults += "concrete" -> concreteResults
+
   override def runTest(run: OpenJdkTests.TestRun): OpenJdkTests.Outcome =
     val concrete = OpenJdkTests.runConcrete(run)
+    concreteResults += run -> concrete
     OpenJdkTests.runAbstract(run, concrete == OpenJdkTests.Outcome.Pass)
