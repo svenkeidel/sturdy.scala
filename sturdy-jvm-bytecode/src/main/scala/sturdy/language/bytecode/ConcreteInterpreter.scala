@@ -305,6 +305,7 @@ object ConcreteInterpreter extends Interpreter:
           runBody(pc, mth)
         } {
           case JvmExcept.Jump(targetPC, state) =>
+            if Thread.interrupted() then throw InterruptedException("interpreter interrupted")
             restoreExceptionState(state)
             next = targetPC
           case exc => handleExcept(mth, exc)(next = _)
@@ -341,6 +342,8 @@ object ConcreteInterpreter extends Interpreter:
     var failureCallStack: List[Method] = List()
 
     override def invoke(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Value =
+      // allows stopping the interpreter, e.g., on timeouts
+      if Thread.interrupted() then throw InterruptedException("interpreter interrupted")
       callStack.push(mth)
       try super.invoke(mth, args)
       catch

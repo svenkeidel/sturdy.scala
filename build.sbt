@@ -192,6 +192,14 @@ lazy val sturdy_tutorial = (project in file("sturdy-tutorial"))
 val opalCommit = "1cdb64f98d166f8bc3c08e501aeffa2bf2ef659d"
 val opal = uri(s"https://github.com/opalj/opal.git#$opalCommit")
 
+// OpenJDK regression tests for sturdy-jvm-bytecode (see project/OpenJdkTests.scala). They are licensed under GPLv2
+// and therefore not part of the repository.
+//   sbt sturdy_jvm_bytecode/prepareOpenJdkTests                 download the pinned OpenJDK sources and compile the tests
+//   sbt "sturdy_jvm_bytecode/prepareOpenJdkTests <file-or-url>"  use another (already downloaded) source archive
+//   sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdkConcreteTest"   run the tests
+val prepareOpenJdkTests = inputKey[Unit]("Downloads and compiles the OpenJDK regression tests")
+val AsmTools = config("asmtools").hide
+
 lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
   .dependsOn(sturdy_core % "compile->compile")
   // https://github.com/opalj/opal/pull/143 introduced support for class file version 65 (java 21)
@@ -210,6 +218,14 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
       ExclusionRule("org.scala-lang.modules", "scala-xml_2.13")
     ),
     scalacOptions += "-deprecation",
+    ivyConfigurations += AsmTools,
+    libraryDependencies += "org.openjdk.asmtools" % "asmtools-core" % "7.0.b10-ea" % AsmTools,
+    prepareOpenJdkTests := {
+      import complete.DefaultParsers._
+      val source = spaceDelimited("<file-or-url>").parsed.headOption.getOrElse(OpenJdkTests.defaultSource)
+      val asmtools = update.value.select(configurationFilter(AsmTools.name)).headOption.getOrElse(sys.error("asmtools not found"))
+      OpenJdkTests.prepare(source, baseDirectory.value / "openjdk-tests", asmtools, streams.value.log)
+    },
   )
 
 //lazy val sturdy_wasm_benchmarks = (project in file("sturdy-wasm-benchmarks"))
