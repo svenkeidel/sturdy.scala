@@ -1,10 +1,10 @@
 package sturdy.language.bytecode.analyses
 
 import org.opalj.br.analyses.Project
-import org.opalj.br.{ArrayType, BooleanType, ByteType, CharType, ClassFile, ClassHierarchy, ClassType, DoubleType, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type}
+import org.opalj.br.{ArrayType, BooleanType, ByteType, CharType, ClassFile, ClassType, DoubleType, Field, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type, VoidType}
 import sturdy.data.{*, given}
 import sturdy.data.MayJoin.WithJoin
-import sturdy.effect.{EffectStack, TrySturdy}
+import sturdy.effect.{Effect, EffectList, EffectStack, TrySturdy}
 import sturdy.effect.allocation.{AAllocatorFromContext, Allocator}
 import sturdy.effect.callframe.JoinableDecidableCallFrame
 import sturdy.effect.except.{Except, JoinedExcept}
@@ -12,30 +12,41 @@ import sturdy.effect.failure.{CollectedFailures, Failure}
 import sturdy.effect.operandstack.JoinableDecidableOperandStack
 import sturdy.effect.store.{AStoreThreaded, Store}
 import sturdy.effect.symboltable.JoinableDecidableSymbolTable
-import sturdy.{fix, values}
+import sturdy.fix
 import sturdy.fix.StackConfig.StackedStates
 import sturdy.fix.{Fixpoint, Logger}
 import sturdy.language.bytecode.{Interpreter, abstractions}
-import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exceptions, FieldAccessContext, FieldIdent, InvokeContext, Numbers, Site, StaticMethodDeclaration, given}
-import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, given}
-import sturdy.language.bytecode.util.given
-import sturdy.values.{Combine, MaybeChanged, Structural, Topped, Widening, given}
+import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exceptions, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Numbers, Site, StaticMethodDeclaration, getIdent, given}
+import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveMethod, selectMethodForInvocation}
+import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, ThrowClass, given}
+import sturdy.language.bytecode.util.{ClassTypeValues, given}
+import sturdy.values.{Combine, Join, MaybeChanged, Topped, Widening, given}
 import sturdy.values.booleans.given
 import sturdy.values.convert.given
 import sturdy.values.floating.given
 import sturdy.values.integer.given
 import sturdy.values.objects.*
-import sturdy.values.ordering.given
-import sturdy.values.arrays.{Array, ArrayOps, LiftedArrayOps}
+import sturdy.values.ordering.{EqOps, given}
+import sturdy.values.arrays.{ArrayOps, LiftedArrayOps}
 import sturdy.values.references.{PowersetAddr, given}
 
 import java.net.URL
 
-enum AbstractReferenceValue[A, O]:
-  case maybeNullObject(obj: O, maybeNull: Boolean)
-  case maybeNullArray(array: A, maybeNull: Boolean)
-  case NullValue()
-
+// Constant propagation analysis for JVM bytecode.
+//
+// Numeric values are abstracted by constants (Topped). References are abstracted by the set of abstract objects and
+// arrays they may point to, where abstract objects/arrays are identified by their allocation site, together with
+// flags that indicate whether the reference may be null and whether it may point to objects that are unknown to the
+// analysis (e.g., objects returned by library methods).
+//
+// Since an abstract object summarizes all objects allocated at the same site, all heap updates are weak. All elements
+// of an array are summarized by a single abstract element.
+//
+// Soundness assumptions (soundiness):
+// - methods of library classes (the JDK) and native methods are not analyzed. They return an unknown value of their
+//   return type, and we assume that they do not modify the state of the analyzed program and throw no exceptions.
+// - static initializers of library classes are not executed and their static fields are unknown.
+// - writes to fields of unknown objects are ignored.
 object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   override type J[A] = WithJoin[A]
   override type Mth = Method
@@ -47,120 +58,188 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
   override type ObjType = ClassFile
   override type FieldName = FieldIdent
-
-  type Obj = Object[Addr, ObjType, Addr, FieldName]
-  type Arr = Array[Addr, Addr, AType, I32]
-  override type RefValue = Topped[AbstractReferenceValue[Arr, Obj]]
   override type TypeRep = ReferenceType
   override type AType = ArrayType
 
-  override final def topRef: RefValue = Topped.Top
+  case class AbstractObject(oid: AddrSet, cls: ClassFile, fields: Map[FieldIdent, AddrSet]):
+    override def toString: String = s"${cls.thisType.toJava}@${oid.addrs.mkString(",")}"
+
+  case class AbstractArray(aid: AddrSet, elements: AddrSet, arrayType: ArrayType, length: I32):
+    override def toString: String = s"${arrayType.toJava}[$length]@${aid.addrs.mkString(",")}"
+
+  case class AbstractReference(objects: Set[AbstractObject], arrays: Set[AbstractArray], maybeNull: Boolean, unknown: Boolean):
+    def isDefinitelyNull: Boolean = maybeNull && objects.isEmpty && arrays.isEmpty && !unknown
+    def isDefinitelyNonNull: Boolean = !maybeNull && !unknown
+    def mayBeNull: Boolean = maybeNull || unknown
+
+    override def toString: String =
+      val parts = objects.toSeq.map(_.toString) ++ arrays.toSeq.map(_.toString) ++
+        (if maybeNull then Seq("null") else Seq()) ++ (if unknown then Seq("?") else Seq())
+      parts.mkString("{", ", ", "}")
+
+  override type RefValue = AbstractReference
+
+  val nullRef: RefValue = AbstractReference(Set(), Set(), true, false)
+
+  override final def topRef: RefValue = AbstractReference(Set(), Set(), true, true)
+
+  def objectRef(o: AbstractObject): RefValue = AbstractReference(Set(o), Set(), false, false)
+
+  def arrayRef(a: AbstractArray): RefValue = AbstractReference(Set(), Set(a), false, false)
 
   override implicit val except: Except[Exc, ExcV, J] = JoinedExcept[Exc, ExcV]()
 
+  // arrays with the same allocation site and type are merged, joining their lengths
+  private def normalizeArrays(arrays: Set[AbstractArray]): Set[AbstractArray] =
+    arrays.groupBy(a => (a.aid, a.elements, a.arrayType)).map { case ((aid, elements, arrayType), as) =>
+      val length = as.map(_.length).reduce((l1, l2) => if l1 == l2 then l1 else Topped.Top)
+      AbstractArray(aid, elements, arrayType, length)
+    }.toSet
+
   given combineRef[W <: Widening]: Combine[RefValue, W] with
-    override def apply(v1: RefValue, v2: RefValue): MaybeChanged[RefValue] = (v1, v2) match
-      case (Topped.Actual(v1), Topped.Actual(v2)) => (v1, v2) match
-        case (AbstractReferenceValue.maybeNullObject(obj, _), AbstractReferenceValue.NullValue()) =>
-          MaybeChanged.Changed(Topped.Actual(AbstractReferenceValue.maybeNullObject(obj, true)))
-        case (AbstractReferenceValue.NullValue(), AbstractReferenceValue.maybeNullObject(obj, _)) =>
-          MaybeChanged.Changed(Topped.Actual(AbstractReferenceValue.maybeNullObject(obj, true)))
-        case (AbstractReferenceValue.maybeNullObject(_, _), AbstractReferenceValue.maybeNullObject(_, _)) =>
-          MaybeChanged.Changed(topRef)
-        case (AbstractReferenceValue.maybeNullArray(_, _), AbstractReferenceValue.maybeNullArray(_, _)) =>
-          MaybeChanged.Changed(topRef)
-        case (AbstractReferenceValue.maybeNullArray(array, _), AbstractReferenceValue.NullValue()) =>
-          MaybeChanged.Changed(Topped.Actual(AbstractReferenceValue.maybeNullArray(array, true)))
-        case (AbstractReferenceValue.NullValue(), AbstractReferenceValue.maybeNullArray(array, _)) =>
-          MaybeChanged.Changed(Topped.Actual(AbstractReferenceValue.maybeNullArray(array, true)))
-        case (AbstractReferenceValue.NullValue(), AbstractReferenceValue.NullValue()) =>
-          MaybeChanged.Changed(topRef)
-        case _ => ???
-      case _ => MaybeChanged.Changed(topRef)
+    override def apply(v1: RefValue, v2: RefValue): MaybeChanged[RefValue] =
+      val joined = AbstractReference(
+        v1.objects ++ v2.objects,
+        normalizeArrays(v1.arrays ++ v2.arrays),
+        v1.maybeNull || v2.maybeNull,
+        v1.unknown || v2.unknown)
+      MaybeChanged(joined, v1)
 
-  given structuralRef[A, O]: Structural[AbstractReferenceValue[A, O]] with {}
+  // the unknown value of a type
+  def topOf(ty: Type): Value = ty match
+    case BooleanType | ByteType | CharType | ShortType | IntegerType => Value.Int32(topI32)
+    case FloatType => Value.Float32(topF32)
+    case LongType => Value.Int64(topI64)
+    case DoubleType => Value.Float64(topF64)
+    case _: ReferenceType => Value.ReferenceValue(topRef)
+    case VoidType => Value.Void
+    case _ => Value.TopValue
 
-  given objOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], f: Failure, eff: EffectStack): ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin] =
-    new ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
-      given hierachy: ClassHierarchy = project.classHierarchy
+  // joins the results and effects of the alternative computations
+  private def joinAll[A](alternatives: Seq[() => A])(using WithJoin[A]): A =
+    if alternatives.isEmpty then throw IllegalStateException("no alternatives to join")
+    mapJoin(alternatives, _())
 
-      override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =
-        val fieldAddrs = fields.map: (v, site, name) =>
-          val addr = alloc(site)
-          store.write(addr, v)
-          (name, addr)
-        .toMap
-        Topped.Actual(AbstractReferenceValue.maybeNullObject(Object(oid, c, fieldAddrs), false))
+  class AbstractObjectOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+    extends ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
 
-      override def getField(context: FieldAccessContext)(ref: RefValue, identifier: FieldName): Value = ref match
-        // TODO: fix
-        case Topped.Top => ??? // getFieldNonActual
-        case Topped.Actual(AbstractReferenceValue.maybeNullObject(obj, _)) => ???
-        // store.read(obj.fields.getOrElse(name, failure.fail(BytecodeFailure.FieldNotFound, s"field $name not found"))).getOrElse(failure.fail(BytecodeFailure.UnboundField, s"$name not bound"))
-        case Topped.Actual(AbstractReferenceValue.NullValue()) => throw NullPointerException()
-        case Topped.Actual(_) => ???
+    override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =
+      val fieldAddrs = fields.map: (v, site, name) =>
+        val addr = alloc(site)
+        store.write(addr, v)
+        (name, addr)
+      .toMap
+      objectRef(AbstractObject(oid, c, fieldAddrs))
 
-      override def setField(context: FieldAccessContext)(ref: RefValue, identifier: FieldName, v: Value): JOption[WithJoin, Unit] = ref match
-        case Topped.Top => JOptionA.some(Value.TopValue)
-        case Topped.Actual(AbstractReferenceValue.maybeNullObject(obj, _)) =>
-          if (!obj.fields.contains(identifier))
-            JOptionA.none
-          else
-            store.write(obj.fields(identifier), v)
-            JOptionA.some(())
-        case Topped.Actual(_) => ???
+    private def npe(site: Site): Nothing = throwClass(site)(ClassType.NullPointerException)
 
-      override def invokeMethod(context: InvokeContext)(staticMethodDeclaration: StaticMth, ref: RefValue, args: Seq[Value])(invoke: (RefValue, Method, Seq[Value]) => Value): Value = ref match
-        case Topped.Top => mkTopVal(staticMethodDeclaration.descriptor.returnType)
-        case Topped.Actual(AbstractReferenceValue.maybeNullObject(obj, _)) =>
-          // TODO: test, add errors/exceptions
-          // val resolvedMethod = resolveMethod(context._3.thisType, staticClass.thisType, mthName, sig)
-          // val selectedMethod = selectMethod(obj.cls.thisType, resolvedMethod)
-          invoke(ref, /* selectedMethod */ ???, args)
-        case Topped.Actual(_) => ???
+    override def getField(context: FieldAccessContext)(ref: RefValue, identifier: FieldName): Value =
+      val (site, accessingClass) = context
+      val field = resolveField(identifier, accessingClass.thisType)(using throwClass(site)).getIdent
+      val reads: Seq[() => Value] = ref.objects.toSeq.map: o =>
+        () => o.fields.get(field) match
+          case Some(addr) => store.read(addr).getOrElse(topOf(field.fieldType))
+          case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
+      joinAll(reads ++
+        Option.when(ref.unknown)(() => topOf(field.fieldType)) ++
+        Option.when(ref.arrays.nonEmpty)(() => throwClass(site)(ClassTypeValues.LinkageError)) ++
+        Option.when(ref.mayBeNull)(() => npe(site)))
 
-      override def makeNull(): RefValue = Topped.Actual(AbstractReferenceValue.NullValue())
+    override def setField(context: FieldAccessContext)(ref: RefValue, identifier: FieldName, v: Value): JOption[WithJoin, Unit] =
+      val (site, accessingClass) = context
+      val field = resolveField(identifier, accessingClass.thisType)(using throwClass(site)).getIdent
+      val writes: Seq[() => Unit] = ref.objects.toSeq.map: o =>
+        () => o.fields.get(field) match
+          case Some(addr) => store.write(addr, v)
+          case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
+      joinAll(writes ++
+        // writes to unknown objects are ignored
+        Option.when(ref.unknown)(() => ()) ++
+        Option.when(ref.arrays.nonEmpty)(() => throwClass(site)(ClassTypeValues.LinkageError)) ++
+        Option.when(ref.mayBeNull)(() => npe(site)))
+      JOptionA.Some(())
 
-      override def isNull(ref: RefValue): I32 = ref match
-        case Topped.Top => topI32
-        case Topped.Actual(AbstractReferenceValue.maybeNullObject(_, false)) => Topped.Actual(0)
-        case Topped.Actual(AbstractReferenceValue.NullValue()) => Topped.Actual(1)
-        case Topped.Actual(_) => ???
+    override def invokeMethod(context: InvokeContext)(staticMethod: StaticMth, ref: RefValue, args: Seq[Value])(invoke: (RefValue, Method, Seq[Value]) => Value): Value =
+      val (site, invokeType, callingClass) = context
+      val objectCalls: Seq[() => Value] = ref.objects.toSeq.map: o =>
+        () =>
+          val selected = selectMethodForInvocation(invokeType, staticMethod, o.cls, callingClass)(using throwClass(site))
+          invoke(objectRef(o), selected, args)
+      // arrays only have the methods of java.lang.Object
+      val arrayCalls: Seq[() => Value] = ref.arrays.toSeq.map: a =>
+        () =>
+          val resolved = resolveMethod(staticMethod.copy(declaringClass = ClassType.Object), callingClass.thisType)(using throwClass(site))
+          invoke(arrayRef(a), resolved, args)
+      joinAll(objectCalls ++ arrayCalls ++
+        // methods of unknown objects are not analyzed
+        Option.when(ref.unknown)(() => topOf(staticMethod.descriptor.returnType)) ++
+        Option.when(ref.mayBeNull)(() => npe(site)))
 
-  given arrayOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], jvV: WithJoin[Value]): ArrayOps[Addr, I32, Value, RefValue, ArrayType, ArrayOpContext, WithJoin] with
-    override def makeArray(ctx: ArrayOpContext)(aid: Addr, defaultValue: => Value, arrayType: AType, arraySize: I32): RefValue = arraySize match
-      case Topped.Actual(size) =>
-        val values = Range.Int(0, size, 1).map: index =>
-          val addr = alloc(ctx)
-          store.write(addr, defaultValue)
-          addr
-        Topped.Actual(AbstractReferenceValue.maybeNullArray(Array(aid, values, arrayType, arraySize), false))
-      case Topped.Top => ??? // TODO
+    override def makeNull(): RefValue = nullRef
 
-    override def get(ctx: ArrayOpContext)(ref: RefValue, idx: I32): JOption[WithJoin, Value] = (ref, idx) match
-      case (Topped.Actual(AbstractReferenceValue.maybeNullArray(array, _)), Topped.Actual(idx)) =>
-        if (idx >= array.vals.size)
-          JOptionA.none
-        else
-          store.read(array.vals(idx))
-      case (Topped.Actual(_), Topped.Actual(_)) => ???
-      case _ => JOptionA.some(Value.TopValue)
+    override def isNull(ref: RefValue): I32 =
+      if ref.isDefinitelyNull then Topped.Actual(1)
+      else if ref.isDefinitelyNonNull then Topped.Actual(0)
+      else Topped.Top
+
+  class AbstractArrayOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+    extends ArrayOps[Addr, I32, Value, RefValue, ArrayType, ArrayOpContext, WithJoin]:
+
+    given joinOptValue: WithJoin[JOptionA[Value]] = MakeJoined
+    given joinOptUnit: WithJoin[JOptionA[Unit]] = MakeJoined
+    given joinI32: WithJoin[I32] = MakeJoined
+
+    // all elements of an array are summarized by a single address.
+    // the number of dimensions distinguishes the arrays of a multianewarray instruction.
+    override def makeArray(ctx: ArrayOpContext)(aid: Addr, defaultValue: => Value, arrayType: AType, arraySize: I32): RefValue =
+      val elements = alloc(Site.ArrayElementInitialization(ctx, arrayType.dimensions))
+      store.write(elements, defaultValue)
+      arrayRef(AbstractArray(aid, elements, arrayType, arraySize))
+
+    // whether the index is within the bounds of the array: Some(true/false) if known, None otherwise
+    private def inBounds(a: AbstractArray, idx: I32): Option[Boolean] = (a.length, idx) match
+      case (Topped.Actual(length), Topped.Actual(i)) => Some(0 <= i && i < length)
+      case (_, Topped.Actual(i)) if i < 0 => Some(false)
+      case _ => None
+
+    private def withArrays[A](ctx: ArrayOpContext, ref: RefValue)(onArray: AbstractArray => A)(onUnknown: => A)(using WithJoin[A]): A =
+      joinAll(ref.arrays.toSeq.map(a => () => onArray(a)) ++
+        Option.when(ref.unknown)(() => onUnknown) ++
+        Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation on object $ref")) ++
+        Option.when(ref.mayBeNull)(() => throwClass(ctx)(ClassType.NullPointerException)))
+
+    override def get(ctx: ArrayOpContext)(ref: RefValue, idx: I32): JOption[WithJoin, Value] =
+      withArrays[JOptionA[Value]](ctx, ref) { a =>
+        inBounds(a, idx) match
+          case Some(true) => JOptionA.Some(store.read(a.elements).getOrElse(Value.TopValue))
+          case Some(false) => JOptionA.None()
+          case None => JOptionA.NoneSome(store.read(a.elements).getOrElse(Value.TopValue))
+      } (JOptionA.NoneSome(Value.TopValue))
 
     override def set(ctx: ArrayOpContext)(ref: RefValue, idx: I32, v: Value): JOption[WithJoin, Unit] =
-      (ref, idx) match
-        case (Topped.Actual(AbstractReferenceValue.maybeNullArray(array, _)), Topped.Actual(idx)) =>
-          if (idx >= array.vals.size)
-            JOptionA.none
-          else
-            store.write(array.vals(idx), v)
-            JOptionA.some(())
-        case (Topped.Actual(_), Topped.Actual(_)) => ???
-        case _ => JOptionA.none
+      withArrays[JOptionA[Unit]](ctx, ref) { a =>
+        inBounds(a, idx) match
+          case Some(true) => store.write(a.elements, v); JOptionA.Some(())
+          case Some(false) => JOptionA.None()
+          case None => store.write(a.elements, v); JOptionA.NoneSome(())
+      } (JOptionA.NoneSome(()))
 
-    override def length(ctx: ArrayOpContext)(ref: RefValue): I32 = ref match
-      case Topped.Top => topI32
-      case Topped.Actual(AbstractReferenceValue.maybeNullArray(array, _)) => array.arraySize
-      case Topped.Actual(_) => ???
+    override def length(ctx: ArrayOpContext)(ref: RefValue): I32 =
+      withArrays[I32](ctx, ref)(_.length)(topI32)
+
+  given AbstractRefEqOps: EqOps[RefValue, Bool] with
+    override def equ(r1: RefValue, r2: RefValue): Bool =
+      if r1.isDefinitelyNull && r2.isDefinitelyNull then Topped.Actual(true)
+      else if (r1.isDefinitelyNull && r2.isDefinitelyNonNull) || (r1.isDefinitelyNonNull && r2.isDefinitelyNull) then Topped.Actual(false)
+      else if !r1.unknown && !r2.unknown && !(r1.maybeNull && r2.maybeNull) &&
+        r1.objects.map(_.oid).intersect(r2.objects.map(_.oid)).isEmpty &&
+        r1.arrays.map(_.aid).intersect(r2.arrays.map(_.aid)).isEmpty then Topped.Actual(false)
+      // abstract objects summarize several concrete objects, so even equal abstract objects may be different
+      else Topped.Top
+
+    override def neq(r1: RefValue, r2: RefValue): Bool = equ(r1, r2) match
+      case Topped.Actual(b) => Topped.Actual(!b)
+      case Topped.Top => Topped.Top
 
   class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value]) extends GenericInstance:
     override val fixpoint: fix.Fixpoint[FixIn, FixOut] =
@@ -185,18 +264,20 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val stack = new JoinableDecidableOperandStack
     override val failure = new CollectedFailures[BytecodeFailure]
-    override val except = new JoinedExcept()
+    // the effects whose state is captured by exceptions and restored by their handlers
+    private lazy val throwStateEffects: Effect = EffectList(stack, store, frame, staticFieldTable)
+    override val except = new JoinedExcept[Exc, ExcV](using ExceptionalJvm[Value](() => throwStateEffects))
     override val objAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext(site => PowersetAddr(Addr.Object(site)))
     override val objFieldAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
       case Site.FieldInitialization(s, ident) => PowersetAddr(Addr.Field(s, ident))
-      case _ => ??? // TODO
+      case site => throw IllegalArgumentException(s"unexpected site for field allocation: $site")
     override val arrayAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext(site => PowersetAddr(Addr.Array(site)))
     override val arrayValAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
       case Site.ArrayElementInitialization(s, ix) => PowersetAddr(Addr.ArrayElement(s, ix))
-      case _ => ??? // TODO
+      case site => throw IllegalArgumentException(s"unexpected site for array allocation: $site")
     override val staticAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
       case Site.StaticInitialization(ident) => PowersetAddr(Addr.Static(ident))
-      case _ => ??? // TODO
+      case site => throw IllegalArgumentException(s"unexpected site for static field allocation: $site")
     override val store: AStoreThreaded[abstractions.Addr, Addr, Value] = new AStoreThreaded(initStore)
     override val frame = JoinableDecidableCallFrame(0, List())
     override val project: Project[URL] = proj
@@ -208,19 +289,24 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     private given Failure = failure
 
-    given constantTypeOps[OID, AID](using project: Project[URL]): TypeOps[RefValue, TypeRep] with
-      override def typeOf(v: RefValue): ReferenceType =
-        if v.isActual then
-          val refVal = v.get
-          refVal match
-            case AbstractReferenceValue.maybeNullObject(obj, _) => obj.cls.thisType
-            case AbstractReferenceValue.maybeNullArray(array, _) => array.arrayType
-            case AbstractReferenceValue.NullValue() => ??? // TODO
-        else
-          ??? // TODO
+    private def isSubtype(sub: ReferenceType, sup: ReferenceType): Boolean =
+      project.classHierarchy.isSubtypeOf(sub, sup)
 
+    given constantTypeOps: TypeOps[RefValue, TypeRep] with
+      override def typeOf(v: RefValue): ReferenceType =
+        if !v.unknown && v.arrays.isEmpty && v.objects.map(_.cls).size == 1 then v.objects.head.cls.thisType
+        else if !v.unknown && v.objects.isEmpty && v.arrays.map(_.arrayType).size == 1 then v.arrays.head.arrayType
+        else ClassType.Object
+
+      // the generic interpreter only uses this operation with values (not with side effects) in the branches
       override def ifInstanceOf[A](v: RefValue, ty: ReferenceType)(ifTrue: => A)(ifFalse: => A): A =
-        ??? // TODO
+        val decisions = v.objects.map(o => isSubtype(o.cls.thisType, ty)) ++ v.arrays.map(a => isSubtype(a.arrayType, ty)) ++
+          (if v.unknown then Set(true, false) else Set())
+        if decisions.isEmpty || decisions == Set(true) then ifTrue
+        else if decisions == Set(false) then ifFalse
+        else (ifTrue, ifFalse) match
+          case (t: Value, f: Value) => Join[Value](t, f).get.asInstanceOf[A]
+          case (t, f) => throw UnsupportedOperationException(s"cannot join results $t and $f of an undecided instanceof check")
 
     given intSizeOps: SizeOps[I32, Bool] with
       override def is32Bit(v: I32): Bool = Topped.Actual(true)
@@ -241,26 +327,84 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
       new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using objOps(using objFieldAlloc, store, project, failure, effectStack)
+        using AbstractObjectOps(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
       )
 
     override val arrayOps: ArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin] =
       new LiftedArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using new arrayOps(using arrayValAlloc, store, jvV)
+        using AbstractArrayOps(using arrayValAlloc, store, effectStack, this.throwClass, jvV, joinUnit)
       )
 
-    override def exceptionHandler(mth: Method)(using Fixed): Exc => Unit =
-      ??? // TODO
+    // library and native methods are not analyzed
+    override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
+      if mth.isNative || project.isLibraryType(mth.classFile.thisType) then Some(topOf(mth.returnType))
+      else None
 
-  private def mkTopVal(ty: Type): Value = ty match
-    case ByteType => Value.Int32(topI32)
-    case ShortType => Value.Int32(topI32)
-    case IntegerType => Value.Int32(topI32)
-    case FloatType => Value.Float32(topF32)
-    case LongType => Value.Int64(topI64)
-    case DoubleType => Value.Float64(topF64)
-    case BooleanType => Value.Int32(topI32)
-    case CharType => Value.Int32(topI32)
-    case _: ClassType => Value.ReferenceValue(topRef)
-    case _: ArrayType => Value.ReferenceValue(topRef)
-    case _ => ??? // TODO: not implemented
+    // static initializers of library classes are not analyzed
+    override protected def requiresInitialization(classType: ClassType): Boolean =
+      !project.isLibraryType(classType)
+
+    override protected def staticFieldOfUninitializedClass(field: Field)(using Site): Value =
+      topOf(field.fieldType)
+
+    // constant method handles (generated by OPAL for records) are opaque objects, their invocation is a library call
+    override def methodHandleObject(handle: org.opalj.br.MethodHandle)(using site: Site): Value =
+      createObject(ClassType("java/lang/invoke/MethodHandle"))
+
+    private lazy val frameLocalEffects: Effect = EffectList(stack, frame)
+
+    override protected def saveFrameState(): Any = frameLocalEffects.getState
+
+    override protected def restoreFrameState(state: Any): Unit =
+      frameLocalEffects.setState(state.asInstanceOf[frameLocalEffects.State])
+
+    // basic blocks end before instructions with several predecessors, such that the abstract states of all
+    // paths are joined there (the jump exceptions of all predecessors are joined by the except effect)
+    override protected def endsBlockBefore(mth: Method, pc: Int): Boolean =
+      joinPoints.getOrElseUpdate(mth, {
+        var joins = mth.body.get.exceptionHandlers.map(_.handlerPC).toSet
+        mth.body.get.cfJoins.foreach(pc => joins += pc)
+        joins
+      }).contains(pc)
+
+    private val joinPoints = scala.collection.mutable.Map[Method, Set[Int]]()
+
+    override def exceptionHandler(mth: Method)(using Fixed): Exc => Unit =
+      case JvmExcept.Jump(targetPC) =>
+        enterMethod(targetPC, mth)
+      case JvmExcept.Ret(_) =>
+        throw UnsupportedOperationException("unsupported instruction: ret")
+      case JvmExcept.Return(_) =>
+        ()
+      case JvmExcept.ThrowObject(exception, pc) =>
+        handleException(mth, exception.asRef, pc)
+
+    // dispatches an abstract exception to the exception handlers of the method:
+    // each abstract exception object is handled by the first handler whose catch type matches its class,
+    // unknown exceptions may be handled by any handler or leave the method.
+    private def handleException(mth: Method, exception: RefValue, pc: Int)(using Fixed): Unit =
+      val handlers = activeExceptionHandlers(mth, pc)
+      def handlerFor(cls: ReferenceType) = handlers.find(_.catchType.forall(ct => isSubtype(cls, ct)))
+      val known: Map[Option[Int], RefValue] =
+        (exception.objects.toSeq.map(o => handlerFor(o.cls.thisType).map(_.handlerPC) -> objectRef(o)) ++
+          exception.arrays.toSeq.map(a => handlerFor(a.arrayType).map(_.handlerPC) -> arrayRef(a)))
+          .groupMapReduce(_._1)(_._2)((r1, r2) => Join(r1, r2).get)
+      val unknown: Map[Option[Int], RefValue] =
+        if exception.unknown then
+          val exc = topRef.copy(maybeNull = false)
+          (handlers.map(h => Some(h.handlerPC)) :+ None).map(_ -> exc).toMap
+        else Map()
+      val targets = (known.toSeq ++ unknown.toSeq).groupMapReduce(_._1)(_._2)((r1, r2) => Join(r1, r2).get)
+      if targets.isEmpty then
+        // only null was thrown, which athrow already turned into a NullPointerException
+        ()
+      else
+        mapJoin(targets.toSeq, { (target, exc) =>
+          stack.clearCurrentOperandFrame()
+          target match
+            case Some(handlerPC) =>
+              stack.push(Value.ReferenceValue(exc))
+              enterMethod(handlerPC, mth)
+            case None =>
+              except.throws(JvmExcept.ThrowObject(Value.ReferenceValue(exc), pc))
+        })(using joinUnit)

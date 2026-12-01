@@ -22,7 +22,7 @@ object RealPrograms:
   val programs: Seq[String] = Seq(
     "WideLocals", "Loops", "Recursion", "Exceptions", "Synchronized", "Strings", "Numbers", "StaticInit",
     "ArraysTest", "ObjectOriented", "Lambdas", "Generics", "Collections",
-    "ExpressionEvaluator", "Simulation", "RandomAndAtomics", "Streams"
+    "ExpressionEvaluator", "Simulation", "RandomAndAtomics", "Streams", "AnalysisTargets"
   )
 
   lazy val classesDir: File = Paths.get(getClass.getResource("/" + packageName).toURI).toFile
@@ -78,7 +78,7 @@ object RealPrograms:
         Outcome.Finished
       catch
         case CFailureException(interp.AbortEval.Exit(_), _) => Outcome.Finished
-        case ConcreteSturdyException(JvmExcept.ThrowObject(exc: ConcreteInterpreter.Value)) =>
+        case ConcreteSturdyException(JvmExcept.ThrowObject(exc: ConcreteInterpreter.Value, _)) =>
           val message = try Option(interp.natives.hostString(interp.natives.readField(exc, abstractions.FieldIdent.ThrowableDetailMessage))) catch case _: Throwable => None
           val vmExceptions = interp.vmExceptionCallStacks.map((c, stack) => s"${c.toJava} at\n    ${stack.take(12).map(_.toJava).mkString("\n    ")}")
           Outcome.UncaughtException(s"${interp.natives.typeOf(exc).toJava}${message.map(": " + _).getOrElse("")}\nlast exceptions raised by the JVM:\n  ${vmExceptions.mkString("\n  ")}")

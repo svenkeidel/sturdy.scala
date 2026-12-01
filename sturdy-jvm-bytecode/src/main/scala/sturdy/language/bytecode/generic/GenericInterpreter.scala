@@ -32,7 +32,10 @@ enum JvmExcept[V]:
   case Jump(pc: Int)
   case Ret(pc: V)
   case Return(returnValue: V)
-  case ThrowObject(exception: V)
+  // the pc is the instruction of the current method that raised the exception or that invoked the method that raised it.
+  // it determines the active exception handlers. it is part of the exception, since abstract interpreters may handle
+  // exceptions only after the evaluation of the current block has finished.
+  case ThrowObject(exception: V, pc: Int)
 
 // throw an exception given its class and a site
 type ThrowClass = Site => ClassType => Nothing
@@ -420,9 +423,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       // Load and Store Statics opcode 178 - 179
       case GETSTATIC(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
-        val addr = getStaticFieldAddr(mth.classFile.thisType, mth, ident)
-        val v = store.readOrElse(addr, fail(BytecodeFailure.UnboundStaticVar, name))
-        stack.push(v)
+        val resolvedField = resolveField(ident, mth.classFile.thisType)
+        if !requiresInitialization(resolvedField.classFile.thisType) then
+          stack.push(staticFieldOfUninitializedClass(resolvedField))
+        else
+          val addr = getStaticFieldAddr(mth.classFile.thisType, mth, ident)
+          val v = store.readOrElse(addr, fail(BytecodeFailure.UnboundStaticVar, name))
+          stack.push(v)
 
       case PUTSTATIC(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
@@ -433,9 +440,10 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         // the omitted requirement was added in java 7
         if field.isFinal && !(field.classFile == mth.classFile /* && mth.isStaticInitializer */) then
           throwClass(ClassTypeValues.IllegalAccessError)
-        val addr = getStaticFieldAddr(mth.classFile.thisType, mth, ident)
         val v = stack.popOrAbort()
-        store.write(addr, v)
+        if requiresInitialization(field.classFile.thisType) then
+          val addr = getStaticFieldAddr(mth.classFile.thisType, mth, ident)
+          store.write(addr, v)
 
       // Load and Store Fields opcode 180 - 181
       case GETFIELD(declaringClass, name, fieldType) =>
@@ -522,7 +530,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         branchOpsUnit.boolBranch(objectOps.isNull(objectref)) {
           throwClass(ClassType.NullPointerException)
         } {
-          except.throws(JvmExcept.ThrowObject(objectref))
+          except.throws(JvmExcept.ThrowObject(objectref, currentPC))
         }
 
       // checkcast opcode 192
@@ -532,7 +540,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
           // not null
           // this performs access control, the type should be resolved by opal
           resolveClass(referenceType, mth.classFile.thisType)
-          typeOps.ifInstanceOf(objectref, referenceType) {} {
+          branchOpsUnit.boolBranch(isInstanceOf(objectref, referenceType)) {} {
             throwClass(ClassType.ClassCastException)
           }
         }
@@ -546,11 +554,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
           // this performs access control, the type should be resolved by opal
           resolveClass(referenceType, mth.classFile.thisType)
           // not null
-          typeOps.ifInstanceOf(objectref, referenceType) {
-            stack.push(i32ops.integerLit(1))
-          } {
-            stack.push(i32ops.integerLit(0))
-          }
+          stack.push(isInstanceOf(objectref, referenceType))
         }
 
       // monitorenter opcode 194, monitorexit opcode 195
@@ -612,6 +616,10 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       value.substring(value.lastIndexOf('$') + 1)
     else value
 
+  // whether a non-null reference is an instance of the given type, as an int value (0 or 1)
+  private def isInstanceOf(objectref: V, referenceType: ReferenceType): V =
+    typeOps.ifInstanceOf(objectref, referenceType)(i32ops.integerLit(1))(i32ops.integerLit(0))
+
   // returns the class file of a given type or throws an exception
   def getClassFile(classType: ClassType)(using Site): ClassFile =
     project.classFile(classType).getOrElse:
@@ -653,15 +661,15 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         // static initializers are void
         val _ = invoke(mth, Seq())
       } {
-        case JvmExcept.ThrowObject(obj) =>
+        case JvmExcept.ThrowObject(obj, _) =>
           classInitializationState.set((), classType, InitializationResult.Failure)
           // JVM spec §5.5 step 11: errors are rethrown, other exceptions are wrapped in an ExceptionInInitializerError
-          typeOps.ifInstanceOf(obj, ClassType("java/lang/Error")) {
-            except.throws(JvmExcept.ThrowObject(obj))
+          branchOpsUnit.boolBranch(isInstanceOf(obj, ClassType("java/lang/Error"))) {
+            except.throws(JvmExcept.ThrowObject(obj, currentPC))
           } {
             val error = createThrowable(ClassType.ExceptionInInitializerError, None)
             objectOps.setField(site, getClassFile(ClassType.Throwable))(error, FieldIdent.ThrowableCause, obj)
-            except.throws(JvmExcept.ThrowObject(error))
+            except.throws(JvmExcept.ThrowObject(error, currentPC))
           }
         case e => except.throws(e)
       }
@@ -671,6 +679,10 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
   // classes whose static initializer should not be executed, because the interpreter models them
   protected def requiresInitialization(classType: ClassType): Boolean = true
+
+  // the value of a static field of a class that is not initialized by the interpreter (see requiresInitialization)
+  protected def staticFieldOfUninitializedClass(field: Field)(using Site): V =
+    throw UnsupportedOperationException(s"static field ${field.toJava} of a class that is not initialized")
 
   // hook that is called after a class has been initialized successfully.
   // used by the concrete interpreter to set up the parts of the JDK that are normally initialized by the VM (e.g., System.out)
@@ -749,13 +761,28 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       else
         throw UnsupportedOperationException(s"body of ${mth.toString} is empty")
 
-    stack.withNewFrame(0):
-      frame.withNew(0, initialLocals(mth, args, body.maxLocals).zipWithIndex.map((x, y) => (y, Some(x))), site):
-        enterMethod(0, mth)
-        if mth.descriptor.returnType.isVoidType then
-          voidOps.value()
-        else
-          stack.popOrAbort()
+    val callerPC = currentPC
+    val callerState = saveFrameState()
+    except.tryCatch {
+      stack.withNewFrame(0):
+        frame.withNew(0, initialLocals(mth, args, body.maxLocals).zipWithIndex.map((x, y) => (y, Some(x))), site):
+          enterMethod(0, mth)
+          if mth.descriptor.returnType.isVoidType then
+            voidOps.value()
+          else
+            stack.popOrAbort()
+    } {
+      // exceptions that leave the callee are raised by the invoke instruction of the caller
+      case JvmExcept.ThrowObject(exc, _) =>
+        restoreFrameState(callerState)
+        except.throws(JvmExcept.ThrowObject(exc, callerPC))
+      case exc => except.throws(exc)
+    }
+
+  // abstract interpreters store the state of the effects in exceptions (see Exceptions.ThrowState). when an exception
+  // leaves a method, its handler restores the state of the callee, so we have to restore the frame-local state of the caller
+  protected def saveFrameState(): Any = ()
+  protected def restoreFrameState(state: Any): Unit = ()
 
   // the local variable array of a method invocation, see JVM spec §2.6.1:
   // arguments are stored starting at index 0, values of type long and double occupy two consecutive slots.
@@ -818,6 +845,9 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   def activeExceptionHandlers(mth: Method, pc: Int): Seq[ExceptionHandler] =
     mth.body.get.exceptionHandlers.filter(h => h.startPC <= pc && pc < h.endPC)
 
+  // whether the current block should end before the instruction at pc, continuing with a jump to pc
+  protected def endsBlockBefore(mth: Method, pc: Int): Boolean = false
+
   // evaluates each instruction of the given method's body, starting with pc.
   // the evaluation of a basic block ends when an instruction throws (jumps, returns and exceptions are modeled as JvmExcept)
   protected def runBody(startPC: Int, mth: Method)(using Fixed): Unit =
@@ -829,6 +859,8 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       val currInst = instructions(pc)
       if currInst == null then
         throw IllegalStateException(s"can't find instruction with pc $pc in ${mth.toJava}")
+      if pc != startPC && endsBlockBefore(mth, pc) then
+        except.throws(JvmExcept.Jump(pc))
       frame.setData(pc)
       evalFix(currInst, mth, pc)
       // instructions without fall-through successor (goto, return, athrow, switch) always throw,
@@ -926,10 +958,15 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // the exception object is allocated without running a constructor, we only initialize the fields
   // of java.lang.Throwable that would otherwise be inconsistent.
   private implicit def throwClass(c: ClassType)(using site: Site): Nothing =
-    except.throws(JvmExcept.ThrowObject(createThrowable(c, None)))
+    except.throws(JvmExcept.ThrowObject(createThrowable(c, None), currentPC))
 
   def throwClassWithMessage(c: ClassType, message: String)(using site: Site): Nothing =
-    except.throws(JvmExcept.ThrowObject(createThrowable(c, Some(message))))
+    except.throws(JvmExcept.ThrowObject(createThrowable(c, Some(message)), currentPC))
+
+  // the pc of the instruction that is currently executed
+  def currentPC(using site: Site): Int = site match
+    case Site.Instruction(_, pc) => pc
+    case _ => frame.data
 
   def createThrowable(c: ClassType, message: Option[String])(using site: Site): V =
     val exc = createObject(c)

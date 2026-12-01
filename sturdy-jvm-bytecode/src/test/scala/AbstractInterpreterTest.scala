@@ -26,10 +26,8 @@ class AbstractInterpreterTest extends AnyFunSuite:
       (_, ex) => cancel(s"project setup failed: $ex")
     )
 
-    val simpleMath: ClassFile =
-      process(new DataInputStream(new FileInputStream(simpleMathName))) { in =>
-        org.opalj.br.reader.Java17Framework.ClassFile(in)
-      }.head
+    // use the class file of the project, which OPAL loaded with invokedynamic rewriting
+    val simpleMath: ClassFile = pWithLibrary.classFile(ClassType("sturdy/language/bytecode/simple/SimpleMath")).get
     val complicatedMath = pWithLibrary.classFile(ClassType("sturdy/language/bytecode/simple/ComplicatedMath")).get
 
     val testMths = simpleMath.methodsWithBody.filter(mth => mth.actualArgumentsCount == 0).filter(mth => mth.name != "<clinit>").filter(mth => mth.name != "stringBuilderTest").concat(

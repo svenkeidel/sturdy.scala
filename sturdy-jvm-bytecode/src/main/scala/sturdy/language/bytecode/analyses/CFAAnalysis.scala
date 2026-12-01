@@ -135,5 +135,5 @@ object CFAAnalysis extends Interpreter:
         throw UnsupportedOperationException("ret exceptions are not handled") // TODO
       case JvmExcept.Return(_) =>
         ()
-      case JvmExcept.ThrowObject(exception) =>
+      case JvmExcept.ThrowObject(exception, _) =>
         ??? // TODO

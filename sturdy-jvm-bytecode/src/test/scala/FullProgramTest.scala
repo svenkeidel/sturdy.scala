@@ -27,6 +27,7 @@ class FullProgramTest extends AnyFunSuite:
       // main expects a String[] argument
       interp.stack.push(interp.createArray(ConcreteInterpreter.Value.Int32(0), org.opalj.br.ClassType.String)(using sturdy.language.bytecode.abstractions.Site.External))
       println("Concrete Interpretation: " ++ interp.invokeExternal(mth).toString)
+      absInterp.stack.push(absInterp.createArray(ConstantAnalysis.Value.Int32(sturdy.values.Topped.Actual(0)), org.opalj.br.ClassType.String)(using sturdy.language.bytecode.abstractions.Site.External))
       println("Abstract Interpretation: " ++ absInterp.invokeExternal(mth).toString)
       //println(interp.arrayValStore.entries.toSeq.sortBy(_._1))
       //println(interp.objFieldStore.entries)

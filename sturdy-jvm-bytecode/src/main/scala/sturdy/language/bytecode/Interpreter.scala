@@ -103,6 +103,7 @@ trait Interpreter:
       case (Value.Float32(i1), Value.Float32(i2)) => Combine[F32, W](i1, i2).map(Value.Float32.apply)
       case (Value.Float64(i1), Value.Float64(i2)) => Combine[F64, W](i1, i2).map(Value.Float64.apply)
       case (Value.ReferenceValue(r1), Value.ReferenceValue(r2)) => Combine[RefValue, W](r1, r2).map(Value.ReferenceValue.apply)
+      case (Value.Void, Value.Void) => MaybeChanged.Unchanged(Value.Void)
       case _ => MaybeChanged(Value.TopValue, v1)
 
   given ValueBytecodeOps
@@ -219,10 +220,12 @@ trait Interpreter:
     final val typeOps: TypeOps[Value, TypeRep] = new TypeOps[Value, TypeRep]:
       override def typeOf(v: Value): TypeRep = v match
         case Value.ReferenceValue(r) => refTypeOps.typeOf(r)
+        case Value.TopValue => refTypeOps.typeOf(topRef)
         case x => throw IllegalArgumentException(s"expected reference value but got $x")
 
       override def ifInstanceOf[A](v: Value, ty: TypeRep)(ifTrue: => A)(ifFalse: => A): A = v match
         case Value.ReferenceValue(r) => refTypeOps.ifInstanceOf(r, ty)(ifTrue)(ifFalse)
+        case Value.TopValue => refTypeOps.ifInstanceOf(topRef, ty)(ifTrue)(ifFalse)
         case x => throw IllegalArgumentException(s"expected reference value but got $x")
 
     final val sizeOps: SizeOps[Value, Value] =
