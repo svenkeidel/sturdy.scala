@@ -4,7 +4,8 @@ import org.opalj.br.analyses.Project
 import org.opalj.br.{ArrayType, BooleanType, ByteType, CharType, ClassFile, ClassType, DoubleType, Field, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type, VoidType}
 import sturdy.data.{*, given}
 import sturdy.data.MayJoin.WithJoin
-import sturdy.effect.{Effect, EffectList, EffectStack, TrySturdy}
+import sturdy.effect.{EffectStack, TrySturdy}
+import sturdy.util.{Lazy, lazily}
 import sturdy.effect.allocation.{AAllocatorFromContext, Allocator}
 import sturdy.effect.callframe.JoinableDecidableCallFrame
 import sturdy.effect.except.{Except, JoinedExcept}
@@ -52,7 +53,6 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   override type Mth = Method
   override type StaticMth = StaticMethodDeclaration
   private type Exc = JvmExcept[Value]
-  override type ExcV = JvmExceptAbstract[Value]
 
   override type Addr = AddrSet
 
@@ -87,7 +87,6 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
   def arrayRef(a: AbstractArray): RefValue = AbstractReference(Set(), Set(a), false, false)
 
-  override implicit val except: Except[Exc, ExcV, J] = JoinedExcept[Exc, ExcV]()
 
   // arrays with the same allocation site and type are merged, joining their lengths
   private def normalizeArrays(arrays: Set[AbstractArray]): Set[AbstractArray] =
@@ -264,9 +263,9 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val stack = new JoinableDecidableOperandStack
     override val failure = new CollectedFailures[BytecodeFailure]
-    // the effects whose state is captured by exceptions and restored by their handlers
-    private lazy val throwStateEffects: Effect = EffectList(stack, store, frame, staticFieldTable)
-    override val except = new JoinedExcept[Exc, ExcV](using ExceptionalJvm[Value](() => throwStateEffects))
+    // exceptions with the same target are joined, including the effect states they carry (see Exceptions)
+    private given Lazy[EffectStack] = lazily(effectStack)
+    override val except: JoinedExcept[Exc, ExcV] = new JoinedExcept[Exc, ExcV]
     override val objAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext(site => PowersetAddr(Addr.Object(site)))
     override val objFieldAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
       case Site.FieldInitialization(s, ident) => PowersetAddr(Addr.Field(s, ident))
@@ -351,13 +350,6 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override def methodHandleObject(handle: org.opalj.br.MethodHandle)(using site: Site): Value =
       createObject(ClassType("java/lang/invoke/MethodHandle"))
 
-    private lazy val frameLocalEffects: Effect = EffectList(stack, frame)
-
-    override protected def saveFrameState(): Any = frameLocalEffects.getState
-
-    override protected def restoreFrameState(state: Any): Unit =
-      frameLocalEffects.setState(state.asInstanceOf[frameLocalEffects.State])
-
     // basic blocks end before instructions with several predecessors, such that the abstract states of all
     // paths are joined there (the jump exceptions of all predecessors are joined by the except effect)
     override protected def endsBlockBefore(mth: Method, pc: Int): Boolean =
@@ -369,14 +361,17 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     private val joinPoints = scala.collection.mutable.Map[Method, Set[Int]]()
 
+    // every handler continues in the (joined) state in which its exceptions were raised
     override def exceptionHandler(mth: Method)(using Fixed): Exc => Unit =
-      case JvmExcept.Jump(targetPC) =>
+      case JvmExcept.Jump(targetPC, state) =>
+        restoreExceptionState(state)
         enterMethod(targetPC, mth)
       case JvmExcept.Ret(_) =>
         throw UnsupportedOperationException("unsupported instruction: ret")
-      case JvmExcept.Return(_) =>
-        ()
-      case JvmExcept.ThrowObject(exception, pc) =>
+      case JvmExcept.Return(_, state) =>
+        restoreExceptionState(state)
+      case JvmExcept.ThrowObject(exception, pc, state) =>
+        restoreExceptionState(state)
         handleException(mth, exception.asRef, pc)
 
     // dispatches an abstract exception to the exception handlers of the method:
@@ -406,5 +401,5 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
               stack.push(Value.ReferenceValue(exc))
               enterMethod(handlerPC, mth)
             case None =>
-              except.throws(JvmExcept.ThrowObject(Value.ReferenceValue(exc), pc))
+              throwObject(Value.ReferenceValue(exc), pc)
         })(using joinUnit)

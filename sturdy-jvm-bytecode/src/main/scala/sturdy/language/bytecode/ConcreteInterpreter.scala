@@ -57,7 +57,6 @@ object ConcreteInterpreter extends Interpreter:
 
   override type ExcV = JvmExcept[Value]
 
-  override implicit val except: Except[JvmExcept[Value], ExcV, J] = ConcreteExcept[ExcV]()
 
   override def topI32: Int = throw UnsupportedOperationException()
 
@@ -305,7 +304,9 @@ object ConcreteInterpreter extends Interpreter:
         except.tryCatch {
           runBody(pc, mth)
         } {
-          case JvmExcept.Jump(targetPC) => next = targetPC
+          case JvmExcept.Jump(targetPC, state) =>
+            restoreExceptionState(state)
+            next = targetPC
           case exc => handleExcept(mth, exc)(next = _)
         }
 
@@ -313,13 +314,15 @@ object ConcreteInterpreter extends Interpreter:
       handleExcept(mth, exc)(enterMethod(_, mth))
 
     private def handleExcept(mth: Method, exc: JvmExcept[Value])(continueAt: Int => Unit): Unit = exc match
-      case JvmExcept.Jump(targetPC) =>
+      case JvmExcept.Jump(targetPC, state) =>
+        restoreExceptionState(state)
         continueAt(targetPC)
       case JvmExcept.Ret(_) =>
         throw UnsupportedOperationException("unsupported instruction: ret")
-      case JvmExcept.Return(_) =>
-        ()
-      case JvmExcept.ThrowObject(exception, pc) =>
+      case JvmExcept.Return(_, state) =>
+        restoreExceptionState(state)
+      case JvmExcept.ThrowObject(exception, pc, state) =>
+        restoreExceptionState(state)
         // the first handler in the exception table that covers the pc and matches the exception's class (JVM spec §2.10)
         val handler = activeExceptionHandlers(mth, pc).find: h =>
           h.catchType.forall(catchType => bytecodeOps.typeOps.ifInstanceOf(exception, catchType)(true)(false))
@@ -330,7 +333,7 @@ object ConcreteInterpreter extends Interpreter:
             stack.push(exception)
             continueAt(h.handlerPC)
           case None =>
-            except.throws(JvmExcept.ThrowObject(exception, pc))
+            throwObject(exception, pc)
 
     // the methods currently being executed, used for debugging
     val callStack: scala.collection.mutable.Stack[Method] = scala.collection.mutable.Stack()

@@ -39,7 +39,6 @@ trait Interpreter:
 
   type ExcV
 
-  implicit val except: Except[JvmExcept[Value], ExcV, J]
 
   enum Value:
     case TopValue

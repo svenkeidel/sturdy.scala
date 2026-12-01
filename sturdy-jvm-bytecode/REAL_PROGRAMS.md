@@ -11,14 +11,14 @@ code were problematic.
 * `RealProgramsConcreteTest` runs every program on the real JVM (`java` of the JDK that runs the tests) and with the
   `ConcreteInterpreter`, and compares the printed output **character by character**. The JDK class library is not
   stubbed: the interpreter executes the bytecode of the JDK 21 classes (`java.util.HashMap`, streams, `StringBuilder`, ...).
-* `ConstantAnalysisTest` analyzes 33 methods of `AnalysisTargets.java` with the constant analysis. For each method it
+* `ConstantAnalysisTest` analyzes 35 methods of `AnalysisTargets.java` with the constant analysis. For each method it
   checks soundness (the result of the concrete interpreter is described by the abstract result) and, for 18 methods,
   precision (the analysis computes the exact constant).
 * `ConstantAnalysisProgramsTest` runs the constant analysis on the `main` method of every program and checks that it
   terminates without crashing.
 
 Results: all 18 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
-is sound on all 33 targets and exact on the 18 expected ones; it analyzes the `main` methods of 17 of the 18 programs
+is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 17 of the 18 programs
 within the 60 s budget (`ExpressionEvaluator`, a recursive-descent parser, exceeds it and is reported as canceled).
 The pre-existing tests `test`, `NewTest`, `FullProgramTest` and `AbstractInterpreterTest` pass as well.
 
@@ -178,9 +178,20 @@ another and only joined their values, so the effects of one branch (operand stac
 effect state of the branch that continues when the other branch throws, and `JoinedExcept` only stores exception
 *values*. Since jumps and returns are exceptions, the state of a branch that jumps was replaced by the state of the
 branch that falls through. For `int y = 0; if (x != 3) { y = 1; } return y;` with unknown `x`, the analysis
-reported `y == 1` (the concrete result is 0). Now `JvmExceptAbstract` stores the state of the operand stack, locals,
-heap and static fields at the throw (`ThrowState`), joins these states when exceptions are joined, and the handler
-restores the state of each exception. When an exception leaves a callee, the caller's frame-local state is restored.
+reported `y == 1` (the concrete result is 0).
+
+The fix follows the WebAssembly interpreter: `JvmExcept.Jump`, `Return` and `ThrowObject` carry the effect state at
+the throw, which the generic interpreter captures with `effectStack.getOutState(FixIn.Exception)` (the effects of
+`FixIn.Exception` are the operand stack, the locals, the store and the static fields). Every handler continues in the
+state of its exception with `effectStack.setOutState(FixIn.Exception, state)`. The abstract exception domain is
+`ExceptionalByTarget` (`abstractions/Exceptions.scala`): exceptions with the same target (jump target, return, or pc
+that raised an exception) are joined, including their effect states, using `joinOut`/`widenOut` of the effect stack.
+When an exception leaves a callee, it keeps the callee's heap but gets the caller's operand stack and locals. For the
+concrete interpreter the effects are stateless, so the captured state is `()`.
+
+The switch instructions had a related problem: `tableswitch` assigned the target to a variable inside joined branches
+and jumped once afterwards, and both switches compared abstract values with `==`. Now every case is a branch with
+its own jump.
 Additionally, abstract basic blocks end before control-flow join points (`endsBlockBefore`), so the states of all
 paths are joined there instead of analyzing the rest of the method once per path.
 
@@ -188,7 +199,7 @@ paths are joined there instead of analyzing the rest of the method once per path
 site), plus flags for "may be null" and "may be unknown". Field accesses, virtual calls (dispatch on each possible
 receiver class), array operations (one summary element per array, bounds checks with constant lengths/indices),
 `instanceof`, reference equality and exception dispatch (each abstract exception goes to the first matching handler)
-are implemented on this domain. Heap updates are weak. `handle` now applies the handler lazily per exception.
+are implemented on this domain. Heap updates are weak. Handlers are applied lazily per exception target.
 Library (JDK) and native methods are not analyzed: they return an unknown value and are assumed not to modify the
 analyzed program's state; static initializers of library classes are not executed.
 
@@ -199,8 +210,9 @@ analyzed program's state; static initializers of library classes are not execute
 * **`JoinedExcept` + `frame.data`**: deferred exception handling and per-frame mutable "current pc" do not fit
   together; the pc is now part of `ThrowObject`.
 * **Eager `handle` in `Exceptions.scala`** and **stateless abstract exceptions**: unsound for abstract interpreters,
-  see 10. The underlying problem is general: every sturdy language that models control flow with `JoinedExcept` and
-  keeps state in effects outside the exception has to capture that state in the exception.
+  see 10. Every sturdy language that models control flow with `JoinedExcept` has to capture the effect state in the
+  exception; the JVM interpreters now do this the same way as the WebAssembly interpreter. The redundant object-level
+  `except` of `Interpreter` was removed, since the abstract exceptions need the effect stack of an instance.
 * **Name-based native dispatch** (`GenericInterpreterNativeMethods`): matched user methods with the same names and
   was mostly unimplemented. It was removed in favor of `invokeModel`/`ConcreteNatives`.
 * **Java 6 linking**: modern class files (version ≥ 52) need Java 8/11 semantics; the Java 24 variant in

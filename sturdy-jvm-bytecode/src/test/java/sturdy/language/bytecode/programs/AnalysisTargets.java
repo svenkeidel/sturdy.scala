@@ -80,6 +80,12 @@ public class AnalysisTargets {
         for (int i = 0; i < unknownInt() + 5; i++) { if (i == 4) { r = i; break; } }
         return r;
     }
+    public static int tableSwitchUnknown() {
+        switch (unknownInt()) { case 1: return 10; case 2: return 20; case 3: return 30; case 4: return 40; default: return 0; }
+    }
+    public static int lookupSwitchUnknown() {
+        switch (unknownInt() * 100) { case 100: return 1; case 300: return 3; case 7000: return 7; default: return -1; }
+    }
     public static boolean booleanLogic() { int a = 3, b = 4; return a < b && b < 5; }
 
     public static void main(String[] args) {
@@ -115,6 +121,8 @@ public class AnalysisTargets {
         System.out.println(ifElse());
         System.out.println(ifElseFlipped());
         System.out.println(loopBreak());
+        System.out.println(tableSwitchUnknown());
+        System.out.println(lookupSwitchUnknown());
         System.out.println(booleanLogic());
     }
 }

@@ -28,14 +28,20 @@ import sturdy.values.{Finite, Join, MaybeChanged, Widen}
 import java.net.URL
 import scala.annotation.tailrec
 
+// Jumps, returns and thrown objects are modeled as exceptions.
+//
+// `state` is the state of the effects of FixIn.Exception (operand stack, locals, heap, static fields) at the point
+// where the exception was raised, and handlers continue in this state. Abstract interpreters need this: when they
+// join two branches of which one throws, the effects keep only the state of the branch that continues.
+// For concrete interpreters, the effects are stateless and the state is ().
 enum JvmExcept[V]:
-  case Jump(pc: Int)
+  case Jump(pc: Int, state: Any)
   case Ret(pc: V)
-  case Return(returnValue: V)
+  case Return(returnValue: V, state: Any)
   // the pc is the instruction of the current method that raised the exception or that invoked the method that raised it.
   // it determines the active exception handlers. it is part of the exception, since abstract interpreters may handle
   // exceptions only after the evaluation of the current block has finished.
-  case ThrowObject(exception: V, pc: Int)
+  case ThrowObject(exception: V, pc: Int, state: Any)
 
 // throw an exception given its class and a site
 type ThrowClass = Site => ClassType => Nothing
@@ -43,6 +49,8 @@ type ThrowClass = Site => ClassType => Nothing
 enum FixIn:
   case Eval(inst: Instruction, mth: Method, pc: Int)
   case Jump(pc: Int, mth: Method)
+  // not evaluated, only identifies the effects whose state is stored in exceptions
+  case Exception
 
 enum FixOut:
   case Eval()
@@ -107,7 +115,25 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   val staticFieldTable: DecidableSymbolTable[Unit, FieldIdent, Addr]
 
   // needs to be lazy due to the initialization order, do not use the companion object here!
-  implicit val effectStack: EffectStack = new EffectStack(EffectList(stack, failure, except, objFieldAlloc, objAlloc, arrayValAlloc, arrayAlloc, store, frame, staticFieldTable))
+  implicit val effectStack: EffectStack = new EffectStack(
+    EffectList(stack, failure, except, objFieldAlloc, objAlloc, arrayValAlloc, arrayAlloc, store, frame, staticFieldTable),
+    { case FixIn.Exception => EffectList(stack, store, frame, staticFieldTable) },
+    { case FixIn.Exception => EffectList(stack, store, frame, staticFieldTable) })
+
+  // the effects that are local to the current method invocation
+  private lazy val frameEffects: EffectList = EffectList(stack, frame)
+
+  // the state stored in exceptions (see JvmExcept)
+  protected def exceptionState(): Any = effectStack.getOutState(FixIn.Exception)
+
+  // continues in the state in which an exception was raised
+  protected def restoreExceptionState(state: Any): Unit = effectStack.setOutState(FixIn.Exception, state)
+
+  protected def jump(target: Int): Nothing =
+    except.throws(JvmExcept.Jump(target, exceptionState()))
+
+  protected def throwObject(exception: V, pc: Int): Nothing =
+    except.throws(JvmExcept.ThrowObject(exception, pc, exceptionState()))
 
   implicit val project: Project[URL]
 
@@ -378,7 +404,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
       // JUMPS opcode 167 - 171
       case GOTO(branchoffset) =>
-        except.throws(JvmExcept.Jump(pc + branchoffset))
+        jump(pc + branchoffset)
       case JSR(_) =>
         throw UnsupportedOperationException("unsupported instruction: jsr")
       /*
@@ -392,33 +418,25 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       except.throws(JvmExcept.Ret(index))
       */
 
+      // each case is a separate branch that jumps to its target, such that abstract interpreters
+      // jump to every target whose key may match the (abstract) index
       case TABLESWITCH(defaultOffset, low, high, jumpOffsets) =>
         val index = stack.popOrAbort()
-        var target = defaultOffset
-        branchOpsUnit.boolBranch(compareOps.lt(index, i32ops.integerLit(low))) {} {
-          branchOpsUnit.boolBranch(compareOps.gt(index, i32ops.integerLit(high))) {} {
-            // not greater than high or less than low
-            val pos = i32ops.sub(index, i32ops.integerLit(low))
-            target = jumpOffsets.iterator.zipWithIndex.find(pair => i32ops.integerLit(pair._2) == pos).map(_._1).getOrElse:
-              throw IllegalArgumentException("tableswitch jump index not found")
-          }
-        }
-        except.throws(JvmExcept.Jump(pc + target))
+        handleSwitch(index, jumpOffsets.iterator.zipWithIndex.map((offset, i) => (low + i, pc + offset)).toList, pc + defaultOffset)
 
       case LOOKUPSWITCH(defaultOffset, npairs) =>
         val key = stack.popOrAbort()
-        val offset = npairs.find(pair => i32ops.integerLit(pair.key) == key).map(_.value).getOrElse(defaultOffset)
-        except.throws(JvmExcept.Jump(pc + offset))
+        handleSwitch(key, npairs.iterator.map(pair => (pair.key, pc + pair.value)).toList, pc + defaultOffset)
 
       // return instructions
       case IRETURN | LRETURN | FRETURN | DRETURN | ARETURN =>
         val returnValue = stack.popOrAbort()
         stack.clearCurrentOperandFrame()
         stack.push(returnValue)
-        except.throws(JvmExcept.Return(returnValue))
+        except.throws(JvmExcept.Return(returnValue, exceptionState()))
       case RETURN =>
         stack.clearCurrentOperandFrame()
-        except.throws(JvmExcept.Return(voidOps.value()))
+        except.throws(JvmExcept.Return(voidOps.value(), exceptionState()))
 
       // Load and Store Statics opcode 178 - 179
       case GETSTATIC(declaringClass, name, fieldType) =>
@@ -530,7 +548,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         branchOpsUnit.boolBranch(objectOps.isNull(objectref)) {
           throwClass(ClassType.NullPointerException)
         } {
-          except.throws(JvmExcept.ThrowObject(objectref, currentPC))
+          throwObject(objectref, currentPC)
         }
 
       // checkcast opcode 192
@@ -590,12 +608,12 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         val v = stack.popOrAbort()
         val flag = objectOps.isNull(v)
         branchOpsUnit.boolBranch(flag) {} {
-          except.throws(JvmExcept.Jump(pc + branchoffset))
+          jump(pc + branchoffset)
         }
 
       // goto_w opcode 200
       case GOTO_W(branchoffset) =>
-        except.throws(JvmExcept.Jump(pc + branchoffset))
+        jump(pc + branchoffset)
 
       // jsr_wt opcode 201
       case JSR_W(_) =>
@@ -661,15 +679,16 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         // static initializers are void
         val _ = invoke(mth, Seq())
       } {
-        case JvmExcept.ThrowObject(obj, _) =>
+        case JvmExcept.ThrowObject(obj, _, state) =>
+          restoreExceptionState(state)
           classInitializationState.set((), classType, InitializationResult.Failure)
           // JVM spec §5.5 step 11: errors are rethrown, other exceptions are wrapped in an ExceptionInInitializerError
           branchOpsUnit.boolBranch(isInstanceOf(obj, ClassType("java/lang/Error"))) {
-            except.throws(JvmExcept.ThrowObject(obj, currentPC))
+            throwObject(obj, currentPC)
           } {
             val error = createThrowable(ClassType.ExceptionInInitializerError, None)
             objectOps.setField(site, getClassFile(ClassType.Throwable))(error, FieldIdent.ThrowableCause, obj)
-            except.throws(JvmExcept.ThrowObject(error, currentPC))
+            throwObject(error, currentPC)
           }
         case e => except.throws(e)
       }
@@ -762,7 +781,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         throw UnsupportedOperationException(s"body of ${mth.toString} is empty")
 
     val callerPC = currentPC
-    val callerState = saveFrameState()
+    val callerFrameState = frameEffects.getState
     except.tryCatch {
       stack.withNewFrame(0):
         frame.withNew(0, initialLocals(mth, args, body.maxLocals).zipWithIndex.map((x, y) => (y, Some(x))), site):
@@ -773,16 +792,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
             stack.popOrAbort()
     } {
       // exceptions that leave the callee are raised by the invoke instruction of the caller
-      case JvmExcept.ThrowObject(exc, _) =>
-        restoreFrameState(callerState)
-        except.throws(JvmExcept.ThrowObject(exc, callerPC))
+      // the exception continues with the heap of the callee, but with the operand stack and locals of the caller
+      case JvmExcept.ThrowObject(exc, _, state) =>
+        restoreExceptionState(state)
+        frameEffects.setState(callerFrameState)
+        throwObject(exc, callerPC)
       case exc => except.throws(exc)
     }
-
-  // abstract interpreters store the state of the effects in exceptions (see Exceptions.ThrowState). when an exception
-  // leaves a method, its handler restores the state of the callee, so we have to restore the frame-local state of the caller
-  protected def saveFrameState(): Any = ()
-  protected def restoreFrameState(state: Any): Unit = ()
 
   // the local variable array of a method invocation, see JVM spec §2.6.1:
   // arguments are stored starting at index 0, values of type long and double occupy two consecutive slots.
@@ -822,6 +838,8 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     case FixIn.Jump(pc, mth) =>
       enterMethod_open(pc, mth)
       FixOut.Jump()
+    case FixIn.Exception =>
+      throw IllegalStateException("FixIn.Exception is not evaluated")
 
   inline def external[A](f: Fixed ?=> A): A = f(using fixed)
 
@@ -860,7 +878,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       if currInst == null then
         throw IllegalStateException(s"can't find instruction with pc $pc in ${mth.toJava}")
       if pc != startPC && endsBlockBefore(mth, pc) then
-        except.throws(JvmExcept.Jump(pc))
+        jump(pc)
       frame.setData(pc)
       evalFix(currInst, mth, pc)
       // instructions without fall-through successor (goto, return, athrow, switch) always throw,
@@ -928,8 +946,19 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     val v = stack.popOrAbort()
     val flag = predicate(v)
     branchOpsUnit.boolBranch(flag) {
-      except.throws(JvmExcept.Jump(target))
+      jump(target)
     } {}
+
+  // jumps to the target of the first case whose key equals the value, or to the default target
+  private def handleSwitch(v: V, cases: List[(Int, Int)], defaultTarget: Int): Nothing = cases match
+    case Nil => jump(defaultTarget)
+    case (key, target) :: rest =>
+      branchOpsUnit.boolBranch(eqOps.equ(v, i32ops.integerLit(key))) {
+        jump(target)
+      } {
+        handleSwitch(v, rest, defaultTarget)
+      }
+      throw IllegalStateException("unreachable: both branches of a switch case jump")
 
   // helper function for if<cond> instructions
   // issues a jump to target iff the comparison is successful
@@ -958,10 +987,10 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // the exception object is allocated without running a constructor, we only initialize the fields
   // of java.lang.Throwable that would otherwise be inconsistent.
   private implicit def throwClass(c: ClassType)(using site: Site): Nothing =
-    except.throws(JvmExcept.ThrowObject(createThrowable(c, None), currentPC))
+    throwObject(createThrowable(c, None), currentPC)
 
   def throwClassWithMessage(c: ClassType, message: String)(using site: Site): Nothing =
-    except.throws(JvmExcept.ThrowObject(createThrowable(c, Some(message)), currentPC))
+    throwObject(createThrowable(c, Some(message)), currentPC)
 
   // the pc of the instruction that is currently executed
   def currentPC(using site: Site): Int = site match

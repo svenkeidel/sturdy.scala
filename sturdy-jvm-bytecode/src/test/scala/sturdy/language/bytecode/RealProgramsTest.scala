@@ -78,7 +78,7 @@ object RealPrograms:
         Outcome.Finished
       catch
         case CFailureException(interp.AbortEval.Exit(_), _) => Outcome.Finished
-        case ConcreteSturdyException(JvmExcept.ThrowObject(exc: ConcreteInterpreter.Value, _)) =>
+        case ConcreteSturdyException(JvmExcept.ThrowObject(exc: ConcreteInterpreter.Value, _, _)) =>
           val message = try Option(interp.natives.hostString(interp.natives.readField(exc, abstractions.FieldIdent.ThrowableDetailMessage))) catch case _: Throwable => None
           val vmExceptions = interp.vmExceptionCallStacks.map((c, stack) => s"${c.toJava} at\n    ${stack.take(12).map(_.toJava).mkString("\n    ")}")
           Outcome.UncaughtException(s"${interp.natives.typeOf(exc).toJava}${message.map(": " + _).getOrElse("")}\nlast exceptions raised by the JVM:\n  ${vmExceptions.mkString("\n  ")}")
