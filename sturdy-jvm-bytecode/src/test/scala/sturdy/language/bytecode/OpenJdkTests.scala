@@ -105,9 +105,12 @@ object OpenJdkTests:
   def passesOnJvm(run: TestRun): Boolean = cachedJvmResults.getOrElse(run.id, {
     val javaBin = Paths.get(System.getProperty("java.home"), "bin", "java").toString
     val testSrc = run.id.takeWhile(c => c != '#' && c != '[')
-    val props = Seq(s"-Dtest.src=${File(baseDir, "sources/" + testSrc).getParent}", s"-Dtest.classes=${run.classesDir}")
-    val cmd = Seq(javaBin, "-cp", run.classesDir.getPath) ++ props ++ run.vmOptions.filterNot(_.startsWith("-XX:")) ++ Seq(run.mainClass) ++ run.args
-    val process = ProcessBuilder(cmd*).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+    val props = Seq(s"-Dtest.src=${File(baseDir, "sources/" + testSrc).getAbsoluteFile.getParent}", s"-Dtest.classes=${run.classesDir.getAbsolutePath}")
+    val cmd = Seq(javaBin, "-cp", run.classesDir.getAbsolutePath) ++ props ++ run.vmOptions.filterNot(_.startsWith("-XX:")) ++ Seq(run.mainClass) ++ run.args
+    // tests may write files into the working directory, which is a scratch directory as in jtreg
+    val scratch = File(baseDir, "scratch")
+    scratch.mkdirs()
+    val process = ProcessBuilder(cmd*).directory(scratch).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
     val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
     if !finished then process.destroyForcibly()
     val ok = finished && ((process.exitValue() == 0) != run.expectFailure)
