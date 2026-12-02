@@ -4,7 +4,7 @@ import sturdy.effect.failure.Failure
 import sturdy.language.tip.TipFailure
 import sturdy.values.ordering.EqOps
 import sturdy.values.{Topped, Join}
-import sturdy.values.integer.{IntSign, NumericInterval, AbstractBitVector, given}
+import sturdy.values.integer.{IntSign, NumericInterval, given}
 import sturdy.language.tip.Interpreter
 
 object Ints:
@@ -60,23 +60,4 @@ object Ints:
       case Value.IntValue(i) => i
       case Value.TopValue => IntSign.TopSign
       case _ => inst.failure(TipFailure.TypeError, s"Expected Int but got $this")
-
-  trait BitVectors extends Interpreter :
-    final type VBool = Topped[Boolean]
-    final type VInt = AbstractBitVector[Int]
-
-    final def topInt: AbstractBitVector[Int] = TopAbstractBitVectorInt.top
-
-    final def topBool(using Instance): Topped[Boolean] = Topped.Top
-
-    final def asBoolean(v: Value)(using failure: Failure): VBool = v match
-      case Value.IntValue(i) => i.toBoolean
-      case Value.TopValue => Topped.Top
-      case _ => failure(TipFailure.TypeError, s"Expected Int but got $this")
-
-    final def boolean(b: VBool): Value = Value.IntValue(b match
-      case Topped.Top => Join(AbstractBitVector.constant(0), AbstractBitVector.constant(1)).get
-      case Topped.Actual(true) => AbstractBitVector.constant(1)
-      case Topped.Actual(false) => AbstractBitVector.constant(0)
-    )
 

@@ -40,7 +40,9 @@ class UpperBoundSymbolTable[Key, Symbol, Entry](using Join[Entry], Widen[Entry],
 
   override def set(key: Key, symbol: Symbol, newEntry: Entry): JOption[WithJoin, Unit] = {
     // TODO: implement size check
-    Join(tables(key).getOrElse(newEntry), newEntry).ifChanged(tables += key -> Some(_))
+    tables(key) match
+      case None => tables += key -> Some(newEntry)
+      case Some(oldEntry) => Join(oldEntry, newEntry).ifChanged(joined => tables += key -> Some(joined))
     JOptionA.some(())
   }
 
