@@ -186,6 +186,7 @@ object OpenJdkTests:
     mainMethod(proj, run) match
       case None => Outcome.Unsupported(s"no main method in ${run.mainClass}")
       case Some(main) =>
+        val start = System.nanoTime()
         val interp = ConstantAnalysis.Instance(proj, Map())
         given Site = Site.External
         interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(run.args.size)), ClassType.String))
@@ -201,9 +202,22 @@ object OpenJdkTests:
           // failures of the analyzed program (e.g., System.exit) are results of the analysis
           case e: SturdyThrowable => Outcome.Pass
           case e: Throwable => Outcome.Error(String.valueOf(e).take(300))
+        finally
+          analysisMillis.put(run.id, (System.nanoTime() - start) / 1000000)
+
+  // the running time of the constant analysis per test run (in ms, without loading the project)
+  val analysisMillis: scala.collection.concurrent.TrieMap[String, Long] = scala.collection.concurrent.TrieMap()
 
   // ------------------------------------------------------------------------------------------------------------
   // reports
+
+  // writes the running times of the constant analysis (test, outcome, ms) to timings-<name>.tsv
+  def writeTimings(name: String, results: Seq[(TestRun, Outcome)]): File =
+    val file = File(baseDir, if selection.isDefined then s"timings-$name-selection.tsv" else s"timings-$name.tsv")
+    val lines = for (run, o) <- results.sortBy(_._1.id); ms <- analysisMillis.get(run.id).orElse(Option.when(o == Outcome.Timeout)(timeoutSeconds * 1000L))
+      yield s"${run.id}\t${o.label}\t$ms"
+    Files.writeString(file.toPath, lines.mkString("", "\n", "\n"))
+    file
 
   def writeReport(name: String, results: Seq[(TestRun, Outcome)]): File =
     val file = File(baseDir, if selection.isDefined then s"report-$name-selection.md" else s"report-$name.md")
@@ -256,6 +270,7 @@ abstract class OpenJdkTestSuite(name: String) extends AnyFunSuite:
     test("report"):
       val file = writeReport(name, results.toSeq)
       info(s"report: $file")
+      if OpenJdkTests.analysisMillis.nonEmpty then info(s"timings: ${writeTimings(name, results.toSeq)}")
       for (extra, rs) <- extraResults do info(s"report: ${writeReport(extra, rs.toSeq)}")
 
 class OpenJdkConcreteTest extends OpenJdkTestSuite("concrete"):
