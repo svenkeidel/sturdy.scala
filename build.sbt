@@ -198,6 +198,12 @@ val opal = uri(s"https://github.com/opalj/opal.git#$opalCommit")
 //   sbt "sturdy_jvm_bytecode/prepareOpenJdkTests <file-or-url>"  use another (already downloaded) source archive
 //   sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdkConcreteTest"   run the tests
 val prepareOpenJdkTests = inputKey[Unit]("Downloads and compiles the OpenJDK regression tests")
+
+// NJR-1 corpus of Java programs for sturdy-jvm-bytecode (see project/NjrTests.scala), not part of the repository.
+//   sbt sturdy_jvm_bytecode/prepareNjrTests                     download the dataset from Zenodo (2.6 GB) and extract it
+//   sbt "sturdy_jvm_bytecode/prepareNjrTests <file-or-url>"      use an already downloaded njr-1_dataset.zip
+//   sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.NjrSoundnessTest"   run the soundness tests
+val prepareNjrTests = inputKey[Unit]("Downloads and extracts the NJR-1 corpus of Java programs")
 val AsmTools = config("asmtools").hide
 
 lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
@@ -249,6 +255,11 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
       val source = spaceDelimited("<file-or-url>").parsed.headOption.getOrElse(OpenJdkTests.defaultSource)
       val asmtools = update.value.select(configurationFilter(AsmTools.name)).headOption.getOrElse(sys.error("asmtools not found"))
       OpenJdkTests.prepare(source, baseDirectory.value / "openjdk-tests", asmtools, streams.value.log)
+    },
+    prepareNjrTests := {
+      import complete.DefaultParsers._
+      val source = spaceDelimited("<file-or-url>").parsed.headOption.getOrElse(NjrTests.defaultSource)
+      NjrTests.prepare(source, baseDirectory.value / "njr-tests", streams.value.log)
     },
   )
 
