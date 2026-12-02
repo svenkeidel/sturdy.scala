@@ -192,6 +192,14 @@ lazy val sturdy_tutorial = (project in file("sturdy-tutorial"))
 val opalCommit = "1cdb64f98d166f8bc3c08e501aeffa2bf2ef659d"
 val opal = uri(s"https://github.com/opalj/opal.git#$opalCommit")
 
+// OpenJDK regression tests for sturdy-jvm-bytecode (see project/OpenJdkTests.scala). They are licensed under GPLv2
+// and therefore not part of the repository.
+//   sbt sturdy_jvm_bytecode/prepareOpenJdkTests                 download the pinned OpenJDK sources and compile the tests
+//   sbt "sturdy_jvm_bytecode/prepareOpenJdkTests <file-or-url>"  use another (already downloaded) source archive
+//   sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdkConcreteTest"   run the tests
+val prepareOpenJdkTests = inputKey[Unit]("Downloads and compiles the OpenJDK regression tests")
+val AsmTools = config("asmtools").hide
+
 lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
   .dependsOn(sturdy_core % "compile->compile")
   // https://github.com/opalj/opal/pull/143 introduced support for class file version 65 (java 21)
@@ -203,13 +211,45 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
       // there has been no release that supports class file version 65 as of 7.7.25, so we depend on the commit that introduced support for it.
       "de.opal-project" % "framework_2.13" % "6.0.0",
       // testing
-      "org.scalatest" %% "scalatest" % "3.2.19" % "test"
+      "org.scalatest" %% "scalatest" % "3.2.19" % "test",
+      "org.scalatestplus" %% "scalacheck-1-17" % "3.2.17.0" % "test"
     ),
     // resolve conflicts between scala-xml_2.13 and scala-xml_3 by excluding one of them
     excludeDependencies ++= Seq(
-      ExclusionRule("org.scala-lang.modules", "scala-xml_2.13")
+      ExclusionRule("org.scala-lang.modules", "scala-xml_2.13"),
+      // OPAL depends on the Scala 2.13 version of scalacheck, which conflicts with the one of the tests
+      ExclusionRule("org.scalacheck", "scalacheck_2.13")
     ),
     scalacOptions += "-deprecation",
+    ivyConfigurations += AsmTools,
+    libraryDependencies += "org.openjdk.asmtools" % "asmtools-core" % "7.0.b10-ea" % AsmTools,
+    // the .jasm files in src/test/jasm (methods with instructions that javac does not emit) are assembled with asmtools
+    // into the test class path
+    Test / resourceGenerators += Def.task {
+      val sources = ((Test / sourceDirectory).value / "jasm" ** "*.jasm").get.toSet
+      val out = (Test / resourceManaged).value
+      val asmtools = update.value.select(configurationFilter(AsmTools.name)).headOption.getOrElse(sys.error("asmtools not found"))
+      val java = (file(sys.props("java.home")) / "bin" / "java").getPath
+      val log = streams.value.log
+      val assemble = FileFunction.cached(streams.value.cacheDirectory / "jasm", FilesInfo.lastModified, FilesInfo.exists) { (in: Set[File]) =>
+        in.flatMap { source =>
+          val dir = IO.createTemporaryDirectory
+          val exit = scala.sys.process.Process(Seq(java, "-cp", asmtools.getPath, "org.openjdk.asmtools.Main", "jasm", "-d", dir.getPath, source.getPath)).!(log)
+          if (exit != 0) sys.error(s"asmtools failed on $source")
+          val classes = (dir ** "*.class").get.map(c => c -> (out / IO.relativize(dir, c).get))
+          IO.copy(classes, CopyOptions().withOverwrite(true))
+          IO.delete(dir)
+          classes.map(_._2)
+        }
+      }
+      assemble(sources).toSeq
+    }.taskValue,
+    prepareOpenJdkTests := {
+      import complete.DefaultParsers._
+      val source = spaceDelimited("<file-or-url>").parsed.headOption.getOrElse(OpenJdkTests.defaultSource)
+      val asmtools = update.value.select(configurationFilter(AsmTools.name)).headOption.getOrElse(sys.error("asmtools not found"))
+      OpenJdkTests.prepare(source, baseDirectory.value / "openjdk-tests", asmtools, streams.value.log)
+    },
   )
 
 //lazy val sturdy_wasm_benchmarks = (project in file("sturdy-wasm-benchmarks"))

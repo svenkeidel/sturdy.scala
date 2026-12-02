@@ -53,6 +53,32 @@ enum Topped[+V] extends Iterable[V]:
     case Top => scala.None
     case Actual(v) => scala.Some(v)
 
+  // constants are compared with Topped.sameValue, which distinguishes floating point values by their bits
+  // (type patterns, since matching the case Top would call equals)
+  override def equals(that: Any): Boolean = this match
+    case a: Actual[?] => that match
+      case b: Actual[?] => Topped.sameValue(a.v, b.v)
+      case _ => false
+    case _ => that.isInstanceOf[Topped[?]] && !that.isInstanceOf[Actual[?]]
+
+  override def hashCode(): Int = this match
+    case a: Actual[?] => Topped.valueHash(a.v)
+    case _ => 0
+
+object Topped:
+  /** Equality of the constants of the lattice. Floating point values are compared by their bits: Scala's `==`
+    * treats NaN as different from itself, which breaks the reflexivity of the lattice order, and 0.0 as equal to
+    * -0.0, which are different values (1 / 0.0 != 1 / -0.0). */
+  def sameValue(v1: Any, v2: Any): Boolean = (v1, v2) match
+    case (d1: Double, d2: Double) => java.lang.Double.doubleToRawLongBits(d1) == java.lang.Double.doubleToRawLongBits(d2)
+    case (f1: Float, f2: Float) => java.lang.Float.floatToRawIntBits(f1) == java.lang.Float.floatToRawIntBits(f2)
+    case _ => v1 == v2
+
+  def valueHash(v: Any): Int = v match
+    case d: Double => java.lang.Long.hashCode(java.lang.Double.doubleToRawLongBits(d))
+    case f: Float => java.lang.Float.floatToRawIntBits(f)
+    case _ => v.##
+
 given toppedAbstractly[C, A](using abs: Abstractly[C, A]): Abstractly[C, Topped[A]] with
   override def apply(c: C): Topped[A] = Topped.Actual(abs.apply(c))
 
@@ -69,7 +95,7 @@ given JoinToppedFlat[V, W <: Widening](using Structural[V]): Combine[Topped[V], 
   def apply(v1: Topped[V], v2: Topped[V]): MaybeChanged[Topped[V]] = (v1, v2) match
     case (Topped.Top, _) => Unchanged(Topped.Top)
     case (_, Topped.Top) => Changed(Topped.Top)
-    case (Topped.Actual(x1), Topped.Actual(x2)) => if (x1 == x2) Unchanged(v1) else Changed(Topped.Top)
+    case (Topped.Actual(x1), Topped.Actual(x2)) => if (Topped.sameValue(x1, x2)) Unchanged(v1) else Changed(Topped.Top)
 
 given CombineToppedDeep[V, W <: Widening](using j: Combine[V, W]): Combine[Topped[V], W] with
   def apply(v1: Topped[V], v2: Topped[V]): MaybeChanged[Topped[V]] = (v1, v2) match

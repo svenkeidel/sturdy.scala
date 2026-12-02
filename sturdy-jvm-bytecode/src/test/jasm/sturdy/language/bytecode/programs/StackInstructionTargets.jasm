@@ -1,0 +1,316 @@
+// Targets of the property-based soundness tests (InstructionSoundnessTest) for instructions and forms of
+// instructions that javac does not emit. The results of the methods depend on the order of the operands, so that a
+// wrong stack manipulation changes the result. Assembled with asmtools when the tests are compiled (build.sbt).
+// Class file version 49, so that no stack map frames are needed.
+package sturdy/language/bytecode/programs;
+
+public super class StackInstructionTargets version 49:0 {
+
+    static Field staticByte:"B";
+    static Field staticBoolean:"Z";
+    static Field staticChar:"C";
+    static Field staticShort:"S";
+
+    // nop
+    public static Method nop:"(I)I" stack 1 locals 1 {
+        iload_0;
+        nop;
+        ireturn;
+    }
+
+    // swap: b - a
+    public static Method swap:"(II)I" stack 2 locals 2 {
+        iload_0;
+        iload_1;
+        swap;
+        isub;
+        ireturn;
+    }
+
+    // swap of a reference and an int: a
+    public static Method swapRef:"(I)I" stack 2 locals 1 {
+        aconst_null;
+        iload_0;
+        swap;
+        pop;
+        ireturn;
+    }
+
+    // dup_x1 (form 1): a b -> b a b; b * (a - b)
+    public static Method dupX1:"(II)I" stack 3 locals 2 {
+        iload_0;
+        iload_1;
+        dup_x1;
+        isub;
+        imul;
+        ireturn;
+    }
+
+    // dup_x2 (form 1): a b c -> c a b c; c - a * (b - c)
+    public static Method dupX2Form1:"(III)I" stack 4 locals 3 {
+        iload_0;
+        iload_1;
+        iload_2;
+        dup_x2;
+        isub;
+        imul;
+        isub;
+        ireturn;
+    }
+
+    // dup_x2 (form 2): l a -> a l a; a - (int) l
+    public static Method dupX2Form2:"(JI)I" stack 4 locals 3 {
+        lload_0;
+        iload_2;
+        dup_x2;
+        pop;
+        l2i;
+        isub;
+        ireturn;
+    }
+
+    // dup2 (form 1): a b -> a b a b; a + b * (a - b)
+    public static Method dup2Form1:"(II)I" stack 4 locals 2 {
+        iload_0;
+        iload_1;
+        dup2;
+        isub;
+        imul;
+        iadd;
+        ireturn;
+    }
+
+    // dup2 (form 2): l -> l l; l * l - l
+    public static Method dup2Form2:"(J)J" stack 6 locals 2 {
+        lload_0;
+        dup2;
+        dup2;
+        lmul;
+        lsub;
+        lreturn;
+    }
+
+    // pop2 (form 1): a b c -> a
+    public static Method pop2Form1:"(III)I" stack 3 locals 3 {
+        iload_0;
+        iload_1;
+        iload_2;
+        pop2;
+        ireturn;
+    }
+
+    // pop2 (form 2): a l -> a
+    public static Method pop2Form2:"(IJ)I" stack 3 locals 3 {
+        iload_0;
+        lload_1;
+        pop2;
+        ireturn;
+    }
+
+    // dup2_x1 (form 1): a b c -> b c a b c; b - (c + a * (b - c))
+    public static Method dup2X1Form1:"(III)I" stack 5 locals 3 {
+        iload_0;
+        iload_1;
+        iload_2;
+        dup2_x1;
+        isub;
+        imul;
+        iadd;
+        isub;
+        ireturn;
+    }
+
+    // dup2_x1 (form 2): a l -> l a l; l - a
+    public static Method dup2X1Form2:"(IJ)J" stack 5 locals 3 {
+        iload_0;
+        lload_1;
+        dup2_x1;
+        pop2;
+        i2l;
+        lsub;
+        lreturn;
+    }
+
+    // dup2_x2 (form 1): a b c d -> c d a b c d; c - d * (a + b * (c - d))
+    public static Method dup2X2Form1:"(IIII)I" stack 6 locals 4 {
+        iload_0;
+        iload_1;
+        iload_2;
+        iload_3;
+        dup2_x2;
+        isub;
+        imul;
+        iadd;
+        imul;
+        isub;
+        ireturn;
+    }
+
+    // dup2_x2 (form 2): a b l -> l a b l; l - (a - b)
+    public static Method dup2X2Form2:"(IIJ)J" stack 8 locals 4 {
+        iload_0;
+        iload_1;
+        lload_2;
+        dup2_x2;
+        pop2;
+        isub;
+        i2l;
+        lsub;
+        lreturn;
+    }
+
+    // dup2_x2 (form 3): l a b -> a b l a b; a - (b + (int) (l * (a - b)))
+    public static Method dup2X2Form3:"(JII)I" stack 8 locals 4 {
+        lload_0;
+        iload_2;
+        iload_3;
+        dup2_x2;
+        isub;
+        i2l;
+        lmul;
+        l2i;
+        iadd;
+        isub;
+        ireturn;
+    }
+
+    // dup2_x2 (form 4): k l -> l k l; l * (k - l)
+    public static Method dup2X2Form4:"(JJ)J" stack 8 locals 4 {
+        lload_0;
+        lload_2;
+        dup2_x2;
+        lsub;
+        lmul;
+        lreturn;
+    }
+
+    // the results of the comparisons
+    public static Method lcmp:"(JJ)I" stack 4 locals 4 {
+        lload_0;
+        lload_2;
+        lcmp;
+        ireturn;
+    }
+
+    public static Method fcmpl:"(FF)I" stack 2 locals 2 {
+        fload_0;
+        fload_1;
+        fcmpl;
+        ireturn;
+    }
+
+    public static Method fcmpg:"(FF)I" stack 2 locals 2 {
+        fload_0;
+        fload_1;
+        fcmpg;
+        ireturn;
+    }
+
+    public static Method dcmpl:"(DD)I" stack 4 locals 4 {
+        dload_0;
+        dload_2;
+        dcmpl;
+        ireturn;
+    }
+
+    public static Method dcmpg:"(DD)I" stack 4 locals 4 {
+        dload_0;
+        dload_2;
+        dcmpg;
+        ireturn;
+    }
+
+    // goto_w
+    public static Method gotoW:"(I)I" stack 1 locals 1 {
+        iload_0;
+        ifeq L1;
+        iconst_1;
+        goto_w L2;
+    L1: iconst_2;
+    L2: ireturn;
+    }
+
+    // bastore without i2b: the element of a byte array is narrowed to a byte
+    public static Method bastoreByte:"(I)I" stack 4 locals 1 {
+        iconst_1;
+        newarray byte;
+        dup;
+        iconst_0;
+        iload_0;
+        bastore;
+        iconst_0;
+        baload;
+        ireturn;
+    }
+
+    // bastore to a boolean array: the element is narrowed to its lowest bit
+    public static Method bastoreBoolean:"(I)I" stack 4 locals 1 {
+        iconst_1;
+        newarray boolean;
+        dup;
+        iconst_0;
+        iload_0;
+        bastore;
+        iconst_0;
+        baload;
+        ireturn;
+    }
+
+    // castore without i2c
+    public static Method castore:"(I)I" stack 4 locals 1 {
+        iconst_1;
+        newarray char;
+        dup;
+        iconst_0;
+        iload_0;
+        castore;
+        iconst_0;
+        caload;
+        ireturn;
+    }
+
+    // sastore without i2s
+    public static Method sastore:"(I)I" stack 4 locals 1 {
+        iconst_1;
+        newarray short;
+        dup;
+        iconst_0;
+        iload_0;
+        sastore;
+        iconst_0;
+        saload;
+        ireturn;
+    }
+
+    // putstatic of an int to a byte field
+    public static Method putstaticByte:"(I)I" stack 1 locals 1 {
+        iload_0;
+        putstatic Field staticByte:"B";
+        getstatic Field staticByte:"B";
+        ireturn;
+    }
+
+    // putstatic of an int to a boolean field: the value is narrowed to its lowest bit
+    public static Method putstaticBoolean:"(I)I" stack 1 locals 1 {
+        iload_0;
+        putstatic Field staticBoolean:"Z";
+        getstatic Field staticBoolean:"Z";
+        ireturn;
+    }
+
+    // putstatic of an int to a char field
+    public static Method putstaticChar:"(I)I" stack 1 locals 1 {
+        iload_0;
+        putstatic Field staticChar:"C";
+        getstatic Field staticChar:"C";
+        ireturn;
+    }
+
+    // putstatic of an int to a short field
+    public static Method putstaticShort:"(I)I" stack 1 locals 1 {
+        iload_0;
+        putstatic Field staticShort:"S";
+        getstatic Field staticShort:"S";
+        ireturn;
+    }
+}

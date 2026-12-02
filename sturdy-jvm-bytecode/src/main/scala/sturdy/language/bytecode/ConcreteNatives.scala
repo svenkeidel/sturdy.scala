@@ -154,6 +154,8 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
       sysErr = Some(err)
       writeStatic(ClassTypeValues.System, "out", ClassTypeValues.PrintStream, out)
       writeStatic(ClassTypeValues.System, "err", ClassTypeValues.PrintStream, err)
+      writeStatic(ClassTypeValues.System, "lineSeparator", ClassType.String, makeStringObj("\n"))
+      writeStatic(ClassTypeValues.System, "props", PropertiesClass, systemProperties)
 
   // -------------------------------------------------------------------------------------------------------------
   // models
@@ -293,6 +295,54 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
         invokeWith(selected, Some(args.head), args.tail)
       case h => throw UnsupportedOperationException(s"unsupported method handle $h")
 
+  // the thread that runs the interpreted program, initialized as by Thread's constructor (the VM creates it at startup)
+  private def createMainThread(using site: Site): Value =
+    val ThreadClass = ClassTypeValues.Thread
+    val HolderClass = ClassType("java/lang/Thread$FieldHolder")
+    val holder = createObject(HolderClass)
+    writeField(holder, FieldIdent(HolderClass, "priority", IntegerType), Value.Int32(5)) // Thread.NORM_PRIORITY
+    // JVMTI_THREAD_STATE_ALIVE | JVMTI_THREAD_STATE_RUNNABLE
+    writeField(holder, FieldIdent(HolderClass, "threadStatus", IntegerType), Value.Int32(5))
+    // the thread groups "system" and "main", as created by the VM
+    val GroupClass = ClassType("java/lang/ThreadGroup")
+    def group(name: String, parent: Option[Value]): Value =
+      val g = createObject(GroupClass)
+      writeField(g, FieldIdent(GroupClass, "name", ClassType.String), makeStringObj(name))
+      writeField(g, FieldIdent(GroupClass, "maxPriority", IntegerType), Value.Int32(10)) // Thread.MAX_PRIORITY
+      parent.foreach(writeField(g, FieldIdent(GroupClass, "parent", GroupClass), _))
+      g
+    val mainGroup = group("main", Some(group("system", None)))
+    writeField(holder, FieldIdent(HolderClass, "group", GroupClass), mainGroup)
+    val thread = createObject(ThreadClass)
+    writeField(thread, FieldIdent(ThreadClass, "holder", HolderClass), holder)
+    writeField(thread, FieldIdent(ThreadClass, "name", ClassType.String), makeStringObj("main"))
+    writeField(thread, FieldIdent(ThreadClass, "tid", LongType), Value.Int64(1))
+    thread
+
+  private val PropertiesClass = ClassType("java/util/Properties")
+
+  // the system properties that are copied from the JVM that runs the interpreter
+  val hostPropertyNames: Seq[String] = Seq(
+    "java.version", "java.version.date", "java.vendor", "java.vendor.url", "java.home", "java.class.version",
+    "java.specification.name", "java.specification.vendor", "java.specification.version",
+    "java.vm.name", "java.vm.vendor", "java.vm.version", "java.vm.info",
+    "java.vm.specification.name", "java.vm.specification.vendor", "java.vm.specification.version",
+    "java.runtime.name", "java.runtime.version", "java.io.tmpdir", "java.library.path",
+    "os.name", "os.arch", "os.version", "file.separator", "path.separator", "line.separator",
+    "file.encoding", "native.encoding", "sun.jnu.encoding", "stdout.encoding", "stderr.encoding",
+    "user.dir", "user.home", "user.name", "user.language", "user.country", "sun.arch.data.model")
+
+  // System.props, normally initialized by System.initPhase1 from the properties of the VM
+  private def systemProperties(using site: Site, fixed: Fixed): Value =
+    val props = createObject(PropertiesClass)
+    val init = findMethod(PropertiesClass, "<init>", "()V")
+    ensureInitialization(init)(PropertiesClass)
+    interp.invoke(init, Seq(props))
+    val setProperty = findMethod(PropertiesClass, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;")
+    for name <- hostPropertyNames; value <- Option(System.getProperty(name)) do
+      interp.invoke(setProperty, Seq(props, makeStringObj(name), makeStringObj(value)))
+    props
+
   private val FieldClass = ClassType("java/lang/reflect/Field")
 
   // a java.lang.reflect.Field object with the fields that are needed by Unsafe.objectFieldOffset
@@ -342,25 +392,13 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
     "java/lang/System.identityHashCode(Ljava/lang/Object;)I" -> { (args, _, _) => Value.Int32(identityHash(args.head)) },
     "java/lang/System.currentTimeMillis()J" -> { (_, _, _) => Value.Int64(System.currentTimeMillis()) },
     "java/lang/System.nanoTime()J" -> { (_, _, _) => Value.Int64(System.nanoTime()) },
-    // system properties are initialized by System.initPhase1, we model an empty set of properties
-    "java/lang/System.lineSeparator()Ljava/lang/String;" -> { (_, site, _) => makeStringObj("\n")(using site) },
-    "java/lang/System.getProperty(Ljava/lang/String;)Ljava/lang/String;" -> { (args, site, _) =>
-      if isNull(args.head) then throwNPE(using site)
-      hostString(args.head) match
-        case "line.separator" => makeStringObj("\n")(using site)
-        case _ => nullValue
-    },
-    "java/lang/System.getProperty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;" -> { (args, site, _) =>
-      if isNull(args.head) then throwNPE(using site)
-      args(1)
-    },
     "java/lang/System.getenv(Ljava/lang/String;)Ljava/lang/String;" -> { (_, _, _) => nullValue },
     "java/lang/Runtime.availableProcessors()I" -> { (_, _, _) => Value.Int32(1) },
 
     // java.lang.Thread
     "java/lang/Thread.currentThread()Ljava/lang/Thread;" -> { (_, site, _) =>
       mainThread.getOrElse:
-        val t = createObject(ClassTypeValues.Thread)(using site)
+        val t = createMainThread(using site)
         mainThread = Some(t)
         t
     },

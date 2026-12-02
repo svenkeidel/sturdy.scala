@@ -1,7 +1,7 @@
 package sturdy.language.bytecode.analyses
 
 import org.opalj.br.analyses.Project
-import org.opalj.br.{ArrayType, BooleanType, ByteType, CharType, ClassFile, ClassType, DoubleType, Field, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type, VoidType}
+import org.opalj.br.{ArrayType, BaseType, BooleanType, ByteType, CharType, ClassFile, ClassType, DoubleType, Field, FieldType, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type, VoidType}
 import sturdy.data.{*, given}
 import sturdy.data.MayJoin.WithJoin
 import sturdy.effect.{EffectStack, TrySturdy}
@@ -45,7 +45,8 @@ import java.net.URL
 //
 // Soundness assumptions (soundiness):
 // - methods of library classes (the JDK) and native methods are not analyzed. They return an unknown value of their
-//   return type, and we assume that they do not modify the state of the analyzed program and throw no exceptions.
+//   return type, and we assume that they do not modify the state of the analyzed program and throw no exceptions,
+//   unless they have a summary (see LibrarySummaries) that describes their exceptions and side effects.
 // - static initializers of library classes are not executed and their static fields are unknown.
 // - writes to fields of unknown objects are ignored.
 object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
@@ -119,7 +120,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     if alternatives.isEmpty then throw IllegalStateException("no alternatives to join")
     mapJoin(alternatives, _())
 
-  class AbstractObjectOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+  // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object
+  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method])(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
 
     override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =
@@ -170,8 +172,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
           val resolved = resolveMethod(staticMethod.copy(declaringClass = ClassType.Object), callingClass.thisType)(using throwClass(site))
           invoke(arrayRef(a), resolved, args)
       joinAll(objectCalls ++ arrayCalls ++
-        // methods of unknown objects are not analyzed
-        Option.when(ref.unknown)(() => topOf(staticMethod.descriptor.returnType)) ++
+        // methods of unknown objects are not analyzed, unless they are summarized library methods
+        Option.when(ref.unknown)(() => libraryMethod(staticMethod) match
+          case Some(mth) => invoke(topRef.copy(maybeNull = false), mth, args)
+          case None => topOf(staticMethod.descriptor.returnType)) ++
         Option.when(ref.mayBeNull)(() => npe(site)))
 
     override def makeNull(): RefValue = nullRef
@@ -181,7 +185,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       else if ref.isDefinitelyNonNull then Topped.Actual(0)
       else Topped.Top
 
-  class AbstractArrayOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+  class AbstractArrayOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ArrayOps[Addr, I32, Value, RefValue, ArrayType, ArrayOpContext, WithJoin]:
 
     given joinOptValue: WithJoin[JOptionA[Value]] = MakeJoined
@@ -218,17 +222,52 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override def set(ctx: ArrayOpContext)(ref: RefValue, idx: I32, v: Value): JOption[WithJoin, Unit] =
       withArrays[JOptionA[Unit]](ctx, ref) { a =>
         inBounds(a, idx) match
-          case Some(true) => store.write(a.elements, v); JOptionA.Some(())
+          case Some(true) => storeCheck(ctx, Some(a.arrayType.componentType), v) { store.write(a.elements, v); JOptionA.Some(()) }
           case Some(false) => JOptionA.None()
-          case None => store.write(a.elements, v); JOptionA.NoneSome(())
-      } (JOptionA.NoneSome(()))
+          case None => storeCheck(ctx, Some(a.arrayType.componentType), v) { store.write(a.elements, v); JOptionA.NoneSome(()) }
+      } (storeCheck(ctx, None, v)(JOptionA.NoneSome(())))
+
+    // the check of aastore: storing an object that is not an instance of the component type of the array throws an
+    // ArrayStoreException. componentType is None for unknown arrays.
+    private def storeCheck(ctx: ArrayOpContext, componentType: Option[FieldType], v: Value)(store: => JOptionA[Unit]): JOptionA[Unit] =
+      val violation: Option[Boolean] = (componentType, v) match
+        case (Some(_: BaseType), _) => Some(false)
+        case (_, Value.ReferenceValue(r)) =>
+          val types: Seq[ReferenceType] = r.objects.toSeq.map(_.cls.thisType) ++ r.arrays.toSeq.map(_.arrayType)
+          val decisions = componentType match
+            case Some(ct: ReferenceType) => types.map(t => !project.classHierarchy.isSubtypeOf(t, ct)).toSet ++
+              (if r.maybeNull then Set(false) else Set()) ++ (if r.unknown then Set(true, false) else Set())
+            // the component type of an unknown array is unknown
+            case _ => (if types.nonEmpty || r.unknown then Set(true, false) else Set()) ++ (if r.mayBeNull then Set(false) else Set())
+          if decisions == Set(true) then Some(true) else if decisions.contains(true) then None else Some(false)
+        case (_, Value.TopValue) => None
+        case _ => Some(false)
+      violation match
+        case Some(false) => store
+        case Some(true) => throwClass(ctx)(ClassType.ArrayStoreException)
+        case None => joinAll(Seq(() => store, () => throwClass(ctx)(ClassType.ArrayStoreException)))
 
     override def length(ctx: ArrayOpContext)(ref: RefValue): I32 =
       withArrays[I32](ctx, ref)(_.length)(topI32)
 
+  // the content of interned string literals (see Instance.makeStringObj)
+  private def literal(o: AbstractObject): Option[String] =
+    o.oid.addrs.toSeq match
+      case Seq(Addr.Object(Site.StringLiteral(s))) => Some(s)
+      case _ => None
+
+  // the content of a reference that definitely points to a string literal
+  def knownString(r: RefValue): Option[String] =
+    if r.unknown || r.maybeNull || r.arrays.nonEmpty || r.objects.isEmpty then None
+    else r.objects.map(literal) match
+      case contents if contents.size == 1 => contents.head
+      case _ => None
+
   given AbstractRefEqOps: EqOps[RefValue, Bool] with
     override def equ(r1: RefValue, r2: RefValue): Bool =
-      if r1.isDefinitelyNull && r2.isDefinitelyNull then Topped.Actual(true)
+      // an interned string literal is a single object
+      if knownString(r1).isDefined && knownString(r1) == knownString(r2) then Topped.Actual(true)
+      else if r1.isDefinitelyNull && r2.isDefinitelyNull then Topped.Actual(true)
       else if (r1.isDefinitelyNull && r2.isDefinitelyNonNull) || (r1.isDefinitelyNonNull && r2.isDefinitelyNull) then Topped.Actual(false)
       else if !r1.unknown && !r2.unknown && !(r1.maybeNull && r2.maybeNull) &&
         r1.objects.map(_.oid).intersect(r2.objects.map(_.oid)).isEmpty &&
@@ -250,7 +289,9 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         ,
         fix.notContextSensitive(
           fix.filter[FixIn, FixOut](_.isInstanceOf[FixIn.Jump],
-            fix.iter.innermost[FixIn, FixOut, Unit](StackedStates())
+            // the outputs of non-recursive fixpoint nodes (join points and method entries) are cached: otherwise the
+            // analysis recomputes the rest of a method each time it reaches a join point in the same state
+            fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true))
           )
         )
       ).fixpoint
@@ -322,22 +363,108 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     given refSizeOps: SizeOps[RefValue, Bool] with
       override def is32Bit(v: RefValue): Bool = Topped.Actual(true)
 
+    // the remainder of the JVM (the result has the sign of the dividend), not the IEEE 754 remainder of sturdy-core
+    given ConcreteFloatOps: ConcreteFloatOps with
+      override def remainder(dividend: Float, divisor: Float): Float = dividend % divisor
+
+    given ConcreteDoubleOps: ConcreteDoubleOps with
+      override def remainder(dividend: Double, divisor: Double): Double = dividend % divisor
+
     override val bytecodeOps: BytecodeOps[Value, ReferenceType] = implicitly
+
+    override def mayThrow(c: ClassType)(using site: Site): Unit =
+      joinAll(Seq(() => (), () => throwClass(site)(c)))(using joinUnit)
 
     override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
       new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using AbstractObjectOps(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
+        using AbstractObjectOps(summarizedLibraryMethod)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
       )
 
     override val arrayOps: ArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin] =
       new LiftedArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using AbstractArrayOps(using arrayValAlloc, store, effectStack, this.throwClass, jvV, joinUnit)
+        using AbstractArrayOps(using arrayValAlloc, store, project, effectStack, this.throwClass, jvV, joinUnit)
       )
 
-    // library and native methods are not analyzed
+    // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
-      if mth.isNative || project.isLibraryType(mth.classFile.thisType) then Some(topOf(mth.returnType))
+      if mth.isNative || project.isLibraryType(mth.classFile.thisType) then
+        LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
+          case None => Some(topOf(mth.returnType))
+          case Some(summary) => Some(applySummary(mth, args, summary))
       else None
+
+    private def applySummary(mth: Method, args: Seq[Value], summary: LibrarySummaries.Summary)(using site: Site)(using Fixed): Value =
+      val offset = if mth.isStatic then 0 else 1
+      summary.effects.foreach:
+        case LibrarySummaries.Effect.WriteArray(param) =>
+          args(param + offset).asRef.arrays.foreach(a => store.write(a.elements, topOf(a.arrayType.componentType)))
+        case LibrarySummaries.Effect.CallBack(param, declaringClass, name, descriptor) =>
+          // the method is only called if the object is not null
+          val obj = args(param + offset).asRef.copy(maybeNull = false)
+          if obj.objects.nonEmpty || obj.arrays.nonEmpty || obj.unknown then
+            objectOps.invokeMethod(site, InvokeType.Virtual, mth.classFile)(StaticMethodDeclaration(declaringClass, name, descriptor), Value.ReferenceValue(obj), Seq())(invokeWrapper)
+      val result = summary.result.map(hostValue(_, mth.returnType)).getOrElse(topOf(mth.returnType))
+      joinAll(
+        Option.when(summary.returns)(() => result).toSeq ++
+          summary.throws.map(exc => () => throwClass(site)(exc)) ++
+          Option.when(summary.throwsUnknown)(() => throwObject(Value.ReferenceValue(topRef.copy(maybeNull = false)), currentPC)))
+
+    // the abstract value of a result of host evaluation
+    private def hostValue(v: Any, ty: Type): Value = (v, ty) match
+      case (b: java.lang.Boolean, BooleanType) => Value.Int32(Topped.Actual(if b then 1 else 0))
+      case (c: java.lang.Character, CharType) => Value.Int32(Topped.Actual(c.toInt))
+      case (i: java.lang.Integer, IntegerType) => Value.Int32(Topped.Actual(i))
+      case (s: java.lang.Short, ShortType) => Value.Int32(Topped.Actual(s.toInt))
+      case (b: java.lang.Byte, ByteType) => Value.Int32(Topped.Actual(b.toInt))
+      case (l: java.lang.Long, LongType) => Value.Int64(Topped.Actual(l))
+      case (f: java.lang.Float, FloatType) => Value.Float32(Topped.Actual(f))
+      case (d: java.lang.Double, DoubleType) => Value.Float64(Topped.Actual(d))
+      case (null, _: ReferenceType) => Value.ReferenceValue(nullRef)
+      // objects computed by the host are unknown objects
+      case (_, _: ReferenceType) => Value.ReferenceValue(topRef.copy(maybeNull = false))
+      case _ => topOf(ty)
+
+    // the summarized library method that a call of the static method on an unknown object resolves to
+    private def summarizedLibraryMethod(staticMethod: StaticMth): Option[Method] =
+      project.classFile(staticMethod.declaringClass).filter(cf => !cf.isInterfaceDeclaration).flatMap: cf =>
+        project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)
+          .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
+      .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) && LibrarySummaries.hasSummary(m))
+
+    private class ArgsView(args: Seq[Value], offset: Int) extends LibrarySummaries.Args:
+      import LibrarySummaries.Tri
+      private def ref(k: Int): Option[RefValue] = args(k + offset) match
+        case Value.ReferenceValue(r) => Some(r)
+        case _ => None
+      def int(k: Int): Option[Int] = args(k + offset) match
+        case Value.Int32(Topped.Actual(i)) => Some(i)
+        case _ => None
+      def long(k: Int): Option[Long] = args(k + offset) match
+        case Value.Int64(Topped.Actual(l)) => Some(l)
+        case _ => None
+      def isNull(k: Int): Tri = ref(k) match
+        case Some(r) if r.isDefinitelyNull => Tri.Must
+        case Some(r) if r.isDefinitelyNonNull => Tri.Never
+        case _ => Tri.May
+      def string(k: Int): Option[String] = ref(k).flatMap(knownString)
+      def length(k: Int): Option[Int] = ref(k).flatMap: r =>
+        if !r.unknown && !r.maybeNull && r.objects.isEmpty && r.arrays.nonEmpty then
+          r.arrays.map(_.length) match
+            case lengths if lengths.size == 1 => lengths.head match
+              case Topped.Actual(l) => Some(l)
+              case Topped.Top => None
+            case _ => None
+        else knownString(r).map(_.length)
+      def mayBeProgramObject(k: Int): Boolean = ref(k).exists: r =>
+        r.unknown || r.objects.exists(o => !project.isLibraryType(o.cls.thisType))
+      def receiverString: Option[String] =
+        if offset == 0 then None else args.head match
+          case Value.ReferenceValue(r) => knownString(r)
+          case _ => None
+
+    // string literals are interned: the literals with the same content are allocated at the same site
+    override def makeStringObj(value: String)(using site: Site): Value =
+      createStringObj(value)(using Site.StringLiteral(value))
 
     // static initializers of library classes are not analyzed
     override protected def requiresInitialization(classType: ClassType): Boolean =

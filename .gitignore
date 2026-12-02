@@ -92,3 +92,5 @@ $RECYCLE.BIN/
 
 # unix-arm apron, excluded for now because including it causes the CI runtime to explode
 sturdy-apron/lib_extra/unix-amd64/
+# OpenJDK regression tests (GPLv2), see prepareOpenJdkTests in build.sbt
+/sturdy-jvm-bytecode/openjdk-tests/

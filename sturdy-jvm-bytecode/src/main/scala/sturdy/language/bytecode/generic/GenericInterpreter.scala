@@ -98,12 +98,20 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     case Success
     // class is marked as erroneous
     case Failure
+    // the initialization succeeded on some paths and failed on others (only in abstract interpreters)
+    case MaybeFailure
 
-  // TODO: are these correct?
+  // a running initialization behaves like a successful one (the static initializer is not run again)
   given Join[InitializationResult] with
     override def apply(v1: InitializationResult, v2: InitializationResult): MaybeChanged[InitializationResult] =
-      MaybeChanged(v1, v2)
+      val joined = (v1, v2) match
+        case _ if v1 == v2 => v1
+        case (InitializationResult.Ongoing, InitializationResult.Success) |
+             (InitializationResult.Success, InitializationResult.Ongoing) => InitializationResult.Success
+        case _ => InitializationResult.MaybeFailure
+      MaybeChanged(joined, v1)
 
+  // the lattice is finite
   given Widen[InitializationResult] with
     override def apply(v1: InitializationResult, v2: InitializationResult): MaybeChanged[InitializationResult] =
       Join[InitializationResult].apply(v1, v2)
@@ -115,10 +123,14 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   val staticFieldTable: DecidableSymbolTable[Unit, FieldIdent, Addr]
 
   // needs to be lazy due to the initialization order, do not use the companion object here!
+  // the initialization state of the classes belongs to the state, since it determines which static fields exist
   implicit val effectStack: EffectStack = new EffectStack(
-    EffectList(stack, failure, except, objFieldAlloc, objAlloc, arrayValAlloc, arrayAlloc, store, frame, staticFieldTable),
-    { case FixIn.Exception => EffectList(stack, store, frame, staticFieldTable) },
-    { case FixIn.Exception => EffectList(stack, store, frame, staticFieldTable) })
+    EffectList(stack, failure, except, objFieldAlloc, objAlloc, arrayValAlloc, arrayAlloc, store, frame, staticFieldTable, classInitializationState),
+    { case FixIn.Exception => EffectList(stack, store, frame, staticFieldTable, classInitializationState) },
+    { case FixIn.Exception => EffectList(stack, store, frame, staticFieldTable, classInitializationState) })
+
+  // an operation that may throw an exception of the class or complete normally (only needed by abstract interpreters)
+  def mayThrow(c: ClassType)(using Site): Unit
 
   // the effects that are local to the current method invocation
   private lazy val frameEffects: EffectList = EffectList(stack, frame)
@@ -213,14 +225,25 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
       // store in array (opcode 79 - 86)
       case inst@(IASTORE | LASTORE | FASTORE | DASTORE | AASTORE | BASTORE | CASTORE | SASTORE) =>
-        // truncate values if needed
-        val value = inst match
-          case BASTORE => convert_i32_i8(stack.popOrAbort(), Overflow.Allow)
-          case CASTORE => convert_i32_u16(stack.popOrAbort(), Overflow.Allow)
-          case SASTORE => convert_i32_i16(stack.popOrAbort(), Overflow.Allow)
-          case _ => stack.popOrAbort()
+        val v = stack.popOrAbort()
         val index = stack.popOrAbort()
         val arrayref = stack.popOrAbort()
+        // truncate values if needed
+        val value = inst match
+          // bastore stores to byte and boolean arrays, elements of boolean arrays are narrowed to their lowest bit
+          case BASTORE =>
+            branchOpsV.boolBranch(objectOps.isNull(arrayref)) {
+              v
+            } {
+              branchOpsV.boolBranch(isInstanceOf(arrayref, ArrayType(BooleanType))) {
+                i32ops.bitAnd(v, i32ops.integerLit(1))
+              } {
+                convert_i32_i8(v, Overflow.Allow)
+              }
+            }
+          case CASTORE => convert_i32_u16(v, Overflow.Allow)
+          case SASTORE => convert_i32_i16(v, Overflow.Allow)
+          case _ => v
         arrayOps.set(site)(arrayref, index, value).getOrElse:
           throwClass(ClassType.ArrayIndexOutOfBoundsException)
 
@@ -458,7 +481,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         // the omitted requirement was added in java 7
         if field.isFinal && !(field.classFile == mth.classFile /* && mth.isStaticInitializer */) then
           throwClass(ClassTypeValues.IllegalAccessError)
-        val v = stack.popOrAbort()
+        val v = narrowToFieldType(stack.popOrAbort(), fieldType)
         if requiresInitialization(field.classFile.thisType) then
           val addr = getStaticFieldAddr(mth.classFile.thisType, mth, ident)
           store.write(addr, v)
@@ -480,7 +503,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
       case PUTFIELD(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
-        val value = stack.popOrAbort()
+        val value = narrowToFieldType(stack.popOrAbort(), fieldType)
         val obj = stack.popOrAbort()
         val field = resolveField(ident, mth.classFile.thisType)
         runAccessControl(field, mth)
@@ -635,6 +658,15 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     else value
 
   // whether a non-null reference is an instance of the given type, as an int value (0 or 1)
+  // putfield and putstatic store ints to fields of smaller types like the JVM: boolean fields keep the lowest bit,
+  // byte, char and short fields are truncated
+  private def narrowToFieldType(v: V, fieldType: FieldType): V = fieldType match
+    case BooleanType => i32ops.bitAnd(v, i32ops.integerLit(1))
+    case ByteType => convert_i32_i8(v, Overflow.Allow)
+    case CharType => convert_i32_u16(v, Overflow.Allow)
+    case ShortType => convert_i32_i16(v, Overflow.Allow)
+    case _ => v
+
   private def isInstanceOf(objectref: V, referenceType: ReferenceType): V =
     typeOps.ifInstanceOf(objectref, referenceType)(i32ops.integerLit(1))(i32ops.integerLit(0))
 
@@ -650,6 +682,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     try classInitializationState.get((), classType).option(initializeClass(mth)(classType)):
       case InitializationResult.Ongoing | InitializationResult.Success => ()
       case InitializationResult.Failure => throwClass(ClassTypeValues.NoClassDefFoundError)
+      case InitializationResult.MaybeFailure => mayThrow(ClassTypeValues.NoClassDefFoundError)
     catch case _: NoSuchElementException =>
       // this should happen iff this is the first initialization of a class, initialize tables
       classInitializationState.putNew(())

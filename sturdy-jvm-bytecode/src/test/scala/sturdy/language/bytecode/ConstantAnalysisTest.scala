@@ -86,3 +86,26 @@ class ConstantAnalysisProgramsTest extends AnyFunSuite:
         case Some(Right(r)) => info(s"result: $r")
         case Some(Left(e)) => fail(s"analysis of $program crashed: $e", e)
         case None => fail("no result")
+
+// the constant analysis with summaries of library methods (LibrarySummaries): the results must be sound, and exact for
+// the methods whose name ends with "Precise"
+class LibrarySummariesTest extends AnyFunSuite:
+  import ConstantAnalysisRunner.*
+
+  val targets: Seq[Method] =
+    project.classFile(ClassType(s"$packageName/LibraryExceptionTargets")).get.methods
+      .filter(m => m.isPublic && m.isStatic && m.parameterTypes.isEmpty && !m.returnType.isVoidType)
+
+  def isPrecise(a: ConstantAnalysis.Value): Boolean = a match
+    case ConstantAnalysis.Value.Int32(Topped.Actual(_)) | ConstantAnalysis.Value.Int64(Topped.Actual(_)) |
+         ConstantAnalysis.Value.Float32(Topped.Actual(_)) | ConstantAnalysis.Value.Float64(Topped.Actual(_)) => true
+    case _ => false
+
+  for m <- targets do
+    test(s"constant analysis with library summaries for ${m.name}"):
+      val concrete = runConcrete(m)
+      val abstractResult = runAbstract(m)
+      info(s"concrete: $concrete, abstract: $abstractResult")
+      assert(isSound(concrete, abstractResult), s"abstract result $abstractResult does not contain concrete result $concrete")
+      if m.name.endsWith("Precise") then
+        assert(isPrecise(abstractResult), s"expected precise result for ${m.name}")

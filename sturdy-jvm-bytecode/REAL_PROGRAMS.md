@@ -16,6 +16,8 @@ code were problematic.
   precision (the analysis computes the exact constant).
 * `ConstantAnalysisProgramsTest` runs the constant analysis on the `main` method of every program and checks that it
   terminates without crashing.
+* `InstructionSoundnessTest` is a property-based soundness test of the constant analysis for every JVM instruction
+  (see the section "Property-based soundness tests" below).
 
 Results: all 18 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
 is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 17 of the 18 programs
@@ -203,6 +205,60 @@ are implemented on this domain. Heap updates are weak. Handlers are applied lazi
 Library (JDK) and native methods are not analyzed: they return an unknown value and are assumed not to modify the
 analyzed program's state; static initializers of library classes are not executed.
 
+### 11. Summaries of library methods
+
+**Missing:** library methods were assumed to throw no exceptions, to have no side effects on the program and to
+call no methods of the program. On the OpenJDK tests this made the analysis unsound for 22 tests (see the OpenJDK section). The
+test pattern `try { libraryCall(); throw new RuntimeException("failed"); } catch (ExpectedException e) {}` made it
+conclude that `main` always throws. 20 of the 22 tests check library methods that throw. The other two have
+different causes:
+`OverrideSealedTest` compares string literals with `!=`, and string literals of different `ldc` instructions were
+different abstract objects; `LocalizedMessage` relies on `Throwable.toString()` calling the overridden
+`getLocalizedMessage()` of the program.
+
+**Added:** `analyses/LibrarySummaries.scala` describes, per library method, which exceptions it may throw under
+which preconditions on its arguments, and its side effects. The exceptions and preconditions are taken from the
+source code of the JDK 21 class library, which is the class library the analysis runs against (checked exceptions
+are included, e.g., `IOException` of `Runtime.exec`; errors that can occur in every method, such as
+`StackOverflowError` and `OutOfMemoryError`, are ignored). Each precondition is decided in three-valued logic:
+the exception is thrown definitely, possibly, or not at all, based on constant integers, array lengths, nullness and
+known string contents. The checks are evaluated in source order, so a definite exception makes the later checks
+unreachable. Pure methods (`parseInt`, `decode`, `parseDouble`, `UnicodeBlock.of`, `translateEscapes`, ...) are
+evaluated with the analysis's own class library when all arguments are known, which gives the exact result or the
+exact exception. The length of a `StringBuilder`/`StringBuffer` is unknown to the analysis, since it does not
+analyze the methods that change it. Preconditions on the length are therefore decided only when the arguments alone
+decide them (a negative index, `begin > end`, an overflowing `offset + len`, ...); otherwise the exception is
+possible.
+
+| Method(s) | Exceptions and preconditions |
+|---|---|
+| `Integer.parseInt(String[, int])`, `valueOf`, and the same for `Long`, `Short`, `Byte` | `NumberFormatException` if the string is null, the radix is not in `[2, 36]`, or the string is not a number in range |
+| `Integer/Long.parseInt/parseLong(CharSequence, int, int, int)` | `NullPointerException` if `s` is null; `IndexOutOfBoundsException` if not `0 <= begin <= end <= s.length()`; `NumberFormatException` if the radix is invalid, `begin == end`, or the range is not a number; any exception if `s` is an object of the program (`length()`/`charAt()` are called back) |
+| `Integer/Long/Short/Byte.decode(String)` | `NullPointerException` if null; `NumberFormatException` otherwise possible |
+| `Double.parseDouble`, `Float.parseFloat`, `valueOf(String)` | `NullPointerException` if null (`trim()`); `NumberFormatException` otherwise possible |
+| `Character.UnicodeBlock.of(int)` | `IllegalArgumentException` if the code point is not in `[0, 0x10FFFF]` |
+| `String.translateEscapes()` | `IllegalArgumentException` for an invalid escape |
+| `Runtime.exec(String)` | `NullPointerException` if null; `IllegalArgumentException` if empty; `ArrayIndexOutOfBoundsException` if white space only; possibly `SecurityException`, `IOException`, `UnsupportedOperationException` |
+| `IncompleteAnnotationException(Class, String)` | `NullPointerException` if either argument is null |
+| `Throwable.toString()`, `getLocalizedMessage()` | calls `getLocalizedMessage()`/`getMessage()` of the receiver, which the program may override |
+| `StringBuilder`/`StringBuffer`: `charAt`, `codePointAt`, `deleteCharAt`, `setCharAt`, `codePointBefore` | `StringIndexOutOfBoundsException` if the index (`index - 1` for `codePointBefore`) is not in `[0, length)` |
+| `codePointCount(int, int)`, `offsetByCodePoints(int, int)` | `IndexOutOfBoundsException` for indices outside the sequence (and offsets that leave it) |
+| `getChars(int, int, char[], int)` | `StringIndexOutOfBoundsException` if not `0 <= srcBegin <= srcEnd <= length`; `NullPointerException` if `dst` is null; `IndexOutOfBoundsException` if the destination range is not within `dst`; writes into `dst` |
+| `setLength(int)`, `delete`, `replace`, `substring`, `subSequence` | `StringIndexOutOfBoundsException` for invalid indices; `replace` also `NullPointerException` |
+| `appendCodePoint(int)` | `IllegalArgumentException` for an invalid code point |
+| `append(char[])`, `append(char[], int, int)`, `append(CharSequence[, int, int])`, `append(Object)` | `NullPointerException` for a null array; `IndexOutOfBoundsException` if the range is not within the array/sequence (null is `"null"`); `append(Object)` calls `toString()` of the argument |
+| `insert(int, ...)` (all overloads) | `StringIndexOutOfBoundsException` if the offset is not in `[0, length]`; the variants with ranges and arrays as for `append`; `insert(int, Object)` calls `toString()` first |
+| `indexOf`/`lastIndexOf(String[, int])` | `NullPointerException` if the string is null |
+| constructors `StringBuilder/StringBuffer(int / String / CharSequence)` | `NegativeArraySizeException` for a negative capacity, `NullPointerException` for null |
+
+Calls on unknown receivers (e.g., `("\\" + s).translateEscapes()`, where the concatenation is unknown) also use the
+summary of the statically resolved library method. String literals are now interned: all literals with the same
+content are one abstract object (`Site.StringLiteral`), which makes `==` on literals sound (and exact), and gives
+the summaries the content of literal arguments.
+
+`LibrarySummariesTest` checks 46 target methods in `programs/LibraryExceptionTargets.java` (soundness against the
+concrete interpreter, and exact results for the 33 methods whose preconditions the analysis can decide).
+
 ## Problematic existing code
 
 * **Jumps as recursive calls** (concrete interpreter): see 2. The design is needed for the abstract fixpoint, but the
@@ -229,6 +285,119 @@ analyzed program's state; static initializers of library classes are not execute
 * **Test suites depending on missing resources**: `FullConcreteSuite`/`FullAbstractSuite` expect test cases in
   `src/test/resources`, which are not in the repository. `FullProgramTest` invoked `main` without its argument.
 
+## Property-based soundness tests
+
+`InstructionSoundnessTest` (ScalaCheck) checks the soundness of the constant analysis against the concrete interpreter
+for each JVM instruction. The targets are the public static methods of `InstructionTargets.java` (Java, 194 methods)
+and `StackInstructionTargets.jasm` (25 methods for instructions and forms that javac does not emit: `swap`, `nop`,
+`goto_w`, all forms of `dup_x2`, `dup2`, `dup2_x1`, `dup2_x2` and `pop2`, the raw results of `lcmp`/`fcmp<op>`/`dcmp<op>`, and
+stores of ints to `byte`/`boolean`/`char`/`short` arrays and fields without a narrowing conversion). The `.jasm` file is
+assembled with asmtools into the test class path when the tests are compiled (`Test / resourceGenerators` in `build.sbt`).
+Each method exercises one instruction (or a small group that javac only emits together) on its parameters; together
+they cover all instructions except `jsr`/`ret` (rejected by the analysis) and `ldc` of method types and dynamic
+constants.
+
+For each method `m`, the test generates concrete arguments `c` and abstract arguments `a` with `c ∈ γ(a)`: every
+abstract argument is either the constant `c` or ⊤. The generators prefer edge cases (0, ±1, `MIN_VALUE`, `MAX_VALUE`,
+shift distances around 32 and 64, NaN, ±0.0, ±∞, values at the bounds of integer conversions) and small ints, which
+select references and index arrays. It then checks that the outcome of the concrete interpreter on `c` is described by
+the outcome of the analysis on `a`:
+
+* if the concrete interpreter returns `v`, the analysis may return normally with a result `r` such that `v ∈ γ(r)`
+  (constants describe values with the same bits, except that all NaNs are equal; references describe `null` and
+  objects/arrays by class, array type and length);
+* if the concrete interpreter throws an exception of class `C`, the analysis may throw an object of class `C` (or an
+  unknown object). Exceptions that leave the method stay in the exception state of the analysis, also when the method
+  may return normally.
+
+References cannot be passed as arguments, so methods that test instructions on references choose the reference with an
+int parameter (`null`, an object allocated by the static initializer, or new objects of different classes); when the
+analysis does not know the selector, it joins the references. Array lengths are taken modulo a small number and loop
+bounds are masked, so that arbitrary arguments stay cheap for the concrete interpreter.
+
+Since the concrete interpreter is the reference of the soundness test, a second test per method calls the method on the
+JVM by reflection and checks that the concrete interpreter computes the same result or throws the same exception.
+
+The number of samples per method is set with `INSTRUCTION_TESTS_SAMPLES` (default 100; all 438 tests take about 50 s,
+1000 samples about 3 minutes). The tests found the following bugs, which are fixed:
+
+| bug | instructions | effect |
+|---|---|---|
+| float to integer conversions used `Overflow.Fail` | `f2i`, `f2l`, `d2i`, `d2l` | the analysis failed (never returned) for NaN and values out of range, and reported a possible failure for ⊤; the JVM converts NaN to 0 and saturates at the bounds. The generic interpreter now uses `Overflow.JumpToBounds`, the concrete interpreter's overrides of the conversions were removed |
+| IEEE 754 remainder | `frem`, `drem` | the analysis used sturdy-core's `Math.IEEEremainder`, whose result can differ from the JVM's `%` (e.g., in its sign); it now uses the JVM remainder like the concrete interpreter |
+| no `ArrayStoreException` | `aastore` | the analysis never threw it; `AbstractArrayOps.set` now checks the classes of the stored objects against the component types of the arrays (unknown arrays and objects may always throw) |
+| class initialization state not part of the analysis state | `getstatic`/`putstatic` | the static field table belongs to the state of the fixpoint and of exceptions, but the table of initialized classes did not. When the fixpoint reset the state, a class could be marked as initialized while its static fields were missing, and the analysis crashed with `NoSuchElementException: key not found: ()` (also the cause of the crashes of `TestPrivateLookup` and `WinCommand`). The table is now part of the state, and its join (which returned the first argument and reported a change if the arguments differed) is a proper join with a new `MaybeFailure` result |
+| no narrowing of `boolean` array elements | `bastore` | the concrete interpreter and the analysis truncated ints stored to `boolean` arrays to a byte; the JVM keeps the lowest bit |
+| no narrowing of fields | `putfield`, `putstatic` | ints stored to `boolean`, `byte`, `char` and `short` fields were not narrowed (javac always emits the conversion, so only hand-written bytecode is affected) |
+
+## OpenJDK tests
+
+The JCK cannot be used (its license forbids copying and running it outside of a licensed setting), so the
+interpreters are evaluated on OpenJDK's own regression tests (GPLv2, not checked in; `openjdk-tests/` is ignored by git):
+
+```
+sbt "sturdy_jvm_bytecode/prepareOpenJdkTests"            # downloads openjdk-21 21.0.13.1+2 sources (Ubuntu archive)
+sbt "sturdy_jvm_bytecode/prepareOpenJdkTests /path/to/openjdk-21_21.0.13.1+2.orig.tar.xz"   # or a local archive
+sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdkConcreteTest"
+sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdkAbstractTest"   # runs both interpreters
+```
+
+`prepareOpenJdkTests` (`project/OpenJdkTests.scala`) extracts `test/hotspot/jtreg/runtime`, `test/jdk/java/lang` and
+`test/lib`, parses the jtreg tags, compiles the `@run main` tests with `javac` (and `.jasm`/`.jcod` files with
+asmtools) and writes `openjdk-tests/tests.tsv` (983 runs) and `skipped.tsv` (tests with `@requires`, shell/driver
+tests, native libraries, negative compilation tests, preview features). Every run is first executed on the real JVM
+(cached in `jvm-results.tsv`); runs that fail there (missing jtreg options, child JVMs, ...) are reported as
+`jvm-fail`. Each run has a 30 s budget. The reports are written to `openjdk-tests/report-concrete.md` and
+`openjdk-tests/report-constant-analysis.md`.
+
+| outcome | concrete interpreter | constant analysis (before summaries) | constant analysis (with summaries) | constant analysis (with summaries and output caching) |
+|---|---|---|---|---|
+| pass | 188 | 712 | 737 | 753 |
+| fail | 193 | 22 | 0 | 0 |
+| unsupported | 348 | 1 | 1 | 13 |
+| error (crash of the interpreter) | 0 | 4 | 4 | 5 |
+| timeout | 63 | 53 | 50 | 21 |
+| jvm-fail | 191 | 191 | 191 | 191 |
+
+Concrete interpreter: *pass* means the program terminates normally (or throws if `@run main/fail`). Almost all
+*unsupported* results are native methods that are not modeled yet, mostly reflection (`Class.forName0`,
+`getDeclaredMethods0/Fields0/Constructors0`, `getRawAnnotations`, 140 runs), `Thread.getNextThreadIdOffset` (38),
+`java.lang.ref.Reference` (55) and `UnixFileSystem.initIDs` (26). Most *fail* results are consequences of the same
+gaps: `NoClassDefFoundError`/`ExceptionInInitializerError` raised because the initialization of a JDK class
+(`java.lang.management`, `java.lang.invoke.MethodHandles`, the class loaders) hit an unmodeled part of the VM.
+
+Constant analysis: *pass* means the analysis terminates without crashing, and *fail* means it is unsound – the
+concrete interpreter completes `main` normally, but the analysis concludes that `main` always throws. Before the
+library summaries (section 11), 22 runs were unsound; with them, none is. The 5 crashes are `jsr`/`ret`
+(`LastJsrTest`, an `ArrayIndexOutOfBoundsException` instead of an unsupported-instruction report), a
+`NoSuchElementException: key not found: ()` in two tests that use `MethodHandles.Lookup` (`TestPrivateLookup`,
+`WinCommand`), an out-of-memory error in one of the `AccessCheck` tests, and OPAL failing to read the dynamic constants
+of `AccModuleTest` (the concrete interpreter fails the same way).
+
+### Timeouts
+
+Of the 50 timeouts, none was a termination problem: instrumenting the widening of `StackedStates` showed no widening
+step that reported `Changed` for an unchanged in-state. The causes were:
+
+* **Recomputation of non-recursive fixpoint nodes.** Join points (jump targets) and method entries are fixpoint nodes
+  whose output is the result of the rest of the method. `StackedStates` caches the output of a node only when it is part
+  of a recursive component (`storeNonrecursiveOutput = false` in sturdy-core), so the analysis re-evaluated the rest
+  of a method every time it reached a join point again in an in-state it had already seen, which made loops with
+  many join points (e.g., `switch` statements, nested conditions) exponential. The JVM constant analysis now uses
+  `StackedStates(storeNonrecursiveOutput = true)`; the sturdy-core default is unchanged.
+* **Harness misclassification.** 12 runs whose class files OPAL rejects (`InconsistentProjectException`: classes defined
+  twice, invalid `invokespecial` targets) were reported as timeouts. They are now reported as *unsupported*.
+* **Floating point constants.** `Topped` compared `Double`/`Float` values with `==`, so `NaN` was never equal to
+  itself (joining two `NaN` constants returned `Changed`), and `0.0` and `-0.0` were considered equal (unsound).
+  `Topped` (sturdy-core) now compares floating point values by their raw bits.
+
+The remaining 21 timeouts are performance problems: programs with large loops over many values (`Character/Supplementary`,
+the `Math`/`StrictMath` tests, `ParseHexFloatingPoint`), many methods with large in-states (`ImplicitStringConcatShapes`,
+`reflect/Parameter`, `CatchExceptionTest`) and long call chains through library-like code (`LoggerInterfaceTest`,
+`annotation/UnitTest`). In these runs the in-state of each fixpoint node includes the whole heap, so hashing and
+comparing in-states dominates; join points that evaluate the rest of the method also nest the fixpoint iteration
+of loops. Possible next steps are a basic-block-based fixpoint structure and cheaper in-state hashing.
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading/reflection beyond the modeled natives, no `String.format`
@@ -237,8 +406,8 @@ analyzed program's state; static initializers of library classes are not execute
 * Constant analysis: performance – recursive methods are iterated context-insensitively at the level of jump
   targets, and the in-state of a fixpoint node includes the whole heap, so programs like `ExpressionEvaluator`
   take long; dataflow-style iteration per basic block would be faster.
-* Constant analysis: library methods are treated optimistically (no side effects, no exceptions, no callbacks into
-  the program), all heap updates are weak (fields of objects allocated once are still joined with their default value
+* Constant analysis: library methods without a summary (see section 11) are treated optimistically (no side
+  effects, no exceptions, no callbacks into the program), all heap updates are weak (fields of objects allocated once are still joined with their default value
   – a recency abstraction would fix this), all array elements are summarized, and the analysis is context-insensitive.
 * The abstract analysis of the JDK itself (instead of treating it as opaque) would require the same models as the
   concrete interpreter, in a sound abstract form.
