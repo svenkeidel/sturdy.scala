@@ -203,6 +203,60 @@ are implemented on this domain. Heap updates are weak. Handlers are applied lazi
 Library (JDK) and native methods are not analyzed: they return an unknown value and are assumed not to modify the
 analyzed program's state; static initializers of library classes are not executed.
 
+### 11. Summaries of library methods
+
+**Missing:** library methods were assumed to throw no exceptions, to have no side effects on the program and to
+call no methods of the program. On the OpenJDK tests this made the analysis unsound for 22 tests (see below). The
+test pattern `try { libraryCall(); throw new RuntimeException("failed"); } catch (ExpectedException e) {}` made it
+conclude that `main` always throws. 20 of the 22 tests check library methods that throw. The other two have
+different causes:
+`OverrideSealedTest` compares string literals with `!=`, and string literals of different `ldc` instructions were
+different abstract objects; `LocalizedMessage` relies on `Throwable.toString()` calling the overridden
+`getLocalizedMessage()` of the program.
+
+**Added:** `analyses/LibrarySummaries.scala` describes, per library method, which exceptions it may throw under
+which preconditions on its arguments, and its side effects. The exceptions and preconditions are taken from the
+source code of the JDK 21 class library, which is the class library the analysis runs against (checked exceptions
+are included, e.g., `IOException` of `Runtime.exec`; errors that can occur in every method, such as
+`StackOverflowError` and `OutOfMemoryError`, are ignored). Each precondition is decided in three-valued logic:
+the exception is thrown definitely, possibly, or not at all, based on constant integers, array lengths, nullness and
+known string contents. The checks are evaluated in source order, so a definite exception makes the later checks
+unreachable. Pure methods (`parseInt`, `decode`, `parseDouble`, `UnicodeBlock.of`, `translateEscapes`, ...) are
+evaluated with the analysis's own class library when all arguments are known, which gives the exact result or the
+exact exception. The length of a `StringBuilder`/`StringBuffer` is unknown to the analysis, since it does not
+analyze the methods that change it. Preconditions on the length are therefore decided only when the arguments alone
+decide them (a negative index, `begin > end`, an overflowing `offset + len`, ...); otherwise the exception is
+possible.
+
+| Method(s) | Exceptions and preconditions |
+|---|---|
+| `Integer.parseInt(String[, int])`, `valueOf`, and the same for `Long`, `Short`, `Byte` | `NumberFormatException` if the string is null, the radix is not in `[2, 36]`, or the string is not a number in range |
+| `Integer/Long.parseInt/parseLong(CharSequence, int, int, int)` | `NullPointerException` if `s` is null; `IndexOutOfBoundsException` if not `0 <= begin <= end <= s.length()`; `NumberFormatException` if the radix is invalid, `begin == end`, or the range is not a number; any exception if `s` is an object of the program (`length()`/`charAt()` are called back) |
+| `Integer/Long/Short/Byte.decode(String)` | `NullPointerException` if null; `NumberFormatException` otherwise possible |
+| `Double.parseDouble`, `Float.parseFloat`, `valueOf(String)` | `NullPointerException` if null (`trim()`); `NumberFormatException` otherwise possible |
+| `Character.UnicodeBlock.of(int)` | `IllegalArgumentException` if the code point is not in `[0, 0x10FFFF]` |
+| `String.translateEscapes()` | `IllegalArgumentException` for an invalid escape |
+| `Runtime.exec(String)` | `NullPointerException` if null; `IllegalArgumentException` if empty; `ArrayIndexOutOfBoundsException` if white space only; possibly `SecurityException`, `IOException`, `UnsupportedOperationException` |
+| `IncompleteAnnotationException(Class, String)` | `NullPointerException` if either argument is null |
+| `Throwable.toString()`, `getLocalizedMessage()` | calls `getLocalizedMessage()`/`getMessage()` of the receiver, which the program may override |
+| `StringBuilder`/`StringBuffer`: `charAt`, `codePointAt`, `deleteCharAt`, `setCharAt`, `codePointBefore` | `StringIndexOutOfBoundsException` if the index (`index - 1` for `codePointBefore`) is not in `[0, length)` |
+| `codePointCount(int, int)`, `offsetByCodePoints(int, int)` | `IndexOutOfBoundsException` for indices outside the sequence (and offsets that leave it) |
+| `getChars(int, int, char[], int)` | `StringIndexOutOfBoundsException` if not `0 <= srcBegin <= srcEnd <= length`; `NullPointerException` if `dst` is null; `IndexOutOfBoundsException` if the destination range is not within `dst`; writes into `dst` |
+| `setLength(int)`, `delete`, `replace`, `substring`, `subSequence` | `StringIndexOutOfBoundsException` for invalid indices; `replace` also `NullPointerException` |
+| `appendCodePoint(int)` | `IllegalArgumentException` for an invalid code point |
+| `append(char[])`, `append(char[], int, int)`, `append(CharSequence[, int, int])`, `append(Object)` | `NullPointerException` for a null array; `IndexOutOfBoundsException` if the range is not within the array/sequence (null is `"null"`); `append(Object)` calls `toString()` of the argument |
+| `insert(int, ...)` (all overloads) | `StringIndexOutOfBoundsException` if the offset is not in `[0, length]`; the variants with ranges and arrays as for `append`; `insert(int, Object)` calls `toString()` first |
+| `indexOf`/`lastIndexOf(String[, int])` | `NullPointerException` if the string is null |
+| constructors `StringBuilder/StringBuffer(int / String / CharSequence)` | `NegativeArraySizeException` for a negative capacity, `NullPointerException` for null |
+
+Calls on unknown receivers (e.g., `("\\" + s).translateEscapes()`, where the concatenation is unknown) also use the
+summary of the statically resolved library method. String literals are now interned: all literals with the same
+content are one abstract object (`Site.StringLiteral`), which makes `==` on literals sound (and exact), and gives
+the summaries the content of literal arguments.
+
+`LibrarySummariesTest` checks 46 target methods in `programs/LibraryExceptionTargets.java` (soundness against the
+concrete interpreter, and exact results for the 33 methods whose preconditions the analysis can decide).
+
 ## Problematic existing code
 
 * **Jumps as recursive calls** (concrete interpreter): see 2. The design is needed for the abstract fixpoint, but the
@@ -282,8 +336,8 @@ JDK methods throw (`Integer.decode("bad")`, `StringBuffer.getChars` out of bound
 * Constant analysis: performance – recursive methods are iterated context-insensitively at the level of jump
   targets, and the in-state of a fixpoint node includes the whole heap, so programs like `ExpressionEvaluator`
   take long; dataflow-style iteration per basic block would be faster.
-* Constant analysis: library methods are treated optimistically (no side effects, no exceptions, no callbacks into
-  the program), all heap updates are weak (fields of objects allocated once are still joined with their default value
+* Constant analysis: library methods without a summary (see section 11) are treated optimistically (no side
+  effects, no exceptions, no callbacks into the program), all heap updates are weak (fields of objects allocated once are still joined with their default value
   – a recency abstraction would fix this), all array elements are summarized, and the analysis is context-insensitive.
 * The abstract analysis of the JDK itself (instead of treating it as opaque) would require the same models as the
   concrete interpreter, in a sound abstract form.

@@ -27,15 +27,25 @@ import scala.jdk.CollectionConverters.*
 object OpenJdkTests:
   val baseDir: File = File("./sturdy-jvm-bytecode/openjdk-tests")
   val manifest: File = File(baseDir, "tests.tsv")
-  val timeoutSeconds = 30
+  // the time budget per test run, can be changed with the environment variable OPENJDK_TIMEOUT
+  val timeoutSeconds: Int = sys.env.get("OPENJDK_TIMEOUT").map(_.toInt).getOrElse(30)
 
   case class TestRun(id: String, classesDir: File, mainClass: String, args: Seq[String], vmOptions: Seq[String], expectFailure: Boolean)
+
+  // the environment variable OPENJDK_TESTS can name a file that lists the ids of the tests to run (one per line,
+  // a test file selects all its runs). the reports of such a selection are written to report-<name>-selection.md.
+  val selection: Option[Set[String]] =
+    sys.env.get("OPENJDK_TESTS").map(f => Files.readAllLines(Paths.get(f)).asScala.map(_.trim).filter(_.nonEmpty).toSet)
+
+  private def selected(id: String): Boolean =
+    selection.forall(ids => ids.contains(id) || ids.contains(id.replaceAll("\\[run [0-9]+\\]$", "")))
 
   lazy val runs: Seq[TestRun] =
     if !manifest.exists then Seq()
     else Files.readAllLines(manifest.toPath).asScala.toSeq.filter(_.nonEmpty).map: line =>
       val Array(id, dir, main, args, vmOptions, fail) = line.split("\t", -1)
       TestRun(id, File(baseDir, dir), main, args.split(" ").filter(_.nonEmpty).toSeq, vmOptions.split(" ").filter(_.nonEmpty).toSeq, fail.toBoolean)
+    .filter(run => selected(run.id))
 
   // the JDK is read once and shared by the projects of all tests
   lazy val jdkClassFiles: Seq[(ClassFile, URL)] = JavaClassFileReader().ClassFiles(bytecode.JavaBase).toSeq
@@ -192,7 +202,7 @@ object OpenJdkTests:
   // reports
 
   def writeReport(name: String, results: Seq[(TestRun, Outcome)]): File =
-    val file = File(baseDir, s"report-$name.md")
+    val file = File(baseDir, if selection.isDefined then s"report-$name-selection.md" else s"report-$name.md")
     val counts = results.groupBy(_._2.label).view.mapValues(_.size).toMap
     val reasons = results.filter(_._2.detail.nonEmpty)
       .groupBy((_, o) => (o.label, o.detail.replaceAll("[0-9]+", "N").take(120))).toSeq.sortBy(-_._2.size).take(40)
