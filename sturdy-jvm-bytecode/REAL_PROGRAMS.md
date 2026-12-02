@@ -20,6 +20,10 @@ code were problematic.
   reflection API in the constant analysis (sections 11 and 12).
 * `InstructionSoundnessTest` is a property-based soundness test of the constant analysis for every JVM instruction
   (see the section "Property-based soundness tests" below).
+* `LibraryModelsTest` checks the models of library methods that return or change objects of the program (section 13),
+  one target per model.
+* `NjrSoundnessTest` checks the soundness of the constant analysis on the 293 programs of the NJR-1 corpus (see the
+  section "NJR-1 soundness tests" below).
 
 Results: all 20 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
 is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 19 of the 20 programs
@@ -324,6 +328,67 @@ library methods).
 interpreter, and exact results for the 43 methods whose name ends with `Precise`); the `main` method of
 `ReflectionTargets` runs all targets by reflection, which compares their concrete results with the JVM.
 
+### 13. Models of library methods that return or change objects of the program
+
+**Missing:** the NJR-1 soundness tests (below) showed that the analysis was unsound for programs that get their own
+objects back from library methods. A library method returned an unknown value, and a call of a method of the program
+on an unknown object was not analyzed, because the analysis cannot know which method is called. For example,
+`PieceType.values()` returns `$VALUES.clone()` (a native method), and the program then calls `isPromotable()` on the
+elements; a parser stores its nodes in an `ArrayList` and calls `setValid` on the nodes it gets back from the iterator.
+In both programs, the analysis did not analyze these calls, and everything that depends on them was unsound. Further
+causes were library methods that change objects of the program: the constructor of the library superclass
+`org.antlr.runtime.Parser` initializes the field `input` of the parser of the program (the analysis assumed `null`),
+`String.getChars` writes into an array of the program (the analysis assumed `'\0'`), and library constructors
+initialize the public fields of library objects that the program reads.
+
+**Added:** `analyses/LibraryModels.scala`:
+
+* `Object.clone` (also of collections): a shallow copy allocated at the call site, as in the concrete interpreter.
+* `java.util` collections and maps allocated by the program have abstract contents, stored at synthetic fields of the
+  object: the elements, or the keys and values. The models of `add`, `put`, `addAll`, `set`, `push`, `offer`, the
+  copy constructors, ... join the values into the contents (weak updates), the models of `get`, `remove`, `poll`, `pop`,
+  `peek`, `first`, `floorKey`, `getOrDefault`, `toArray`, ... return them, with the exceptions of the JDK
+  (`IndexOutOfBoundsException`, `NoSuchElementException`, `EmptyStackException`, `NullPointerException` for null keys of
+  sorted maps and Hashtables, `UnsupportedOperationException` for writes through views, ...). Iterators, views
+  (`keySet`, `values`, `entrySet`, `subList`, `headMap`, ...), map entries, `Arrays.asList`, the wrappers of `Collections`
+  (`unmodifiable*`, `synchronized*`, `singleton*`, `empty*`) are abstract objects allocated at `Site.LibraryView(kind,
+  call site)` that refer to the object whose contents they give access to. Their class is the interface that the
+  library method declares, since their concrete class is unknown; `instanceof` checks on them are only decided for
+  supertypes of that interface, and calls on them are dispatched to the method of the interface.
+* the models call the methods of the program that the JDK calls: `hashCode` and `equals` of the keys of hash-based
+  collections, `compareTo` or the comparator of sorted collections and priority queues (in both directions), `equals`
+  for `contains`/`indexOf`/`remove`, `compareTo`/`compare` for `Collections.sort/max/min`.
+* `ThreadLocal`: the value is stored at a synthetic field; `get` also returns the initial value (`initialValue`, which
+  the program may override, or the supplier of `withInitial`).
+* `java.lang.ref.Reference`: the referent is stored at a synthetic field; `get` may also return `null`.
+* `System.arraycopy` and `Arrays.fill` write the copied values into the destination array.
+* effects of library methods without a model: the contents of the collections that they get become unknown (they may
+  add anything), the fields that library classes declare in the objects that the program allocated and passes to them
+  become unknown (e.g., the constructor of a library superclass), and the elements of the arrays that they get become
+  unknown, unless the method only reads them (`String` except `getChars`/`getBytes`, `Arrays` except `fill`/`setAll`,
+  print streams and writers).
+
+The concrete interpreter executes the bytecode of the JDK for these methods; for `ThreadLocal` and weak references it
+needed models of the native methods `Reference.refersTo0`, `get0` and `clear0` (there is no garbage collector, so
+references are only cleared explicitly).
+
+Remaining soundness assumptions: contents are only tracked for collections of library classes that the program
+allocates (not for subclasses in the program, whose methods may be overridden, and not for collections that library
+methods create); collections that are reachable from the arguments of an unmodeled library method only through other
+objects keep their contents; methods of the program called by unmodeled library methods (e.g., the consumer of
+`forEach`, `toString` called by `println`) are not analyzed.
+
+`LibraryModelsTest` checks the models with the 86 targets of `programs/LibraryModelTargets.java` (one per model or
+exception case). Each target stores objects of the program in a library data structure, gets them back and calls a
+method of the program on them. The test checks, with the instrumented interpreters of the NJR-1 tests, that the analysis
+evaluated every instruction that the concrete interpreter executes (including `hashCode`, `compareTo`, ... called by
+the JDK) in an abstract state that describes the concrete state, and that the abstract result describes the concrete
+result; a second test per target checks the concrete interpreter against the JVM. All 172 tests pass. Without the new
+models and effects, 77 of the 86 soundness tests fail; the others return results that do not depend on the objects
+(sizes, `null` checks, arrays of primitive values). The results are mostly `⊤`, because of the weak heap updates
+(fields of objects are joined with their default value): the tests check that the analysis knows which objects of the
+program the library returns, not the values of their fields.
+
 ## Problematic existing code
 
 * **Jumps as recursive calls** (concrete interpreter): see 2. The design is needed for the abstract fixpoint, but the
@@ -502,6 +567,58 @@ The running times of the `modules/AccessCheck` tests vary strongly between runs 
 30 s, and between pass, timeout and out of memory), so they are excluded from the comparison; the sum of the runs below
 100 ms is dominated by two of them (`ExpQualToM1`, `UmodDiffCL_ExpQualOther`: ~0.1 s → ~10 s).
 
+## NJR-1 soundness tests
+
+NJR-1 ([Normalized Java Resource](https://zenodo.org/records/4632231)) is a corpus of 293 Java 8 programs from GitHub,
+each with a main class, its compiled classes and the compiled classes of its third-party libraries. The corpus (2.6 GB)
+is not checked in (`njr-tests/` is ignored by git):
+
+```
+sbt "sturdy_jvm_bytecode/prepareNjrTests"                       # downloads njr-1_dataset.zip from Zenodo (checks its MD5)
+sbt "sturdy_jvm_bytecode/prepareNjrTests /path/to/njr-1_dataset.zip"   # or a local copy
+sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.NjrSoundnessTest"
+```
+
+`prepareNjrTests` (`project/NjrTests.scala`) extracts the classes of every benchmark (not the sources) and writes
+`njr-tests/benchmarks.tsv`. `NjrSoundnessTest` treats the classes of a benchmark as the application and its libraries
+and the Java SE modules of the JDK (`jmods/java.*.jmod`) as library code. For every benchmark it
+
+1. runs the program on the JVM (without arguments or input, 30 s, cached in `njr-tests/jvm/`),
+2. analyzes `main` with the constant analysis and records, for every instruction of the application, the join of the
+   abstract states (operand stack and locals) in which the analysis evaluated it,
+3. runs `main` with the concrete interpreter and checks before every instruction of the application that the analysis
+   reached it and that the concrete state is described by the recorded abstract state: numbers by constants or `⊤`,
+   `null` by a possibly-null reference, an object by an abstract object with the same allocation site and class (or by
+   an object of the models that represents it: interned string literals, class objects, reflective objects, boxes,
+   views of collections, results of modeled library calls allocated at the call site), an array by an abstract array
+   with the same allocation site, type and length, and everything by an unknown reference,
+4. checks that the outcome of `main` (normal return, or the class of an uncaught exception) is described by the
+   analysis, unless the concrete interpreter throws an exception that the JVM does not throw.
+
+The check runs during the concrete execution, so runs that the concrete interpreter does not complete (unsupported
+native methods, timeouts) are checked up to that point. The analysis must complete, since the states of an incomplete
+fixpoint iteration are no over-approximation. Violations in code that runs while a library method is on the concrete
+call stack (callbacks of the library into the program that the analysis does not model) are reported separately and do
+not fail a test. For the other violations, the harness reports the calls of library methods that returned objects of
+classes of the program while the analysis only knew an unknown value, which points to missing models. The time budget
+is 60 s per run of each interpreter (`NJR_TIMEOUT`), benchmarks run in parallel with `NJR_WORKERS`, and `NJR_TESTS`
+selects benchmarks. The results are written to `njr-tests/report-soundness.md`, `violations.tsv` (every violation, with
+the instruction, the concrete and the abstract value) and `progress.tsv` (one line per benchmark, as soon as it is done).
+
+**Results without the models of section 13** (242 of the 293 benchmarks, 60 s): the analysis completed on 98
+benchmarks, 32 of them were unsound; 139 analyses timed out and 5 crashed. The concrete interpreter stops early on many
+benchmarks (mostly unsupported native methods of reflection, `java.lang.ref`, files and threads), so the number of
+checked instructions varies between a few and several hundred thousand executions per benchmark. Almost all
+violations were caused by library methods that return objects of the program (collections and their iterators,
+`Object.clone`) or that change objects of the program (section 13).
+
+**With the models** (preliminary, the benchmarks that were unsound before): Parse4SJM, DrunkardGame, Drunkard,
+design_pattern and Patterns are sound (300 s budget), ememu is no longer reported (the concrete interpreter throws an
+`ExceptionInInitializerError` that the JVM does not throw). `protobuf2` remains unsound: it calls `Method.invoke` on
+`Method` objects that the reflection model does not know. Since the analysis now analyzes the methods of the program
+that it skipped before, more analyses exceed the time budget (Chess, STTRJ, appliedxml, bytecast and blocks also at
+300 s).
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading, no annotations, generic signatures or module checks in the
@@ -511,8 +628,9 @@ The running times of the `modules/AccessCheck` tests vary strongly between runs 
 * Constant analysis: performance – recursive methods are iterated context-insensitively at the level of jump
   targets, and the in-state of a fixpoint node includes the whole heap, so programs like `ExpressionEvaluator`
   take long; dataflow-style iteration per basic block would be faster.
-* Constant analysis: library methods without a summary (see section 11) are treated optimistically (no side
-  effects, no exceptions, no callbacks into the program), all heap updates are weak (fields of objects allocated once are still joined with their default value
+* Constant analysis: library methods without a summary or model (see sections 11 and 13) are treated optimistically
+  (no exceptions, no callbacks into the program, no side effects except on the collections, arrays and library fields of
+  the objects that they get), all heap updates are weak (fields of objects allocated once are still joined with their default value
   – a recency abstraction would fix this), all array elements are summarized, and the analysis is context-insensitive.
 * The abstract analysis of the JDK itself (instead of treating it as opaque) would require the same models as the
   concrete interpreter, in a sound abstract form.
