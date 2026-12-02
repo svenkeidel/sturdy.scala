@@ -270,18 +270,66 @@ object NjrTests:
     case (CValue.ReferenceValue(r), AValue.ReferenceValue(ar)) => ar.unknown || (r match
       case ConcreteInterpreter.RefValue.Null => ar.maybeNull
       case ConcreteInterpreter.RefValue.Object((site, _), cls, _) =>
-        ar.objects.exists(o => o.cls.thisType == cls.thisType && o.oid.addrs.contains(Addr.Object(site))) ||
-          // string literals are interned: the concrete interpreter allocates a literal at the first ldc that loads it,
-          // the analysis allocates all literals with the same content at Site.StringLiteral
-          (cls.thisType == ClassType.String && ar.objects.exists(_.oid.addrs.exists:
-            case Addr.Object(Site.StringLiteral(s)) => s == interp.natives.hostString(c)
-            case _ => false)) ||
-          // the concrete interpreter allocates one class object per type (at the site that first needs it), the
-          // analysis one per site
-          (cls.thisType == ClassType.Class && ar.objects.exists(_.cls.thisType == ClassType.Class))
+        ar.objects.exists(o => o.cls.thisType == cls.thisType && (o.oid.addrs.contains(Addr.Object(site)) ||
+          o.oid.addrs.exists:
+            case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
+            case _ => false))
       case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
-        ar.arrays.exists(arr => arr.arrayType == arrayType && arr.aid.addrs.contains(Addr.Array(site)) && inGamma(size, arr.length)))
+        ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||
+          arr.aid.addrs.exists:
+            case Addr.Array(abstractSite) => isModeledLibraryAllocation(interp, site, abstractSite)
+            case _ => false)))
     case _ => false
+
+  // whether the abstract allocation site of an object (of the same class) describes a concrete object allocated at
+  // another site. The analysis allocates some objects at sites that identify what they represent:
+  //   - all string literals with the same content at Site.StringLiteral (the concrete interpreter allocates a literal
+  //     at the first ldc that loads it)
+  //   - the class object of a type at Site.ClassObject (the concrete interpreter at the site that first needs it)
+  //   - the reflective object of a class member at Site.ReflectiveMember
+  //   - the cached boxes of primitive values at Site.BoxedConstant, other boxes at Site.Box(call site of valueOf)
+  private def describesObject(interp: ConcreteInterpreter.Instance, c: CValue, concreteSite: Site, abstractSite: Site): Boolean =
+    abstractSite match
+      case Site.StringLiteral(s) => s == interp.natives.hostString(c)
+      case Site.ClassObject(t) => try interp.typeOfClassObject(c) == t catch case _: IllegalArgumentException => false
+      case Site.ReflectiveMember(m) => reflectedMember(interp, c).contains(m)
+      case Site.BoxedConstant(bt, v) => boxedValue(interp, c, bt).contains(v)
+      case Site.Box(_) => true
+      case _ => isModeledLibraryAllocation(interp, concreteSite, abstractSite)
+
+  // the analysis models some library methods (e.g., reflection) and allocates their results at the call site in the
+  // application, while the concrete interpreter executes the library method, which allocates the result itself
+  private def isModeledLibraryAllocation(interp: ConcreteInterpreter.Instance, concreteSite: Site, abstractSite: Site): Boolean =
+    def inLibrary(s: Site): Boolean = s match
+      case Site.Instruction(mth, _) => interp.project.isLibraryType(mth.classFile.thisType)
+      case Site.FieldInitialization(s, _) => inLibrary(s)
+      case Site.ArrayElementInitialization(s, _) => inLibrary(s)
+      case _ => true
+    inLibrary(concreteSite) && (abstractSite match
+      case Site.Instruction(mth, pc) => mth.body.exists(_.instructions(pc).isInstanceOf[org.opalj.br.instructions.MethodInvocationInstruction])
+      case Site.FieldInitialization(Site.ClassObject(_) | Site.ReflectiveMember(_), _) => true
+      case Site.ArrayElementInitialization(s, _) => isModeledLibraryAllocation(interp, concreteSite, s)
+      case _ => false)
+
+  // the class member reflected by a concrete java.lang.reflect.Method, Constructor or Field object
+  private def reflectedMember(interp: ConcreteInterpreter.Instance, c: CValue): Option[org.opalj.br.ClassMember] =
+    try
+      val cls = interp.natives.typeOf(c).asClassType
+      val clazz = interp.typeOfClassObject(interp.natives.readField(c, abstractions.FieldIdent(cls, "clazz", ClassType.Class))).asClassType
+      val slot = interp.natives.readField(c, abstractions.FieldIdent(cls, "slot", org.opalj.br.IntegerType)).asInt32(using interp.failure)
+      interp.project.classFile(clazz).flatMap: cf =>
+        if cls == ClassType("java/lang/reflect/Field") then cf.fields.lift(slot) else cf.methods.lift(slot)
+    catch case _: Exception => None
+
+  // the value of a concrete box of the primitive type
+  private def boxedValue(interp: ConcreteInterpreter.Instance, c: CValue, bt: org.opalj.br.BaseType): Option[Long] =
+    try
+      val cls = interp.natives.typeOf(c).asClassType
+      interp.natives.readField(c, abstractions.FieldIdent(cls, "value", bt)) match
+        case CValue.Int32(i) => Some(i.toLong)
+        case CValue.Int64(l) => Some(l)
+        case _ => None
+    catch case _: Exception => None
 
   def showConcrete(interp: ConcreteInterpreter.Instance, c: CValue): String = c match
     case CValue.ReferenceValue(ConcreteInterpreter.RefValue.Object((site, n), cls, _)) =>
