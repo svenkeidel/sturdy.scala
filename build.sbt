@@ -55,33 +55,57 @@ lazy val sturdy_core = (project in file("sturdy-core"))
   )
 
 val copyApronBinaries = taskKey[Unit]("Copies the platform-dependent Apron binaries to the project root, so that sbt loads them automatically")
+val buildFenv = taskKey[Option[File]]("Compiles the JNI library fenv, unless the Nix build of the numerical analysis libraries provides it")
 
-// Platform-dependent directory of the Apron binaries and their file extension
-def apronNativeDir(buildRoot: File): (File, String) = {
+// The operating system and architecture as used in the directory names of sturdy-apron/lib_extra, and the file
+// extension of native libraries
+def nativePlatform: (String, String, String) = {
   val (os, ext) = System.getProperty("os.name").toLowerCase match {
     case s if s.contains("darwin") || s.contains("mac") => ("darwin", "dylib")
     case s if s.contains("win") => ("win", "dll")
     case s if s.contains("nix") || s.contains("linux") => ("unix", "so")
   }
-  val arch = System.getProperty("os.arch")
-  (buildRoot / "sturdy-apron" / "lib_extra" / s"$os-$arch", ext)
+  (os, System.getProperty("os.arch"), ext)
 }
 
-// Tests of projects that use Apron run in a forked JVM: the native library path of the JVM and the search path of the
-// dynamic linker (needed for the dependencies of libjapron, e.g. libapron) can only be set when a process starts.
+// Prebuilt Apron binaries of this platform
+def apronNativeDir(buildRoot: File): File = {
+  val (os, arch, _) = nativePlatform
+  buildRoot / "sturdy-apron" / "lib_extra" / s"$os-$arch"
+}
+
+// Numerical analysis libraries built with Nix (see sturdy-apron/Readme.md)
+def nixNativeDir(buildRoot: File): File = buildRoot / "sturdy-apron" / "result" / "lib"
+
+// Output directory of buildFenv
+def fenvNativeDir(buildRoot: File): File = buildRoot / "sturdy-apron" / "target" / "native"
+
+// Directories that contain the native libraries needed by sturdy-apron, in the order they are searched
+def nativeLibraryDirs(buildRoot: File): Seq[File] =
+  Seq(nixNativeDir(buildRoot), apronNativeDir(buildRoot), fenvNativeDir(buildRoot))
+
+// JVM options and environment variables that let a JVM started by sbt find the native libraries: the native library
+// path of the JVM and the search path of the dynamic linker (needed for the dependencies of libjapron, e.g. libapron)
+// can only be set when a process starts.
+def nativeLibraryJavaOptions(buildRoot: File): Seq[String] =
+  Seq(s"-Djava.library.path=${nativeLibraryDirs(buildRoot).map(_.getAbsolutePath).mkString(java.io.File.pathSeparator)}")
+
+def nativeLibraryEnvVars(buildRoot: File): Map[String, String] = {
+  val dirs = nativeLibraryDirs(buildRoot).map(_.getAbsolutePath)
+  def prepend(v: String) = (dirs ++ sys.env.get(v).filter(_.nonEmpty)).mkString(java.io.File.pathSeparator)
+  Map("LD_LIBRARY_PATH" -> prepend("LD_LIBRARY_PATH"), "DYLD_LIBRARY_PATH" -> prepend("DYLD_LIBRARY_PATH"))
+}
+
+// Tests of projects that use Apron run in a forked JVM, which can be given the native library paths.
 lazy val apronTestSettings = Seq(
   Test / fork := true,
   Test / javaOptions ++= {
     val root = (ThisBuild / baseDirectory).value
     val jvmopts = root / ".jvmopts"
     val opts = if (jvmopts.exists) IO.readLines(jvmopts).map(_.trim).filter(_.nonEmpty) else Seq()
-    opts :+ s"-Djava.library.path=${apronNativeDir(root)._1.getAbsolutePath}"
+    opts ++ nativeLibraryJavaOptions(root)
   },
-  Test / envVars ++= {
-    val dir = apronNativeDir((ThisBuild / baseDirectory).value)._1.getAbsolutePath
-    def prepend(v: String) = sys.env.get(v).filter(_.nonEmpty).fold(dir)(p => s"$dir${java.io.File.pathSeparator}$p")
-    Map("LD_LIBRARY_PATH" -> prepend("LD_LIBRARY_PATH"), "DYLD_LIBRARY_PATH" -> prepend("DYLD_LIBRARY_PATH"))
-  },
+  Test / envVars ++= nativeLibraryEnvVars((ThisBuild / baseDirectory).value),
   // keep the build root as working directory, as for non-forked tests
   Test / forkOptions := (Test / forkOptions).value.withWorkingDirectory((ThisBuild / baseDirectory).value)
 )
@@ -95,19 +119,54 @@ lazy val sturdy_apron: Project = (project in file("sturdy-apron"))
       // test
       "org.scalatest" %% "scalatest" % "3.2.9" % "test"
     ),
+    buildFenv := {
+      val log = streams.value.log
+      val root = (ThisBuild / baseDirectory).value
+      val (os, _, ext) = nativePlatform
+      val nixFenv = nixNativeDir(root) / s"libfenv.$ext"
+      if (nixFenv.exists) {
+        Some(nixFenv)
+      } else {
+        val source = (Compile / sourceDirectory).value / "jni" / "fenv_FEnv.c"
+        val target = fenvNativeDir(root) / s"libfenv.$ext"
+        if (target.exists && target.lastModified >= source.lastModified) {
+          Some(target)
+        } else {
+          IO.createDirectory(target.getParentFile)
+          val javaInclude = file(System.getProperty("java.home")) / "include"
+          val platformInclude = javaInclude / (if (os == "darwin") "darwin" else if (os == "win") "win32" else "linux")
+          val cc = sys.env.getOrElse("CC", "cc")
+          val cmd = Seq(cc, "-shared", "-fPIC", "-O2",
+            s"-I${javaInclude.getAbsolutePath}", s"-I${platformInclude.getAbsolutePath}",
+            "-o", target.getAbsolutePath, source.getAbsolutePath, "-lm")
+          log.info(s"Compiling ${source.getName} to $target")
+          val exitCode = scala.util.Try(scala.sys.process.Process(cmd).!(log)).getOrElse(-1)
+          if (exitCode == 0) {
+            Some(target)
+          } else {
+            log.warn(s"Could not compile $source with '${cmd.mkString(" ")}'. Code that uses fenv.FEnv will fail. " +
+              "Install a C compiler (or set CC) or build the numerical analysis libraries with Nix (see sturdy-apron/Readme.md).")
+            None
+          }
+        }
+      }
+    },
     copyApronBinaries := {
       println("Copies Apron binaries")
-      val (nativeDir, ext) = apronNativeDir((ThisBuild / baseDirectory).value)
-      if (!nativeDir.exists) {
+      val root = (ThisBuild / baseDirectory).value
+      val (_, _, ext) = nativePlatform
+      val nativeDir = apronNativeDir(root)
+      val sourceDirs = Seq(nixNativeDir(root), nativeDir).filter(_.exists)
+      if (sourceDirs.isEmpty) {
         println(s"No Apron binaries for ${System.getProperty("os.name")} on ${System.getProperty("os.arch")} available in ${baseDirectory.value / "lib_extra"}.")
-        println(s"Please create $nativeDir and add Apron binaries there.")
+        println(s"Please create $nativeDir and add Apron binaries there, or build them with Nix (see sturdy-apron/Readme.md).")
         throw new FeedbackProvidedException {}
       }
-      val files = Seq() ++ nativeDir.listFiles().filter(_.name.endsWith(ext))
-      for (source <- files) {
+      val files = sourceDirs.flatMap(_.listFiles().filter(_.name.endsWith(ext))) ++ buildFenv.value
+      for (source <- files.groupBy(_.name).values.map(_.head)) {
         val target = baseDirectory.value.toPath.getParent / source.name
         println(s"Copies $source to $target")
-        java.nio.file.Files.copy(source.file.toPath, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        java.nio.file.Files.copy(source.toPath, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
       }
     },
     Compile / compile  := ((Compile / compile) dependsOn copyApronBinaries).value,
@@ -118,7 +177,8 @@ lazy val sturdy_apron_bench: Project = (project in file("sturdy-apron-bench"))
   .dependsOn(sturdy_apron % "compile->compile; test->test")
   .enablePlugins(JmhPlugin)
   .settings(
-    javaOptions += "-Djava.library.path=/home/sven/sturdy.scala/sturdy-apron/result/lib/",
+    javaOptions ++= nativeLibraryJavaOptions((ThisBuild / baseDirectory).value),
+    envVars ++= nativeLibraryEnvVars((ThisBuild / baseDirectory).value),
     Jmh / sourceDirectory := (Test / sourceDirectory).value,
     Jmh / classDirectory := (Test / classDirectory).value,
     Jmh / dependencyClasspath := (Test / dependencyClasspath).value,
