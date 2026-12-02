@@ -21,12 +21,12 @@ code were problematic.
 * `InstructionSoundnessTest` is a property-based soundness test of the constant analysis for every JVM instruction
   (see the section "Property-based soundness tests" below).
 
-Results: all 18 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
-is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 17 of the 18 programs
+Results: all 20 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
+is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 19 of the 20 programs
 within the 60 s budget (`ExpressionEvaluator`, a recursive-descent parser, exceeds it and is reported as canceled).
 The pre-existing tests `test`, `NewTest`, `FullProgramTest` and `AbstractInterpreterTest` pass as well.
 
-All 18 programs produce exactly the same output in the concrete interpreter as on the JVM. Before these changes,
+All 20 programs produce exactly the same output in the concrete interpreter as on the JVM. Before these changes,
 every one of them failed (most of them at the first `System.out.println`).
 
 | Program | Features |
@@ -321,7 +321,7 @@ library methods).
 
 `Reflection.java` exercises the concrete model and is compared with the JVM like the other programs.
 `ReflectionAnalysisTest` checks 65 target methods in `programs/ReflectionTargets.java` (soundness against the concrete
-interpreter, and exact results for the 44 methods whose name ends with `Precise`); the `main` method of
+interpreter, and exact results for the 43 methods whose name ends with `Precise`); the `main` method of
 `ReflectionTargets` runs all targets by reflection, which compares their concrete results with the JVM.
 
 ## Problematic existing code
