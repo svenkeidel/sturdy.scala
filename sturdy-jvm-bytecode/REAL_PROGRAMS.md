@@ -350,14 +350,14 @@ tests, native libraries, negative compilation tests, preview features). Every ru
 `jvm-fail`. Each run has a 30 s budget. The reports are written to `openjdk-tests/report-concrete.md` and
 `openjdk-tests/report-constant-analysis.md`.
 
-| outcome | concrete interpreter | constant analysis (before summaries) | constant analysis (with summaries) | constant analysis (with summaries and output caching) |
-|---|---|---|---|---|
-| pass | 188 | 712 | 737 | 753 |
-| fail | 193 | 22 | 0 | 0 |
-| unsupported | 348 | 1 | 1 | 13 |
-| error (crash of the interpreter) | 0 | 4 | 4 | 5 |
-| timeout | 63 | 53 | 50 | 21 |
-| jvm-fail | 191 | 191 | 191 | 191 |
+| outcome | concrete interpreter | constant analysis (before summaries) | constant analysis (with summaries) | constant analysis (with summaries and output caching) | constant analysis (current: class initialization state in the analysis state) |
+|---|---|---|---|---|---|
+| pass | 188 | 712 | 737 | 753 | 750 |
+| fail | 193 | 22 | 0 | 0 | 0 |
+| unsupported | 348 | 1 | 1 | 13 | 13 |
+| error (crash of the interpreter) | 0 | 4 | 4 | 5 | 5 |
+| timeout | 63 | 53 | 50 | 21 | 24 |
+| jvm-fail | 191 | 191 | 191 | 191 | 191 |
 
 Concrete interpreter: *pass* means the program terminates normally (or throws if `@run main/fail`). Almost all
 *unsupported* results are native methods that are not modeled yet, mostly reflection (`Class.forName0`,
@@ -369,10 +369,16 @@ gaps: `NoClassDefFoundError`/`ExceptionInInitializerError` raised because the in
 Constant analysis: *pass* means the analysis terminates without crashing, and *fail* means it is unsound – the
 concrete interpreter completes `main` normally, but the analysis concludes that `main` always throws. Before the
 library summaries (section 11), 22 runs were unsound; with them, none is. The 5 crashes are `jsr`/`ret`
-(`LastJsrTest`, an `ArrayIndexOutOfBoundsException` instead of an unsupported-instruction report), a
-`NoSuchElementException: key not found: ()` in two tests that use `MethodHandles.Lookup` (`TestPrivateLookup`,
-`WinCommand`), an out-of-memory error in one of the `AccessCheck` tests, and OPAL failing to read the dynamic constants
-of `AccModuleTest` (the concrete interpreter fails the same way).
+(`LastJsrTest`, an `ArrayIndexOutOfBoundsException` instead of an unsupported-instruction report), out-of-memory
+errors in three of the `modules/AccessCheck` tests (`UmodUPkg`, `UmodUpkgDiffCL_NotExp`, `UmodDiffCL_UmodUpkg`), and
+OPAL failing to read the dynamic constants of `AccModuleTest` (the concrete interpreter fails the same way).
+
+Making the class initialization state part of the analysis state (found by the property-based tests, see below)
+fixed the `NoSuchElementException: key not found: ()` crashes of `TestPrivateLookup` and `WinCommand`, which now pass.
+It made the `modules/AccessCheck` tests more expensive, though: two of them that passed now run out of memory, and
+three now time out (`UmodUpkgDiffCL_ExpQualOther`, `UmodUpkgDiffCL_Umod`, `UmodUpkg_ExpQualOther`). These tests
+initialize many classes of the module system; the likely cause (not yet confirmed) is that in-states that differ only in which classes are initialized are no
+longer merged.
 
 ### Timeouts
 
@@ -391,7 +397,7 @@ step that reported `Changed` for an unchanged in-state. The causes were:
   itself (joining two `NaN` constants returned `Changed`), and `0.0` and `-0.0` were considered equal (unsound).
   `Topped` (sturdy-core) now compares floating point values by their raw bits.
 
-The remaining 21 timeouts are performance problems: programs with large loops over many values (`Character/Supplementary`,
+Besides the three `AccessCheck` tests, the remaining 21 timeouts are performance problems: programs with large loops over many values (`Character/Supplementary`,
 the `Math`/`StrictMath` tests, `ParseHexFloatingPoint`), many methods with large in-states (`ImplicitStringConcatShapes`,
 `reflect/Parameter`, `CatchExceptionTest`) and long call chains through library-like code (`LoggerInterfaceTest`,
 `annotation/UnitTest`). In these runs the in-state of each fixpoint node includes the whole heap, so hashing and
