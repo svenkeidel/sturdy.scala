@@ -4,15 +4,16 @@ import sturdy.values.{Combine, Join, MaybeChanged, StackWidening, Widen, Widenin
 
 import scala.collection.immutable.ArraySeq
 import scala.reflect.ClassTag
+import scala.util.hashing.MurmurHash3
 
 object EffectList:
   def apply(effects: Effect*): EffectList = new EffectList(ArraySeq.from(effects))
 
 case class EffectList(effects: ArraySeq[Effect]) extends Effect:
-  override type State = ArraySeq[Any]
+  override type State = EffectListState
 
   override def getState: State =
-    effects.map[Any](_.getState)
+    EffectListState(effects.map[Any](_.getState))
 
   override def setState(st: State): Unit =
     effects.view.zip(st).foreach((effect,state) =>
@@ -36,7 +37,7 @@ case class EffectList(effects: ArraySeq[Effect]) extends Effect:
           joinedState.get
       }
 
-      MaybeChanged(ArraySeq.from(joinedStates), changed)
+      MaybeChanged(EffectListState(joinedStates), changed)
 
   override def stackWiden: StackWidening[State] =
     (stack: List[State], call: State) =>
@@ -48,7 +49,7 @@ case class EffectList(effects: ArraySeq[Effect]) extends Effect:
           joined.get
       }
 
-      MaybeChanged(ArraySeq.from(joinedCall), changed)
+      MaybeChanged(EffectListState(joinedCall), changed)
 
   override def makeComputationJoiner[A]: Option[ComputationJoiner[A]] = Some(EffectListJoiner[A](effects))
 
@@ -56,3 +57,42 @@ case class EffectList(effects: ArraySeq[Effect]) extends Effect:
     for(effect <- effects.iterator;
         addr <- effect.addressIterator[Addr](valueIterator))
       yield(addr)
+
+/**
+ * The state of an [[EffectList]]: the states of its effects, in the order of the effects.
+ *
+ * The state caches its hash code. Fixpoint algorithms use states as keys of hash maps (e.g., the stack and the cache of
+ * `StackedStates` are indexed by the in-state of a fixpoint node) and hash the same state several times, and hashing a
+ * state traverses the states of all effects, which include, e.g., the whole store. States are immutable, so their hash
+ * code does not change.
+ *
+ * The hash code and equality are those of `Seq`, so that an `EffectListState` is equal to any `Seq` with the same
+ * elements. Equality first compares the cached hash codes if both have been computed.
+ */
+final class EffectListState private (private val states: Array[Any]) extends scala.collection.immutable.IndexedSeq[Any]:
+  // 0 if the hash code has not been computed yet (like the hash code of `java.lang.String`)
+  private var hash: Int = 0
+
+  override def apply(i: Int): Any = states(i)
+  override def length: Int = states.length
+  override def iterator: Iterator[Any] = states.iterator
+
+  override def hashCode(): Int =
+    var h = hash
+    if h == 0 then
+      h = MurmurHash3.seqHash(this)
+      hash = h
+    h
+
+  override def equals(o: Any): Boolean = o match
+    case that: EffectListState =>
+      (this eq that) || (
+        states.length == that.states.length &&
+        (hash == 0 || that.hash == 0 || hash == that.hash) &&
+        { var i = 0; while i < states.length && states(i) == that.states(i) do i += 1; i == states.length })
+    case _ => super.equals(o)
+
+  override protected def className: String = "EffectListState"
+
+object EffectListState:
+  def apply(states: IterableOnce[Any]): EffectListState = new EffectListState(Array.from(states))
