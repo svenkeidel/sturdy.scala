@@ -404,6 +404,34 @@ the `Math`/`StrictMath` tests, `ParseHexFloatingPoint`), many methods with large
 comparing in-states dominates; join points that evaluate the rest of the method also nest the fixpoint iteration
 of loops. Possible next steps are a basic-block-based fixpoint structure and cheaper in-state hashing.
 
+### Caching the hash of analysis states
+
+`StackedStates` indexes its stack and its output cache by `(node, in-state)` and hashes the in-state of a node about
+five times per visit (lookups in the stack and the cache, insertion, removal, storing the output). The in-state is the
+compound state of an `EffectList` (operand stack, store, call frame, static fields, ...), and its hash code traversed
+the states of all effects each time. The state of an `EffectList` is now an `EffectListState` (sturdy-core), which
+computes its hash code once; equality compares the cached hash codes first.
+
+The harness records the running time of the constant analysis per run (without loading the project) in
+`openjdk-tests/timings-constant-analysis.tsv`. Full suite, before and after the change (same machine, one run each):
+
+| runs | before | after | change |
+|---|---|---|---|
+| pass in both (748 runs) | 531.8 s | 462.3 s | −13 % |
+| pass in both, without `modules/AccessCheck` (724 runs) | 496.8 s | 440.1 s | −11 % |
+| runs that took ≥ 5 s before (32 runs) | 399.6 s | 324.5 s | −19 % |
+| runs that took < 100 ms before (567 runs) | 8.6 s | 18.9 s | (noise, see below) |
+
+The gain is largest for the long-running analyses, whose in-states contain large stores (e.g., `reflect/Generics/Probe`
+27.8 s → 21.0 s, `ref/ReferenceEnqueuePending` 22.5 s → 16.2 s, `annotation/TypeAnnotationReflection` 12.4 s → 8.9 s).
+Analyses that are dominated by arithmetic on many values (`Math`/`StrictMath` tests) change by less than ±10 %.
+Three runs that timed out before now pass (`StringBuffer/Supplementary`, `StringBuilder/Supplementary`,
+`reflect/AccessFlag/MethodAccessFlagTest`, all just below the 30 s budget).
+
+The running times of the `modules/AccessCheck` tests vary strongly between runs of the same code (from 40 ms to over
+30 s, and between pass, timeout and out of memory), so they are excluded from the comparison; the sum of the runs below
+100 ms is dominated by two of them (`ExpQualToM1`, `UmodDiffCL_ExpQualOther`: ~0.1 s → ~10 s).
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading/reflection beyond the modeled natives, no `String.format`
