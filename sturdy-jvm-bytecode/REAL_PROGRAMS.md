@@ -303,14 +303,14 @@ tests, native libraries, negative compilation tests, preview features). Every ru
 `jvm-fail`. Each run has a 30 s budget. The reports are written to `openjdk-tests/report-concrete.md` and
 `openjdk-tests/report-constant-analysis.md`.
 
-| outcome | concrete interpreter | constant analysis (before summaries) | constant analysis (with summaries) |
-|---|---|---|---|
-| pass | 188 | 712 | 737 |
-| fail | 193 | 22 | 0 |
-| unsupported | 348 | 1 | 1 |
-| error (crash of the interpreter) | 0 | 4 | 4 |
-| timeout | 63 | 53 | 50 |
-| jvm-fail | 191 | 191 | 191 |
+| outcome | concrete interpreter | constant analysis (before summaries) | constant analysis (with summaries) | constant analysis (with summaries and output caching) |
+|---|---|---|---|---|
+| pass | 188 | 712 | 737 | 753 |
+| fail | 193 | 22 | 0 | 0 |
+| unsupported | 348 | 1 | 1 | 13 |
+| error (crash of the interpreter) | 0 | 4 | 4 | 5 |
+| timeout | 63 | 53 | 50 | 21 |
+| jvm-fail | 191 | 191 | 191 | 191 |
 
 Concrete interpreter: *pass* means the program terminates normally (or throws if `@run main/fail`). Almost all
 *unsupported* results are native methods that are not modeled yet, mostly reflection (`Class.forName0`,
@@ -321,11 +321,35 @@ gaps: `NoClassDefFoundError`/`ExceptionInInitializerError` raised because the in
 
 Constant analysis: *pass* means the analysis terminates without crashing, and *fail* means it is unsound – the
 concrete interpreter completes `main` normally, but the analysis concludes that `main` always throws. Before the
-library summaries (section 11), 22 runs were unsound; with them, none is. The timeouts vary slightly between runs
-(a few runs take close to 30 s; e.g., `StringBuffer/Supplementary` takes about 40 s). The 4 crashes are
-`jsr`/`ret` (`LastJsrTest`, an `ArrayIndexOutOfBoundsException` instead of an unsupported-instruction report), a
+library summaries (section 11), 22 runs were unsound; with them, none is. The 5 crashes are `jsr`/`ret`
+(`LastJsrTest`, an `ArrayIndexOutOfBoundsException` instead of an unsupported-instruction report), a
 `NoSuchElementException: key not found: ()` in two tests that use `MethodHandles.Lookup` (`TestPrivateLookup`,
-`WinCommand`), and an out-of-memory error in one of the `AccessCheck` tests.
+`WinCommand`), an out-of-memory error in one of the `AccessCheck` tests, and OPAL failing to read the dynamic constants
+of `AccModuleTest` (the concrete interpreter fails the same way).
+
+### Timeouts
+
+Of the 50 timeouts, none was a termination problem: instrumenting the widening of `StackedStates` showed no widening
+step that reported `Changed` for an unchanged in-state. The causes were:
+
+* **Recomputation of non-recursive fixpoint nodes.** Join points (jump targets) and method entries are fixpoint nodes
+  whose output is the result of the rest of the method. `StackedStates` caches the output of a node only when it is part
+  of a recursive component (`storeNonrecursiveOutput = false` in sturdy-core), so the analysis re-evaluated the rest
+  of a method every time it reached a join point again in an in-state it had already seen, which made loops with
+  many join points (e.g., `switch` statements, nested conditions) exponential. The JVM constant analysis now uses
+  `StackedStates(storeNonrecursiveOutput = true)`; the sturdy-core default is unchanged.
+* **Harness misclassification.** 12 runs whose class files OPAL rejects (`InconsistentProjectException`: classes defined
+  twice, invalid `invokespecial` targets) were reported as timeouts. They are now reported as *unsupported*.
+* **Floating point constants.** `Topped` compared `Double`/`Float` values with `==`, so `NaN` was never equal to
+  itself (joining two `NaN` constants returned `Changed`), and `0.0` and `-0.0` were considered equal (unsound).
+  `Topped` (sturdy-core) now compares floating point values by their raw bits.
+
+The remaining 21 timeouts are performance problems: programs with large loops over many values (`Character/Supplementary`,
+the `Math`/`StrictMath` tests, `ParseHexFloatingPoint`), many methods with large in-states (`ImplicitStringConcatShapes`,
+`reflect/Parameter`, `CatchExceptionTest`) and long call chains through library-like code (`LoggerInterfaceTest`,
+`annotation/UnitTest`). In these runs the in-state of each fixpoint node includes the whole heap, so hashing and
+comparing in-states dominates; join points that evaluate the rest of the method also nest the fixpoint iteration
+of loops. Possible next steps are a basic-block-based fixpoint structure and cheaper in-state hashing.
 
 ## Limitations and next steps
 
