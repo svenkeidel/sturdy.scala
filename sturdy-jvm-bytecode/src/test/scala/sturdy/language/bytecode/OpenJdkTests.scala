@@ -93,6 +93,10 @@ object OpenJdkTests:
         case _: InterruptedException => Outcome.Timeout
         case e: StackOverflowError => Outcome.Error("stack overflow in the interpreter")
         case e: OutOfMemoryError => Outcome.Error("out of memory")
+        // OPAL rejects the class files of tests that check the class file parser of the VM
+        case e: org.opalj.br.analyses.InconsistentProjectException => Outcome.Unsupported(s"invalid class files: ${String.valueOf(e.getMessage).take(150)}")
+        // exceptions outside of the interpreters (e.g., while loading the project) must not be reported as timeouts
+        case e: Exception => Outcome.Error(String.valueOf(e).take(300))
     ), "openjdk-test", 1L << 30)
     thread.start()
     thread.join(timeoutSeconds * 1000L)

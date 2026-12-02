@@ -269,7 +269,9 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         ,
         fix.notContextSensitive(
           fix.filter[FixIn, FixOut](_.isInstanceOf[FixIn.Jump],
-            fix.iter.innermost[FixIn, FixOut, Unit](StackedStates())
+            // the outputs of non-recursive fixpoint nodes (join points and method entries) are cached: otherwise the
+            // analysis recomputes the rest of a method each time it reaches a join point in the same state
+            fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true))
           )
         )
       ).fixpoint
