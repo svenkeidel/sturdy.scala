@@ -1,6 +1,10 @@
 code/**
 libjapron.*
 libjgmp.*
+libapron.*
+libboxD.*
+liboctD.*
+libpolkaMPQ.*
 
 # sbt
 dist/*

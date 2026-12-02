@@ -56,8 +56,39 @@ lazy val sturdy_core = (project in file("sturdy-core"))
 
 val copyApronBinaries = taskKey[Unit]("Copies the platform-dependent Apron binaries to the project root, so that sbt loads them automatically")
 
+// Platform-dependent directory of the Apron binaries and their file extension
+def apronNativeDir(buildRoot: File): (File, String) = {
+  val (os, ext) = System.getProperty("os.name").toLowerCase match {
+    case s if s.contains("darwin") || s.contains("mac") => ("darwin", "dylib")
+    case s if s.contains("win") => ("win", "dll")
+    case s if s.contains("nix") || s.contains("linux") => ("unix", "so")
+  }
+  val arch = System.getProperty("os.arch")
+  (buildRoot / "sturdy-apron" / "lib_extra" / s"$os-$arch", ext)
+}
+
+// Tests of projects that use Apron run in a forked JVM: the native library path of the JVM and the search path of the
+// dynamic linker (needed for the dependencies of libjapron, e.g. libapron) can only be set when a process starts.
+lazy val apronTestSettings = Seq(
+  Test / fork := true,
+  Test / javaOptions ++= {
+    val root = (ThisBuild / baseDirectory).value
+    val jvmopts = root / ".jvmopts"
+    val opts = if (jvmopts.exists) IO.readLines(jvmopts).map(_.trim).filter(_.nonEmpty) else Seq()
+    opts :+ s"-Djava.library.path=${apronNativeDir(root)._1.getAbsolutePath}"
+  },
+  Test / envVars ++= {
+    val dir = apronNativeDir((ThisBuild / baseDirectory).value)._1.getAbsolutePath
+    def prepend(v: String) = sys.env.get(v).filter(_.nonEmpty).fold(dir)(p => s"$dir${java.io.File.pathSeparator}$p")
+    Map("LD_LIBRARY_PATH" -> prepend("LD_LIBRARY_PATH"), "DYLD_LIBRARY_PATH" -> prepend("DYLD_LIBRARY_PATH"))
+  },
+  // keep the build root as working directory, as for non-forked tests
+  Test / forkOptions := (Test / forkOptions).value.withWorkingDirectory((ThisBuild / baseDirectory).value)
+)
+
 lazy val sturdy_apron: Project = (project in file("sturdy-apron"))
   .dependsOn(sturdy_core % "compile->compile; test->test")
+  .settings(apronTestSettings)
   .settings(
     name := "sturdy_apron",
     libraryDependencies ++= Seq(
@@ -66,15 +97,9 @@ lazy val sturdy_apron: Project = (project in file("sturdy-apron"))
     ),
     copyApronBinaries := {
       println("Copies Apron binaries")
-      val (os, ext) = System.getProperty("os.name").toLowerCase match {
-        case s if s.contains("darwin") || s.contains("mac") => ("darwin", "dylib")
-        case s if s.contains("win") => ("win", "dll")
-        case s if s.contains("nix") || s.contains("linux") => ("unix", "so")
-      }
-      val arch = System.getProperty("os.arch")
-      val nativeDir = baseDirectory.value / "lib_extra" / s"$os-$arch"
+      val (nativeDir, ext) = apronNativeDir((ThisBuild / baseDirectory).value)
       if (!nativeDir.exists) {
-        println(s"No Apron binaries for $os on $arch available in ${baseDirectory.value / "lib_extra"}.")
+        println(s"No Apron binaries for ${System.getProperty("os.name")} on ${System.getProperty("os.arch")} available in ${baseDirectory.value / "lib_extra"}.")
         println(s"Please create $nativeDir and add Apron binaries there.")
         throw new FeedbackProvidedException {}
       }
@@ -105,6 +130,7 @@ lazy val sturdy_apron_bench: Project = (project in file("sturdy-apron-bench"))
 lazy val sturdy_tip = (project in file("sturdy-tip"))
   .dependsOn(sturdy_core % "compile->compile")
   .dependsOn(sturdy_apron % "compile->compile")
+  .settings(apronTestSettings)
   .settings(
     name := "sturdy_tip",
     libraryDependencies ++= Seq(
@@ -132,7 +158,8 @@ lazy val sturdy_pcf = (project in file("sturdy-pcf"))
 val swam = file("sturdy-wasm/swam")
 
 lazy val sturdy_wasm = {
-  val base = (project in file("sturdy-wasm"))
+  // An explicit id is needed: inside this block the `project` macro would name the project after `base`.
+  val base = Project("sturdy_wasm", file("sturdy-wasm"))
     .dependsOn(sturdy_core % "compile->compile;test->test")
     .dependsOn(sturdy_apron % "compile->compile")
     .settings(
@@ -157,7 +184,7 @@ lazy val sturdy_wasm = {
 
     base.dependsOn(ProjectRef(swam, "swam_core") % "compile->compile;test->test")
         .dependsOn(ProjectRef(swam, "swam_text") % "compile->compile;test->test")
-}.settings(
+}.settings(apronTestSettings).settings(
     name := "sturdy_wasm",
     libraryDependencies ++= Seq(
       // test
