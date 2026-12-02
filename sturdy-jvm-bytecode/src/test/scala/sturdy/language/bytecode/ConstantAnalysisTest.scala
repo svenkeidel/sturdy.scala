@@ -109,3 +109,26 @@ class LibrarySummariesTest extends AnyFunSuite:
       assert(isSound(concrete, abstractResult), s"abstract result $abstractResult does not contain concrete result $concrete")
       if m.name.endsWith("Precise") then
         assert(isPrecise(abstractResult), s"expected precise result for ${m.name}")
+
+// the constant analysis with the models of the reflection API and of boxing (analyses.ReflectionModel): the results
+// must be sound, and exact for the methods whose name ends with "Precise"
+class ReflectionAnalysisTest extends AnyFunSuite:
+  import ConstantAnalysisRunner.*
+
+  val targets: Seq[Method] =
+    project.classFile(ClassType(s"$packageName/ReflectionTargets")).get.methods
+      .filter(m => m.isPublic && m.isStatic && m.parameterTypes.isEmpty && !m.returnType.isVoidType)
+
+  def isPrecise(a: ConstantAnalysis.Value): Boolean = a match
+    case ConstantAnalysis.Value.Int32(Topped.Actual(_)) | ConstantAnalysis.Value.Int64(Topped.Actual(_)) |
+         ConstantAnalysis.Value.Float32(Topped.Actual(_)) | ConstantAnalysis.Value.Float64(Topped.Actual(_)) => true
+    case _ => false
+
+  for m <- targets do
+    test(s"constant analysis with reflection for ${m.name}"):
+      val concrete = runConcrete(m)
+      val abstractResult = runAbstract(m)
+      info(s"concrete: $concrete, abstract: $abstractResult")
+      assert(isSound(concrete, abstractResult), s"abstract result $abstractResult does not contain concrete result $concrete")
+      if m.name.endsWith("Precise") then
+        assert(isPrecise(abstractResult), s"expected precise result for ${m.name}")

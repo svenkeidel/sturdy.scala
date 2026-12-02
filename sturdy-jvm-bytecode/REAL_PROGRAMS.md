@@ -6,7 +6,7 @@ code were problematic.
 
 ## Test setup
 
-* `src/test/java/sturdy/language/bytecode/programs/*.java`: 18 Java programs, each exercising a group of features
+* `src/test/java/sturdy/language/bytecode/programs/*.java`: 20 Java programs, each exercising a group of features
   (see the table below). Every program has a `main` method that prints its results.
 * `RealProgramsConcreteTest` runs every program on the real JVM (`java` of the JDK that runs the tests) and with the
   `ConcreteInterpreter`, and compares the printed output **character by character**. The JDK class library is not
@@ -16,6 +16,8 @@ code were problematic.
   precision (the analysis computes the exact constant).
 * `ConstantAnalysisProgramsTest` runs the constant analysis on the `main` method of every program and checks that it
   terminates without crashing.
+* `LibrarySummariesTest` and `ReflectionAnalysisTest` check the summaries of library methods and the models of the
+  reflection API in the constant analysis (sections 11 and 12).
 * `InstructionSoundnessTest` is a property-based soundness test of the constant analysis for every JVM instruction
   (see the section "Property-based soundness tests" below).
 
@@ -46,6 +48,8 @@ every one of them failed (most of them at the first `System.out.println`).
 | `Simulation` | private/static interface methods, varargs, switch expressions, custom `Iterable`, nested classes accessing private members, text blocks |
 | `RandomAndAtomics` | `java.util.Random`, `AtomicInteger`/`AtomicLong`/`AtomicReference`, `Collections.shuffle` |
 | `Streams` | `IntStream`, `Stream`, `Collectors` (`groupingBy`, `joining`, `counting`), `sorted`, `iterate` |
+| `Reflection` | `Class.forName`, member lookup, `Method.invoke`, `Constructor.newInstance`, `Field.get/set`, `setAccessible`, `reflect.Array`, `Modifier` |
+| `ReflectionTargets` | targets for the reflection models of the constant analysis, run by reflection |
 | `AnalysisTargets` | targets for the constant analysis |
 
 ## Missing features and what was added
@@ -152,7 +156,8 @@ methods by class, name and descriptor and models:
   `identityHashCode`, `nanoTime`, system properties (empty), `lineSeparator`;
 * `Object.hashCode/getClass/clone` (also for arrays), canonical `Class` objects (one per type, also for `ldc`) and the
   `Class` natives used by the JDK (`isArray`, `isInstance`, `getSuperclass`, `getName`, `getSimpleName`,
-  `getEnumConstantsShared`, ...), `reflect.Array.newArray`, `Reflection.getCallerClass`, `Class.getDeclaredField`;
+  `getEnumConstantsShared`, ...), `reflect.Array.newArray`, `Reflection.getCallerClass` (for the reflection API, see
+  section 12);
 * `jdk.internal.misc.Unsafe` field/array access with artificial offsets (`UnsafeModel`), `VarHandle`s for fields and
   array elements (`VarHandleModel`), `MethodHandles.lookup`;
 * `StrictMath` (delegated to the host JVM), float/double bit conversions, `CDS`, `VM`, `SharedSecrets`,
@@ -258,6 +263,66 @@ the summaries the content of literal arguments.
 
 `LibrarySummariesTest` checks 46 target methods in `programs/LibraryExceptionTargets.java` (soundness against the
 concrete interpreter, and exact results for the 33 methods whose preconditions the analysis can decide).
+
+### 12. Reflection
+
+**Missing:** the reflection API was not supported. In the concrete interpreter, `Class.forName` reached the native
+`forName0`, and the member lookups (`getDeclaredMethods`, `getMethod`, `getDeclaredConstructors`, ...) ended in the
+natives `getDeclaredMethods0/Fields0/Constructors0` (140 OpenJDK runs were *unsupported* because of these natives).
+`Method.invoke`, `Constructor.newInstance` and `Field.get/set` use method accessors that the JDK generates at run time
+with method handles. The constant analysis treated all of it as opaque library code: `Class.forName`, `getMethod` and
+`invoke` returned unknown values, and a reflective call neither executed the invoked method nor had its side effects
+or exceptions; every `ldc` of a class allocated a separate abstract object, so class literals could not be compared.
+
+**Added (concrete interpreter):** `ReflectionModel` (called from `ConcreteNatives`) models the most common operations:
+* class lookup: `Class.forName0` (all variants of `forName`: binary names and array descriptors, initialization on
+  request, `ClassNotFoundException`), `getInterfaces`, `getDeclaredClasses`, `getDeclaringClass0`,
+  `getEnclosingMethod0`; `Class.getModifiers` now uses the flags of the `InnerClasses` attribute for member classes;
+* member lookup (`ReflectionLookup`, shared with the analysis): `getDeclaredMethods/getMethods`,
+  `getDeclaredConstructors/getConstructors`, `getDeclaredFields/getFields`, `getDeclaredMethod/getMethod`,
+  `getDeclaredConstructor/getConstructor`, `getDeclaredField/getField`, with the JDK semantics for inherited and
+  interface members (`getMethods` keeps the most specific methods, `getField` searches superinterfaces before
+  superclasses, bridge methods are resolved by the most specific return type) and the JDK's exception messages;
+* `Method.invoke`, `Constructor.newInstance`, `Class.newInstance`: access checks (`Reflection.verifyMemberAccess`,
+  skipped after `setAccessible(true)`), virtual dispatch, receiver checks, argument count and unboxing with widening
+  conversions (`IllegalArgumentException`), `InstantiationException` for abstract classes, and
+  `InvocationTargetException` for exceptions of the invoked method (`Class.newInstance` rethrows them unwrapped);
+* `Field.get/set` and the primitive getters and setters (`getInt`, `setLong`, ...) for static and instance fields,
+  with widening conversions and the checks for `final` fields; `setAccessible`, `trySetAccessible`;
+* `java.lang.reflect.Array`: `get/set`, the primitive getters and setters, and `multiNewArray`.
+
+The `Method`, `Constructor` and `Field` objects are allocated with the fields the JDK's Java code reads (`clazz`, `name`,
+`returnType`, `parameterTypes`, `modifiers`, ...), so `getName`, `getParameterTypes`, `toString`, `equals` or
+`Modifier.isStatic(m.getModifiers())` are interpreted from the bytecode of the JDK; the reflected member is recovered
+from these fields. `getSimpleName` is now cached per class and only interned for top-level classes in the unnamed
+package (as on HotSpot, where it is a substring of the name). Annotations, generic signatures and the module system
+(`InaccessibleObjectException`) are not modeled.
+
+**Added (constant analysis):** `analyses/ReflectionModel` models the same operations abstractly:
+* every type has a single abstract class object (`Site.ClassObject`), which is the result of class literals,
+  `getClass`, `Class.forName` with a known name and the `TYPE` fields of the wrapper classes (`int.class`). Comparisons
+  of class objects are decided, and `getName`, `getSimpleName`, `isInstance`, `isAssignableFrom`, `isInterface`,
+  `isArray`, `isPrimitive`, `getSuperclass`, `getComponentType` and `cast` of known classes are exact;
+* every member has a single abstract `Method`/`Constructor`/`Field` object (`Site.ReflectiveMember`). Lookups with a known
+  class and name are exact for methods without parameters; since the analysis summarizes the elements of the `Class[]`
+  array of the parameter types (joined with the default value `null`), they only exclude candidates otherwise, and
+  `NoSuchMethodException` is possible;
+* `Method.invoke`, `Constructor.newInstance`, `Class.newInstance`, `Field.get/set` (and the primitive variants),
+  `setAccessible`, `Array.newInstance/getLength/get/set` invoke and access the reflected members with the checks of the
+  JVM, decided in three-valued logic, and wrap the exceptions of invoked methods in `InvocationTargetException`s
+  (`GenericInterpreter.catchThrown`);
+* boxing: `valueOf` of the wrapper classes allocates boxes that hold their value, at `Site.BoxedConstant(type, value)`
+  for the values cached by the JDK (so `==` on boxes stays sound) and at `Site.Box(site)` otherwise; `intValue` and its
+  siblings read the value. Without this, the arguments and results of reflective invocations would be unknown.
+
+Operations on reflective objects that are unknown to the analysis (e.g., the class loaded by an unknown name) return an
+unknown value and may throw any exception; their side effects on the analyzed program are not analyzed (as for other
+library methods).
+
+`Reflection.java` exercises the concrete model and is compared with the JVM like the other programs.
+`ReflectionAnalysisTest` checks 65 target methods in `programs/ReflectionTargets.java` (soundness against the concrete
+interpreter, and exact results for the 44 methods whose name ends with `Precise`); the `main` method of
+`ReflectionTargets` runs all targets by reflection, which compares their concrete results with the JVM.
 
 ## Problematic existing code
 
@@ -406,7 +471,8 @@ of loops. Possible next steps are a basic-block-based fixpoint structure and che
 
 ## Limitations and next steps
 
-* Concrete interpreter: no threads, no class loading/reflection beyond the modeled natives, no `String.format`
+* Concrete interpreter: no threads, no class loading, no annotations, generic signatures or module checks in the
+  reflection API, no `String.format`
   (needs `Formatter`, regular expressions and locale data), no system properties, no files/IO, no pattern-matching
   `switch` (`invokedynamic` with `SwitchBootstraps`).
 * Constant analysis: performance – recursive methods are iterated context-insensitively at the level of jump

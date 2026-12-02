@@ -31,8 +31,11 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
 
   private val identityHashes = mutable.Map[Any, Int]()
 
+  private val simpleNames = mutable.Map[Type, Value]()
+
   private lazy val unsafe = UnsafeModel(this)
   private lazy val varHandles = VarHandleModel(this)
+  private lazy val reflection = ReflectionModel(this)
 
   def void: Value = Value.Void
 
@@ -46,7 +49,7 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
 
   def nullValue: Value = Value.ReferenceValue(RefValue.Null)
 
-  private def throwNPE(using site: Site): Nothing = throwClass(site)(ClassType.NullPointerException)
+  def throwNPE(using site: Site): Nothing = throwClass(site)(ClassType.NullPointerException)
 
   // -------------------------------------------------------------------------------------------------------------
   // helpers to inspect and construct values
@@ -97,12 +100,12 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
   private def writeStatic(cls: ClassType, name: String, fieldType: FieldType, v: Value): Unit =
     staticFieldAddr(cls, name, fieldType).foreach(store.write(_, v))
 
-  private def findMethod(cls: ClassType, name: String, descriptor: String): Method =
+  def findMethod(cls: ClassType, name: String, descriptor: String): Method =
     project.classFile(cls).flatMap(_.findMethod(name, MethodDescriptor(descriptor))).getOrElse:
       throw IllegalStateException(s"method $cls.$name$descriptor not found")
 
   // invokes a static method of the JDK, initializing its class first
-  private def invokeStatic(cls: ClassType, name: String, descriptor: String, args: Seq[Value])(using site: Site, fixed: Fixed): Value =
+  def invokeStatic(cls: ClassType, name: String, descriptor: String, args: Seq[Value])(using site: Site, fixed: Fixed): Value =
     val m = findMethod(cls, name, descriptor)
     ensureInitialization(m)(cls)
     interp.invoke(m, args)
@@ -116,15 +119,9 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
     case at: ArrayType => at.toJVMTypeName.replace('/', '.')
     case bt => bt.toJava
 
-  def simpleName(t: Type): String = t match
-    case at: ArrayType => simpleName(at.componentType) + "[]"
-    case ct: ClassType =>
-      val name = ct.simpleName
-      val inner = name.substring(name.lastIndexOf('$') + 1)
-      if inner.nonEmpty && inner.forall(_.isDigit) then "" else inner
-    case bt => bt.toJava
+  def simpleName(t: Type): String = sturdy.language.bytecode.generic.ReflectionLookup.simpleName(t)
 
-  private def primitiveType(name: String): Type = name match
+  def primitiveType(name: String): Type = name match
     case "boolean" => BooleanType
     case "byte" => ByteType
     case "char" => CharType
@@ -136,7 +133,7 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
     case "void" => VoidType
     case _ => throw IllegalArgumentException(s"unknown primitive type $name")
 
-  private def isSubtype(sub: Type, sup: Type): Boolean = (sub, sup) match
+  def isSubtype(sub: Type, sup: Type): Boolean = (sub, sup) match
     case (s: ReferenceType, t: ReferenceType) => project.classHierarchy.isSubtypeOf(s, t)
     case (s, t) => s == t
 
@@ -175,7 +172,7 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
         else if mth.isNative && cls == "java/lang/StrictMath" then Some(strictMath(mth, args))
         else if mth.isNative && cls == "jdk/internal/misc/Unsafe" then unsafe.invoke(mth, args)
         else if cls == "java/lang/invoke/VarHandle" then varHandles.invoke(mth, args)
-        else None
+        else reflection.invoke(mth, args)
 
   // System.out.print*/println* write to the output buffers of the interpreter
   private def printStreamModel(mth: Method, args: Seq[Value])(using Site, Fixed): Option[Value] =
@@ -251,7 +248,7 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
 
   def classType(v: Value): Type = typeOfClassObject(v)
 
-  private def classFileOf(t: Type): Option[ClassFile] = t match
+  def classFileOf(t: Type): Option[ClassFile] = t match
     case ct: ClassType => project.classFile(ct)
     case _ => None
 
@@ -343,24 +340,7 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
       interp.invoke(setProperty, Seq(props, makeStringObj(name), makeStringObj(value)))
     props
 
-  private val FieldClass = ClassType("java/lang/reflect/Field")
-
-  // a java.lang.reflect.Field object with the fields that are needed by Unsafe.objectFieldOffset
-  private def reflectField(cls: Value, nameV: Value)(using site: Site): Value =
-    if isNull(nameV) then throwNPE
-    val name = hostString(nameV)
-    val field = classType(cls) match
-      case ct: ClassType => classFileOf(ct).flatMap(_.fields.find(_.name == name))
-      case _ => None
-    field match
-      case None => throwClass(site)(ClassType("java/lang/NoSuchFieldException"))
-      case Some(f) =>
-        val obj = createObject(FieldClass)
-        writeField(obj, FieldIdent(FieldClass, "clazz", ClassType.Class), cls)
-        writeField(obj, FieldIdent(FieldClass, "name", ClassType.String), makeStringObj(name))
-        writeField(obj, FieldIdent(FieldClass, "type", ClassType.Class), classObject(f.fieldType))
-        writeField(obj, FieldIdent(FieldClass, "modifiers", IntegerType), Value.Int32(f.accessFlags))
-        obj
+  private val FieldClass = sturdy.language.bytecode.generic.ReflectionLookup.FieldClass
 
   // the class and name of a java.lang.reflect.Field object
   def reflectedField(field: Value): (Value, String) =
@@ -431,7 +411,7 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
     },
     "java/lang/Class.getModifiers()I" -> { (args, _, _) =>
       classType(args.head) match
-        case ct: ClassType => Value.Int32(classFileOf(ct).map(_.accessFlags & 0xffdf).getOrElse(0))
+        case ct: ClassType => Value.Int32(classFileOf(ct).map(sturdy.language.bytecode.generic.ReflectionLookup.classModifiers).getOrElse(0))
         // arrays and primitive types are public, final and abstract
         case _ => Value.Int32(0x1 | 0x10 | 0x400)
     },
@@ -441,8 +421,13 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
       name
     },
     // getSimpleName relies on reflection data, which requires much of the VM
+    // the JVM caches the simple name. it is only interned if it is the name of the class (a top-level class in the
+    // unnamed package), since it is computed as a substring of the name otherwise
     "java/lang/Class.getSimpleName()Ljava/lang/String;" -> { (args, site, _) =>
-      makeStringObj(simpleName(classType(args.head)))(using site)
+      val t = classType(args.head)
+      val name = simpleName(t)
+      if name == javaName(t) then makeStringObj(name)(using site)
+      else simpleNames.getOrElseUpdate(t, newString(name)(using site))
     },
     // used by Enum.valueOf, normally implemented with reflection
     "java/lang/Class.getEnumConstantsShared()[Ljava/lang/Object;" -> { (args, site, fixed) =>
@@ -490,9 +475,6 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
     },
 
     // reflection
-    "java/lang/Class.getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;" -> { (args, site, _) =>
-      reflectField(args.head, args(1))(using site)
-    },
     "jdk/internal/reflect/Reflection.getCallerClass()Ljava/lang/Class;" -> { (_, site, _) =>
       // the top of the call stack is getCallerClass itself, followed by the caller-sensitive method and its caller
       interp.callStack.lift(2).map(m => classObject(m.classFile.thisType)(using site)).getOrElse(nullValue)

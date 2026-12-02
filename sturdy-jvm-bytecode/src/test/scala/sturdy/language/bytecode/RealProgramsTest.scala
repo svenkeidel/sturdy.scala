@@ -22,7 +22,7 @@ object RealPrograms:
   val programs: Seq[String] = Seq(
     "WideLocals", "Loops", "Recursion", "Exceptions", "Synchronized", "Strings", "Numbers", "StaticInit",
     "ArraysTest", "ObjectOriented", "Lambdas", "Generics", "Collections",
-    "ExpressionEvaluator", "Simulation", "RandomAndAtomics", "Streams", "AnalysisTargets"
+    "ExpressionEvaluator", "Simulation", "RandomAndAtomics", "Streams", "Reflection", "ReflectionTargets", "AnalysisTargets"
   )
 
   lazy val classesDir: File = Paths.get(getClass.getResource("/" + packageName).toURI).toFile
