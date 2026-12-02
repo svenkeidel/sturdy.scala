@@ -4,7 +4,7 @@ import sturdy.data.{*, given}
 import sturdy.effect.ComputationJoiner
 import sturdy.effect.Concrete
 import sturdy.effect.TrySturdy
-import sturdy.values.{Join, Widen}
+import sturdy.values.{Changed, Combine, Join, Unchanged, Widen, Widening}
 import sturdy.{IsSound, Soundness, seqIsSound}
 
 import scala.collection.immutable.{ArraySeq, IntMap}
@@ -93,8 +93,15 @@ class JoinableDecidableCallFrame[Data, Var, V, Site](initData: Data, initVars: I
   override def getState: State = if(vars == null) ArraySeq() else vars
   override def setState(s: State): Unit = vars = s
   override def setBottom: Unit = vars = null
-  override def join: Join[State] = implicitly
-  override def widen: Widen[State] = implicitly
+  override def join: Join[State] = combineWithBottom
+  override def widen: Widen[State] = combineWithBottom
+
+  // the state of a bottom frame (vars == null) is the empty sequence, which is neutral for join and widening.
+  // the local variables of non-bottom frames are joined pointwise.
+  private def combineWithBottom[W <: Widening](using c: Combine[ArraySeq[V], W]): Combine[State, W] = (s1, s2) =>
+    if s2.isEmpty then Unchanged(s1)
+    else if s1.isEmpty then Changed(s2)
+    else c(s1, s2)
 
   override def makeComputationJoiner[A]: Option[ComputationJoiner[A]] = Some(CallFrameJoiner[A])
   private class CallFrameJoiner[A] extends ComputationJoiner[A] {
