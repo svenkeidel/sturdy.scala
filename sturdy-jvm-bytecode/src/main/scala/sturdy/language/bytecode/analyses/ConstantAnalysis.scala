@@ -1,7 +1,7 @@
 package sturdy.language.bytecode.analyses
 
 import org.opalj.br.analyses.Project
-import org.opalj.br.{ArrayType, BooleanType, ByteType, CharType, ClassFile, ClassType, DoubleType, Field, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type, VoidType}
+import org.opalj.br.{ArrayType, BaseType, BooleanType, ByteType, CharType, ClassFile, ClassType, DoubleType, Field, FieldType, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type, VoidType}
 import sturdy.data.{*, given}
 import sturdy.data.MayJoin.WithJoin
 import sturdy.effect.{EffectStack, TrySturdy}
@@ -185,7 +185,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       else if ref.isDefinitelyNonNull then Topped.Actual(0)
       else Topped.Top
 
-  class AbstractArrayOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+  class AbstractArrayOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ArrayOps[Addr, I32, Value, RefValue, ArrayType, ArrayOpContext, WithJoin]:
 
     given joinOptValue: WithJoin[JOptionA[Value]] = MakeJoined
@@ -222,10 +222,30 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override def set(ctx: ArrayOpContext)(ref: RefValue, idx: I32, v: Value): JOption[WithJoin, Unit] =
       withArrays[JOptionA[Unit]](ctx, ref) { a =>
         inBounds(a, idx) match
-          case Some(true) => store.write(a.elements, v); JOptionA.Some(())
+          case Some(true) => storeCheck(ctx, Some(a.arrayType.componentType), v) { store.write(a.elements, v); JOptionA.Some(()) }
           case Some(false) => JOptionA.None()
-          case None => store.write(a.elements, v); JOptionA.NoneSome(())
-      } (JOptionA.NoneSome(()))
+          case None => storeCheck(ctx, Some(a.arrayType.componentType), v) { store.write(a.elements, v); JOptionA.NoneSome(()) }
+      } (storeCheck(ctx, None, v)(JOptionA.NoneSome(())))
+
+    // the check of aastore: storing an object that is not an instance of the component type of the array throws an
+    // ArrayStoreException. componentType is None for unknown arrays.
+    private def storeCheck(ctx: ArrayOpContext, componentType: Option[FieldType], v: Value)(store: => JOptionA[Unit]): JOptionA[Unit] =
+      val violation: Option[Boolean] = (componentType, v) match
+        case (Some(_: BaseType), _) => Some(false)
+        case (_, Value.ReferenceValue(r)) =>
+          val types: Seq[ReferenceType] = r.objects.toSeq.map(_.cls.thisType) ++ r.arrays.toSeq.map(_.arrayType)
+          val decisions = componentType match
+            case Some(ct: ReferenceType) => types.map(t => !project.classHierarchy.isSubtypeOf(t, ct)).toSet ++
+              (if r.maybeNull then Set(false) else Set()) ++ (if r.unknown then Set(true, false) else Set())
+            // the component type of an unknown array is unknown
+            case _ => (if types.nonEmpty || r.unknown then Set(true, false) else Set()) ++ (if r.mayBeNull then Set(false) else Set())
+          if decisions == Set(true) then Some(true) else if decisions.contains(true) then None else Some(false)
+        case (_, Value.TopValue) => None
+        case _ => Some(false)
+      violation match
+        case Some(false) => store
+        case Some(true) => throwClass(ctx)(ClassType.ArrayStoreException)
+        case None => joinAll(Seq(() => store, () => throwClass(ctx)(ClassType.ArrayStoreException)))
 
     override def length(ctx: ArrayOpContext)(ref: RefValue): I32 =
       withArrays[I32](ctx, ref)(_.length)(topI32)
@@ -343,7 +363,17 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     given refSizeOps: SizeOps[RefValue, Bool] with
       override def is32Bit(v: RefValue): Bool = Topped.Actual(true)
 
+    // the remainder of the JVM (the result has the sign of the dividend), not the IEEE 754 remainder of sturdy-core
+    given ConcreteFloatOps: ConcreteFloatOps with
+      override def remainder(dividend: Float, divisor: Float): Float = dividend % divisor
+
+    given ConcreteDoubleOps: ConcreteDoubleOps with
+      override def remainder(dividend: Double, divisor: Double): Double = dividend % divisor
+
     override val bytecodeOps: BytecodeOps[Value, ReferenceType] = implicitly
+
+    override def mayThrow(c: ClassType)(using site: Site): Unit =
+      joinAll(Seq(() => (), () => throwClass(site)(c)))(using joinUnit)
 
     override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
       new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
@@ -352,7 +382,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val arrayOps: ArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin] =
       new LiftedArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using AbstractArrayOps(using arrayValAlloc, store, effectStack, this.throwClass, jvV, joinUnit)
+        using AbstractArrayOps(using arrayValAlloc, store, project, effectStack, this.throwClass, jvV, joinUnit)
       )
 
     // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects

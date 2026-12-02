@@ -16,6 +16,8 @@ code were problematic.
   precision (the analysis computes the exact constant).
 * `ConstantAnalysisProgramsTest` runs the constant analysis on the `main` method of every program and checks that it
   terminates without crashing.
+* `InstructionSoundnessTest` is a property-based soundness test of the constant analysis for every JVM instruction
+  (see the section "Property-based soundness tests" below).
 
 Results: all 18 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
 is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 17 of the 18 programs
@@ -282,6 +284,51 @@ concrete interpreter, and exact results for the 33 methods whose preconditions t
   interpreter now only uses it to compute an `int` (0/1) and branches on that value.
 * **Test suites depending on missing resources**: `FullConcreteSuite`/`FullAbstractSuite` expect test cases in
   `src/test/resources`, which are not in the repository. `FullProgramTest` invoked `main` without its argument.
+
+## Property-based soundness tests
+
+`InstructionSoundnessTest` (ScalaCheck) checks the soundness of the constant analysis against the concrete interpreter
+for each JVM instruction. The targets are the public static methods of `InstructionTargets.java` (Java, 194 methods)
+and `StackInstructionTargets.jasm` (25 methods for instructions and forms that javac does not emit: `swap`, `nop`,
+`goto_w`, all forms of `dup_x2`, `dup2`, `dup2_x1`, `dup2_x2` and `pop2`, the raw results of `lcmp`/`fcmp<op>`/`dcmp<op>`, and
+stores of ints to `byte`/`boolean`/`char`/`short` arrays and fields without a narrowing conversion). The `.jasm` file is
+assembled with asmtools into the test class path when the tests are compiled (`Test / resourceGenerators` in `build.sbt`).
+Each method exercises one instruction (or a small group that javac only emits together) on its parameters; together
+they cover all instructions except `jsr`/`ret` (rejected by the analysis) and `ldc` of method types and dynamic
+constants.
+
+For each method `m`, the test generates concrete arguments `c` and abstract arguments `a` with `c ∈ γ(a)`: every
+abstract argument is either the constant `c` or ⊤. The generators prefer edge cases (0, ±1, `MIN_VALUE`, `MAX_VALUE`,
+shift distances around 32 and 64, NaN, ±0.0, ±∞, values at the bounds of integer conversions) and small ints, which
+select references and index arrays. It then checks that the outcome of the concrete interpreter on `c` is described by
+the outcome of the analysis on `a`:
+
+* if the concrete interpreter returns `v`, the analysis may return normally with a result `r` such that `v ∈ γ(r)`
+  (constants describe values with the same bits, except that all NaNs are equal; references describe `null` and
+  objects/arrays by class, array type and length);
+* if the concrete interpreter throws an exception of class `C`, the analysis may throw an object of class `C` (or an
+  unknown object). Exceptions that leave the method stay in the exception state of the analysis, also when the method
+  may return normally.
+
+References cannot be passed as arguments, so methods that test instructions on references choose the reference with an
+int parameter (`null`, an object allocated by the static initializer, or new objects of different classes); when the
+analysis does not know the selector, it joins the references. Array lengths are taken modulo a small number and loop
+bounds are masked, so that arbitrary arguments stay cheap for the concrete interpreter.
+
+Since the concrete interpreter is the reference of the soundness test, a second test per method calls the method on the
+JVM by reflection and checks that the concrete interpreter computes the same result or throws the same exception.
+
+The number of samples per method is set with `INSTRUCTION_TESTS_SAMPLES` (default 100; all 438 tests take about 50 s,
+1000 samples about 3 minutes). The tests found the following bugs, which are fixed:
+
+| bug | instructions | effect |
+|---|---|---|
+| float to integer conversions used `Overflow.Fail` | `f2i`, `f2l`, `d2i`, `d2l` | the analysis failed (never returned) for NaN and values out of range, and reported a possible failure for ⊤; the JVM converts NaN to 0 and saturates at the bounds. The generic interpreter now uses `Overflow.JumpToBounds`, the concrete interpreter's overrides of the conversions were removed |
+| IEEE 754 remainder | `frem`, `drem` | the analysis used sturdy-core's `Math.IEEEremainder`, whose result can differ from the JVM's `%` (e.g., in its sign); it now uses the JVM remainder like the concrete interpreter |
+| no `ArrayStoreException` | `aastore` | the analysis never threw it; `AbstractArrayOps.set` now checks the classes of the stored objects against the component types of the arrays (unknown arrays and objects may always throw) |
+| class initialization state not part of the analysis state | `getstatic`/`putstatic` | the static field table belongs to the state of the fixpoint and of exceptions, but the table of initialized classes did not. When the fixpoint reset the state, a class could be marked as initialized while its static fields were missing, and the analysis crashed with `NoSuchElementException: key not found: ()` (also the cause of the crashes of `TestPrivateLookup` and `WinCommand`). The table is now part of the state, and its join (which returned the first argument and reported a change if the arguments differed) is a proper join with a new `MaybeFailure` result |
+| no narrowing of `boolean` array elements | `bastore` | the concrete interpreter and the analysis truncated ints stored to `boolean` arrays to a byte; the JVM keeps the lowest bit |
+| no narrowing of fields | `putfield`, `putstatic` | ints stored to `boolean`, `byte`, `char` and `short` fields were not narrowed (javac always emits the conversion, so only hand-written bytecode is affected) |
 
 ## OpenJDK tests
 

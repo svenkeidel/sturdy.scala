@@ -211,15 +211,39 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
       // there has been no release that supports class file version 65 as of 7.7.25, so we depend on the commit that introduced support for it.
       "de.opal-project" % "framework_2.13" % "6.0.0",
       // testing
-      "org.scalatest" %% "scalatest" % "3.2.19" % "test"
+      "org.scalatest" %% "scalatest" % "3.2.19" % "test",
+      "org.scalatestplus" %% "scalacheck-1-17" % "3.2.17.0" % "test"
     ),
     // resolve conflicts between scala-xml_2.13 and scala-xml_3 by excluding one of them
     excludeDependencies ++= Seq(
-      ExclusionRule("org.scala-lang.modules", "scala-xml_2.13")
+      ExclusionRule("org.scala-lang.modules", "scala-xml_2.13"),
+      // OPAL depends on the Scala 2.13 version of scalacheck, which conflicts with the one of the tests
+      ExclusionRule("org.scalacheck", "scalacheck_2.13")
     ),
     scalacOptions += "-deprecation",
     ivyConfigurations += AsmTools,
     libraryDependencies += "org.openjdk.asmtools" % "asmtools-core" % "7.0.b10-ea" % AsmTools,
+    // the .jasm files in src/test/jasm (methods with instructions that javac does not emit) are assembled with asmtools
+    // into the test class path
+    Test / resourceGenerators += Def.task {
+      val sources = ((Test / sourceDirectory).value / "jasm" ** "*.jasm").get.toSet
+      val out = (Test / resourceManaged).value
+      val asmtools = update.value.select(configurationFilter(AsmTools.name)).headOption.getOrElse(sys.error("asmtools not found"))
+      val java = (file(sys.props("java.home")) / "bin" / "java").getPath
+      val log = streams.value.log
+      val assemble = FileFunction.cached(streams.value.cacheDirectory / "jasm", FilesInfo.lastModified, FilesInfo.exists) { (in: Set[File]) =>
+        in.flatMap { source =>
+          val dir = IO.createTemporaryDirectory
+          val exit = scala.sys.process.Process(Seq(java, "-cp", asmtools.getPath, "org.openjdk.asmtools.Main", "jasm", "-d", dir.getPath, source.getPath)).!(log)
+          if (exit != 0) sys.error(s"asmtools failed on $source")
+          val classes = (dir ** "*.class").get.map(c => c -> (out / IO.relativize(dir, c).get))
+          IO.copy(classes, CopyOptions().withOverwrite(true))
+          IO.delete(dir)
+          classes.map(_._2)
+        }
+      }
+      assemble(sources).toSeq
+    }.taskValue,
     prepareOpenJdkTests := {
       import complete.DefaultParsers._
       val source = spaceDelimited("<file-or-url>").parsed.headOption.getOrElse(OpenJdkTests.defaultSource)

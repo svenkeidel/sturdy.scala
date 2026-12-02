@@ -260,20 +260,6 @@ object ConcreteInterpreter extends Interpreter:
 
     override implicit val project: Project[URL] = proj
 
-    // adjust the given instances, the current sturdy-core implementation does not reflect the required semantics
-    // config can be ignored here
-    given ConcreteConvertFloatInt: ConcreteConvertFloatInt with
-      override def apply(f: Float, conf: config.Overflow && config.BitSign): Int = f.toInt
-
-    given ConcreteConvertFloatLong: ConcreteConvertFloatLong with
-      override def apply(f: Float, conf: config.Overflow && config.BitSign): Long = f.toLong
-
-    given ConcreteConvertDoubleInt: ConcreteConvertDoubleInt with
-      override def apply(d: Double, conf: config.Overflow && config.BitSign): Int = d.toInt
-
-    given ConcreteConvertDoubleLong: ConcreteConvertDoubleLong with
-      override def apply(d: Double, conf: config.Overflow && config.BitSign): Long = d.toLong
-
     // jvm floating point remainder is different from IEEE754 remainder, the current standard implementation of the concrete float ops
     // delegate the calculation to the jvm this code is running on
     given ConcreteFloatOps: ConcreteFloatOps with
@@ -283,6 +269,10 @@ object ConcreteInterpreter extends Interpreter:
       override def remainder(dividend: Double, divisor: Double): Double = dividend % divisor
 
     override val bytecodeOps: BytecodeOps[Value, TypeRep] = implicitly
+
+    // the concrete interpreter never joins initialization results
+    override def mayThrow(c: ClassType)(using Site): Unit =
+      throw IllegalStateException(s"the concrete interpreter cannot decide whether to throw $c")
     override val objectOps: ObjectOps[FieldName, Addr, Value, ObjType, Value, Site, Mth, StaticMth, Value, InvokeContext, FieldAccessContext, MayJoin.NoJoin] =
       LiftedObjectOps[FieldName, Addr, Value, ObjType, Value, Site, Mth, StaticMth, Value, InvokeContext, FieldAccessContext, MayJoin.NoJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
         using ConcreteObjectOps(using objFieldAlloc, store, project, failure, this.throwClass)

@@ -154,6 +154,7 @@ class GenericInterpreterNumerics[V, TypeRep](bytecodeOps: BytecodeOps[V, TypeRep
         }
       }
 
+  // f2i, f2l, d2i and d2l round towards zero, NaN is converted to 0 and values out of range to the bounds (JumpToBounds)
   def evalConvertOp(inst: Instruction, v: V): V = inst match
     case I2L =>
       convert_i32_i64(v, config.BitSign.Signed)
@@ -168,15 +169,15 @@ class GenericInterpreterNumerics[V, TypeRep](bytecodeOps: BytecodeOps[V, TypeRep
     case L2D =>
       convert_i64_f64(v, config.BitSign.Signed)
     case F2I =>
-      convert_f32_i32(v, config.Overflow.Fail && config.BitSign.Signed)
+      convert_f32_i32(v, config.Overflow.JumpToBounds && config.BitSign.Signed)
     case F2L =>
-      convert_f32_i64(v, config.Overflow.Fail && config.BitSign.Signed)
+      convert_f32_i64(v, config.Overflow.JumpToBounds && config.BitSign.Signed)
     case F2D =>
       convert_f32_f64(v, NilCC)
     case D2I =>
-      convert_f64_i32(v, config.Overflow.Fail && config.BitSign.Signed)
+      convert_f64_i32(v, config.Overflow.JumpToBounds && config.BitSign.Signed)
     case D2L =>
-      convert_f64_i64(v, config.Overflow.Fail && config.BitSign.Signed)
+      convert_f64_i64(v, config.Overflow.JumpToBounds && config.BitSign.Signed)
     case D2F =>
       convert_f64_f32(v, NilCC)
     case I2B =>
