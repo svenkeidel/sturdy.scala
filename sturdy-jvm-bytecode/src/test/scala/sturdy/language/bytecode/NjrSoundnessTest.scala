@@ -307,11 +307,14 @@ object NjrTests:
       case Site.FieldInitialization(s, _) => inLibrary(s)
       case Site.ArrayElementInitialization(s, _) => inLibrary(s)
       case _ => true
-    inLibrary(concreteSite) && (abstractSite match
-      case Site.Instruction(mth, pc) => mth.body.exists(_.instructions(pc).isInstanceOf[org.opalj.br.instructions.MethodInvocationInstruction])
+    abstractSite match
+      case Site.Instruction(mth, pc) =>
+        inLibrary(concreteSite) && mth.body.exists(_.instructions(pc).isInstanceOf[org.opalj.br.instructions.MethodInvocationInstruction])
+      // objects that the reflection model allocates once per class or member (e.g., the simple name of a class); the
+      // concrete interpreter allocates them in the library or at the call site
       case Site.FieldInitialization(Site.ClassObject(_) | Site.ReflectiveMember(_), _) => true
       case Site.ArrayElementInitialization(s, _) => isModeledLibraryAllocation(interp, concreteSite, s)
-      case _ => false)
+      case _ => false
 
   // the class member reflected by a concrete java.lang.reflect.Method, Constructor or Field object
   private def reflectedMember(interp: ConcreteInterpreter.Instance, c: CValue): Option[org.opalj.br.ClassMember] =
