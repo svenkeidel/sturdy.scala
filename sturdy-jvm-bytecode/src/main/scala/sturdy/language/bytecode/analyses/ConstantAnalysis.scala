@@ -164,8 +164,15 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val (site, invokeType, callingClass) = context
       val objectCalls: Seq[() => Value] = ref.objects.toSeq.map: o =>
         () =>
-          val selected = selectMethodForInvocation(invokeType, staticMethod, o.cls, callingClass)(using throwClass(site))
-          invoke(objectRef(o), selected, args)
+          if isLibraryView(o) then
+            // the class of a view (see LibraryModels) is the interface that the library method declares, the method is
+            // that of the interface (or of Object), which the models handle
+            declaredMethod(o.cls, staticMethod) match
+              case Some(mth) => invoke(objectRef(o), mth, args)
+              case None => topOf(staticMethod.descriptor.returnType)
+          else
+            val selected = selectMethodForInvocation(invokeType, staticMethod, o.cls, callingClass)(using throwClass(site))
+            invoke(objectRef(o), selected, args)
       // arrays only have the methods of java.lang.Object
       val arrayCalls: Seq[() => Value] = ref.arrays.toSeq.map: a =>
         () =>
@@ -261,6 +268,17 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     o.oid.addrs.toSeq match
       case Seq(Addr.Object(site)) => Some(site)
       case _ => None
+
+  // objects that the models of library methods return to give access to the contents of collections (LibraryModels)
+  def isLibraryView(o: AbstractObject): Boolean = objectSite(o) match
+    case Some(Site.LibraryView(_, _)) => true
+    case _ => false
+
+  // the declaration of a method in an interface, its superinterfaces or Object
+  def declaredMethod(cf: ClassFile, m: StaticMethodDeclaration)(using project: Project[URL]): Option[Method] =
+    (Iterator(cf) ++ project.classHierarchy.allSupertypes(cf.thisType, false).iterator.flatMap(project.classFile) ++
+      project.classFile(ClassType.Object).iterator)
+      .flatMap(_.findMethod(m.name, m.descriptor)).nextOption()
 
   // the type represented by an abstract class object (see Instance.classObject)
   def classObjectType(o: AbstractObject): Option[Type] = objectSite(o) match
@@ -358,7 +376,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
       // the generic interpreter only uses this operation with values (not with side effects) in the branches
       override def ifInstanceOf[A](v: RefValue, ty: ReferenceType)(ifTrue: => A)(ifFalse: => A): A =
-        val decisions = v.objects.map(o => isSubtype(o.cls.thisType, ty)) ++ v.arrays.map(a => isSubtype(a.arrayType, ty)) ++
+        // the concrete class of a view is an unknown subtype of the class of the abstract object
+        val decisions = v.objects.flatMap(o =>
+            if isSubtype(o.cls.thisType, ty) then Set(true) else if isLibraryView(o) then Set(true, false) else Set(false)) ++
+          v.arrays.map(a => isSubtype(a.arrayType, ty)) ++
           (if v.unknown then Set(true, false) else Set())
         if decisions.isEmpty || decisions == Set(true) then ifTrue
         else if decisions == Set(false) then ifFalse
@@ -405,15 +426,24 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
-      reflection.invoke(mth, args).orElse(libraryModel(mth, args))
+      reflection.invoke(mth, args).orElse(models.invoke(mth, args)).orElse(libraryModel(mth, args))
 
     // models of the reflection API and of boxing
     private lazy val reflection = ReflectionModel(this)
 
+    // models of library methods that return objects of the program
+    private lazy val models = LibraryModels(this)
+
     private def libraryModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       if mth.isNative || project.isLibraryType(mth.classFile.thisType) then
+        // a library method without a model may add anything to the collections that it gets, and write the fields
+        // that library classes declare in the objects of the program
+        args.foreach(models.makeUnknown)
+        models.writeLibraryFields(args)
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
-          case None => Some(topOf(mth.returnType))
+          case None =>
+            models.writeArrayArguments(mth, args)
+            Some(topOf(mth.returnType))
           case Some(summary) => Some(applySummary(mth, args, summary))
       else None
 

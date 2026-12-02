@@ -358,6 +358,8 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
     javaLangAccess = Some(obj)
     obj
 
+  private val ReferenceReferent = FieldIdent(ClassType("java/lang/ref/Reference"), "referent", ClassType.Object)
+
   private val models: Map[String, Model] = Map(
     // java.lang.Object
     "java/lang/Object.hashCode()I" -> { (args, _, _) => Value.Int32(identityHash(args.head)) },
@@ -382,6 +384,12 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
         mainThread = Some(t)
         t
     },
+
+    // java.lang.ref.Reference: the interpreter has no garbage collector, so references are only cleared explicitly
+    "java/lang/ref/Reference.refersTo0(Ljava/lang/Object;)Z" -> { (args, _, _) => bool(readField(args.head, ReferenceReferent) == args(1)) },
+    "java/lang/ref/PhantomReference.refersTo0(Ljava/lang/Object;)Z" -> { (args, _, _) => bool(readField(args.head, ReferenceReferent) == args(1)) },
+    "java/lang/ref/Reference.get0()Ljava/lang/Object;" -> { (args, _, _) => readField(args.head, ReferenceReferent) },
+    "java/lang/ref/Reference.clear0()V" -> { (args, _, _) => writeField(args.head, ReferenceReferent, nullValue); void },
 
     // java.lang.Throwable: we do not record stack traces
     "java/lang/Throwable.fillInStackTrace(I)Ljava/lang/Throwable;" -> { (args, _, _) => args.head },

@@ -270,10 +270,12 @@ object NjrTests:
     case (CValue.ReferenceValue(r), AValue.ReferenceValue(ar)) => ar.unknown || (r match
       case ConcreteInterpreter.RefValue.Null => ar.maybeNull
       case ConcreteInterpreter.RefValue.Object((site, _), cls, _) =>
-        ar.objects.exists(o => o.cls.thisType == cls.thisType && (o.oid.addrs.contains(Addr.Object(site)) ||
+        ar.objects.exists(o => (o.cls.thisType == cls.thisType && (o.oid.addrs.contains(Addr.Object(site)) ||
           o.oid.addrs.exists:
             case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
-            case _ => false))
+            case _ => false)) ||
+          // the class of a view of a library model is the interface that the library method declares (LibraryModels)
+          (ConstantAnalysis.isLibraryView(o) && interp.project.classHierarchy.isSubtypeOf(cls.thisType, o.cls.thisType)))
       case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
         ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||
           arr.aid.addrs.exists:
@@ -399,8 +401,47 @@ object NjrTests:
       val library = !analysis.isApplicationMethod(mth)
       if library then libraryFrames += 1
       else if libraryFrames > 0 then callbacks += 1
-      try super.invoke(mth, args)
+      try
+        val result = super.invoke(mth, args)
+        if library && libraryFrames == 1 then site match
+          case Site.Instruction(caller, pc) if analysis.isApplicationMethod(caller) => checkLibraryResult(caller, pc, mth, result)
+          case _ => ()
+        result
       finally if library then libraryFrames -= 1
+
+    // library methods that return objects of classes of the application (or arrays of them), while the analysis only
+    // knows that they return an unknown value: (method of the invoke instruction, invoked method) -> number of calls
+    val unknownApplicationResults: mutable.Map[(String, String), Long] = mutable.Map()
+
+    // objects of classes of the application, whose methods the analysis does not analyze if it does not know the object
+    private def isApplicationObject(v: CValue): Boolean = v match
+      case CValue.ReferenceValue(ConcreteInterpreter.RefValue.Object(_, cls, _)) => !project.isLibraryType(cls.thisType)
+      case _ => false
+
+    // whether the value is an object of the application, or an array that contains one
+    private def carriesApplicationObject(v: CValue): Boolean = isApplicationObject(v) || (v match
+      case CValue.ReferenceValue(ConcreteInterpreter.RefValue.Array(_, elements, _, _)) =>
+        elements.iterator.take(1000).exists(addr => store.read(addr) match
+          case JOptionC.Some(e) => isApplicationObject(e)
+          case _ => false)
+      case _ => false)
+
+    private def checkLibraryResult(caller: Method, pc: Int, mth: Method, result: CValue): Unit =
+      if carriesApplicationObject(result) then
+        val body = caller.body.get
+        val inst = body.instructions(pc)
+        val next = inst.indexOfNextInstruction(pc)(using body)
+        val abstractResult = Option(analysis.states.get(caller)).flatMap(_.get(next)).flatMap(_.stack.headOption)
+        val unknown = abstractResult.forall:
+          case AValue.TopValue => true
+          case AValue.ReferenceValue(r) => r.unknown
+          case _ => false
+        if unknown then
+          val declared = inst match
+            case i: org.opalj.br.instructions.MethodInvocationInstruction => s"${i.declaringClass.toJava}.${i.name}${i.methodDescriptor.toJVMDescriptor}"
+            case i => i.toString
+          val key = (declared, s"${mth.classFile.thisType.toJava}.${mth.name}${mth.descriptor.toJVMDescriptor}")
+          unknownApplicationResults(key) = unknownApplicationResults.getOrElse(key, 0L) + 1
 
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       if mth != null && analysis.isApplicationMethod(mth) then check(inst, mth, pc)
@@ -524,6 +565,8 @@ object NjrTests:
     checkedUnderCallback: Long,
     callbacks: Int,
     violations: Seq[(Violation, Long)],
+    // library methods that returned objects of the application which the analysis does not know (see CheckingInterpreter)
+    unknownApplicationResults: Map[(String, String), Long],
     error: Option[String]
   ):
     def definite: Seq[(Violation, Long)] = violations.filterNot(_._1.underCallback)
@@ -552,7 +595,7 @@ object NjrTests:
 
   def run(b: Benchmark): Result =
     val jvm = try Some(runJvm(b)) catch case _: Throwable => None
-    def failed(reason: String) = Result(b, jvm, "-", "", None, 0, None, "", 0, 0, 0, 0, Seq(), Some(reason))
+    def failed(reason: String) = Result(b, jvm, "-", "", None, 0, None, "", 0, 0, 0, 0, Seq(), Map(), Some(reason))
     val proj = try loadProject(b) catch
       case e: Throwable => return failed(s"loading the project failed: ${String.valueOf(e).take(200)}")
     mainMethod(proj, b) match
@@ -562,7 +605,13 @@ object NjrTests:
           case AnalysisResult.Completed(analysis, outcome, millis) =>
             val analyzed = analysis.states.values.asScala.map(_.size).sum
             val (interp, concrete) = runConcrete(proj, main, analysis)
-            val outcomeViolation = outcomeSoundness(concrete, outcome).map: reason =>
+            // the outcome of main is only checked if the concrete interpreter agrees with the JVM on whether main
+            // throws: an exception of the concrete interpreter that the JVM does not throw (e.g., a failing static
+            // initializer of a library class that uses an unsupported part of the VM) is no outcome of the program
+            val deviates = concrete match
+              case ConcreteOutcome.Throws(_, _) => jvm.exists(_.completed)
+              case _ => false
+            val outcomeViolation = if deviates then None else outcomeSoundness(concrete, outcome).map: reason =>
               Violation(ViolationKind.Outcome, main.toJava, -1, "", false, interp.exists(_.callbacks > 0), reason) -> 1L
             val violations = interp.toSeq.flatMap(_.violations.values) ++ outcomeViolation
             val outcomeDetail = (outcome.returned.map(r => s"returns ${showAbstract(r)}").toSeq ++
@@ -571,13 +620,13 @@ object NjrTests:
               interp.map(_.stdout.toString).getOrElse(""),
               interp.map(_.checkedExecutions).getOrElse(0L), interp.map(_.checkedInstructions.size).getOrElse(0),
               interp.map(_.checkedUnderCallback).getOrElse(0L), interp.map(_.callbacks).getOrElse(0),
-              violations, None)
+              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None)
           case r =>
             val detail = r match
               case AnalysisResult.Unsupported(reason) => reason
               case AnalysisResult.Crashed(reason) => reason
               case _ => ""
-            Result(b, jvm, r.label, detail, None, 0, None, "", 0, 0, 0, 0, Seq(), None)
+            Result(b, jvm, r.label, detail, None, 0, None, "", 0, 0, 0, 0, Seq(), Map(), None)
 
   // the results of all benchmarks, computed by NJR_WORKERS workers
   lazy val results: Map[String, Result] =
@@ -591,7 +640,8 @@ object NjrTests:
         val line = Seq(b.id, r.status, r.analysis, r.analysisMillis.map(_.toString).getOrElse(""),
           r.concrete.map(c => s"${c.label} ${c.detail}").getOrElse(""), r.agreement, r.checkedExecutions.toString,
           r.checkedInstructions.toString, r.definite.size.toString, r.underCallback.size.toString,
-          r.definite.headOption.map((v, _) => s"${v.kindLabel} at ${v.method}:${v.pc}: ${v.detail}").getOrElse(""))
+          r.definite.headOption.map((v, _) => s"${v.kindLabel} at ${v.method}:${v.pc}: ${v.detail}").getOrElse(""),
+          r.unknownApplicationResults.toSeq.sortBy(-_._2).map { case ((declared, invoked), n) => s"$declared [$invoked] x$n" }.mkString("; "))
           .map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
         progress.synchronized(Files.writeString(progress.toPath, line + "\n", java.nio.file.StandardOpenOption.APPEND))
         r
@@ -627,6 +677,13 @@ object NjrTests:
     for kind <- Seq("unreached", "stack height", "operand", "local", "outcome") do
       val vs = all.filter(_._2.kindLabel == kind)
       sb.append(s"| $kind | ${vs.count(!_._2.underCallback)} | ${vs.count(_._2.underCallback)} |\n")
+    sb.append("\n## Library methods that return objects of the application unknown to the analysis\n\n")
+    sb.append("Calls of library methods by the application whose concrete result is an object of a class of the application (or an array that contains one), but whose abstract result is an unknown reference.\n\n")
+    sb.append("| method of the invoke instruction | invoked method | unsound benchmarks | all benchmarks | calls |\n|---|---|---|---|---|\n")
+    val unknownResults = results.flatMap(r => r.unknownApplicationResults.toSeq.map((k, n) => (k, r, n))).groupBy(_._1).toSeq
+      .sortBy((_, rs) => (-rs.count(_._2.status == "unsound"), -rs.size))
+    for ((declared, invoked), rs) <- unknownResults do
+      sb.append(s"| $declared | $invoked | ${rs.count(_._2.status == "unsound")} | ${rs.size} | ${rs.map(_._3).sum} |\n")
     sb.append("\n## Analysis failures\n\n| benchmark | outcome | reason |\n|---|---|---|\n")
     for r <- results.sortBy(_.benchmark.id) if r.analysis != "completed" do
       sb.append(s"| ${r.benchmark.id} | ${r.error.map(_ => "error").getOrElse(r.analysis)} | ${esc(r.error.getOrElse(r.analysisDetail))} |\n")

@@ -1,0 +1,60 @@
+package sturdy.language.bytecode
+
+import org.opalj.br.{ClassType, Method}
+import org.scalatest.funsuite.AnyFunSuite
+import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
+import sturdy.effect.failure.CFailureException
+import sturdy.language.bytecode.RealPrograms.*
+import sturdy.language.bytecode.generic.JvmExcept
+
+// Soundness tests of the models of library methods of the constant analysis (analyses.LibraryModels), one test per
+// model. The targets are the public static methods of programs/LibraryModelTargets.java; each stores objects of the
+// program in a library data structure, gets them back and calls a method of the program on them.
+//
+// For each target, the test checks (with the instrumented interpreters of NjrTests) that
+//   - the analysis evaluated every instruction that the concrete interpreter executes, in an abstract state that
+//     describes the concrete state (operand stack and local variables, with objects identified by allocation site),
+//     including the methods of the program that the library calls (hashCode, equals, compareTo, compare),
+//   - the result of the concrete interpreter is described by the result of the analysis.
+// A second test per target checks that the concrete interpreter, the reference of the soundness test, returns the same
+// result as the JVM.
+object LibraryModelTargets:
+  val className = "LibraryModelTargets"
+
+  def targets: Seq[Method] =
+    project.classFile(ClassType(s"$packageName/$className")).get.methods
+      .filter(m => m.isPublic && m.isStatic && m.parameterTypes.isEmpty && m.returnType == org.opalj.br.IntegerType)
+      .sortBy(_.name)
+
+  def runOnHost(m: Method): Int =
+    Class.forName(s"$packageName/$className".replace('/', '.')).getMethod(m.name).invoke(null).asInstanceOf[Integer]
+
+class LibraryModelsTest extends AnyFunSuite:
+  import LibraryModelTargets.*
+
+  for m <- targets do
+    test(s"library model is sound for ${m.name}"):
+      withLargeStack:
+        val analysis = NjrTests.RecordingAnalysis(project)
+        val abstractResult = try Some(analysis.invokeExternal(m)) catch case AbstractSturdyException => None
+        val interp = NjrTests.CheckingInterpreter(project, analysis)
+        val concrete =
+          try interp.invokeExternal(m)
+          catch
+            case ConcreteSturdyException(JvmExcept.ThrowObject(exc: ConcreteInterpreter.Value @unchecked, _, _)) =>
+              fail(s"the concrete interpreter throws ${interp.natives.typeOf(exc).toJava}")
+            case CFailureException(kind, message) => fail(s"the concrete interpreter fails: $kind: $message")
+        val violations = interp.violations.values.toSeq
+        assert(violations.isEmpty, "\n" + violations.take(10).map((v, n) =>
+          s"  ${v.kindLabel} at ${v.method}:${v.pc} ${v.instruction} ($n times${if v.underCallback then ", under callback" else ""}): ${v.detail}").mkString("\n"))
+        assert(interp.checkedExecutions > 0)
+        abstractResult match
+          case None => fail(s"the concrete interpreter returns $concrete, but the analysis determines that the method never returns")
+          case Some(r) => assert(NjrTests.contains(interp, concrete, r), s"the concrete interpreter returns $concrete, the analysis $r")
+        info(s"concrete: $concrete, abstract: $abstractResult")
+
+    test(s"concrete interpreter agrees with the JVM on ${m.name}"):
+      val concrete = withLargeStack:
+        try ConcreteInterpreter.Instance(project, Map()).invokeExternal(m)
+        catch case CFailureException(kind, message) => fail(s"the concrete interpreter fails: $kind: $message")
+      assertResult(ConcreteInterpreter.Value.Int32(runOnHost(m)))(concrete)
