@@ -1,0 +1,605 @@
+package sturdy.language.bytecode.analyses
+
+import org.opalj.br.*
+import sturdy.data.MayJoin.WithJoin
+import sturdy.effect.failure.Failure
+import sturdy.language.bytecode.abstractions.{FieldIdent, Site, getIdent}
+import sturdy.language.bytecode.algorithms.java6.selectVirtualMethod
+import sturdy.language.bytecode.generic.ReflectionLookup
+import sturdy.language.bytecode.generic.ReflectionLookup.*
+import org.opalj.br.analyses.Project
+import sturdy.values.Topped
+
+import java.net.URL
+
+// Models of the reflection API (java.lang.Class, java.lang.reflect) and of boxing for the constant analysis.
+//
+// The analysis does not analyze the JDK, so without these models every reflective operation would return an unknown
+// value, and reflective invocations would neither execute the invoked method nor have its side effects or exceptions.
+//
+// Abstractions:
+// - every type has a single abstract class object, allocated at the site Site.ClassObject(type). Class literals,
+//   getClass, Class.forName with a known name and the TYPE fields of the wrapper classes yield these objects, so the
+//   analysis knows which type a class object represents and decides comparisons of class objects.
+// - every class member has a single abstract java.lang.reflect object (Method, Constructor or Field), allocated at the
+//   site Site.ReflectiveMember(member). Its `override` flag (setAccessible) is a field of the abstract object.
+// - the boxes of the primitive values that are cached by valueOf (Integer.valueOf(1), Boolean.valueOf(true), ...) are
+//   allocated at the site Site.BoxedConstant(type, value), other boxes at the site Site.Box(site of the valueOf call).
+//   The boxes of unknown values of cached types may be cached objects and are therefore unknown objects. Only these
+//   boxes are unboxed precisely: the fields of objects allocated by `new Integer(...)` are not initialized by the
+//   analysis, since it does not analyze the constructors of the JDK.
+//
+// The lookups (getMethod, getDeclaredField, ...) are exact if the class and the name are known; since the analysis
+// summarizes all elements of an array (and joins them with the default value null), the parameter types of
+// getMethod(name, types...) only exclude methods, and the lookup may fail if more than zero parameter types are given.
+// Reflective invocations invoke the reflected methods with the same checks as the JVM (access, receiver, number and
+// types of the arguments) and wrap their exceptions in InvocationTargetExceptions.
+//
+// Operations on reflective objects that are unknown to the analysis (e.g., a Method returned by a library method or a
+// class loaded by an unknown name) return an unknown value and may throw any exception. As for other library methods,
+// their side effects on the analyzed program (e.g., the invoked method or static initializer) are not analyzed.
+class ReflectionModel(interp: ConstantAnalysis.Instance):
+  import ConstantAnalysis.*
+  import interp.{arrayOps, catchThrown, createArray, createObject, createThrowable, ensureInitialization, makeStringObj, objAlloc, objectOps, project, readStaticField, store, throwClassWithMessage, throwValue, writeStaticField}
+
+  private type Fixed = interp.Fixed
+
+  private given WithJoin[Value] = interp.jvV
+  private given WithJoin[Unit] = interp.joinUnit
+  private given Failure = interp.failure
+  private given Project[URL] = interp.project
+
+  private val Override = FieldIdent(AccessibleObjectClass, "override", BooleanType)
+  private val InvocationTarget = FieldIdent(InvocationTargetException, "target", ClassType.Throwable)
+  private val SimpleName = FieldIdent(ClassType.Class, "simpleName", ClassType.String)
+
+  private def throwClass(c: ClassType)(using site: Site): Nothing = interp.throwClass(site)(c)
+
+  private def npe(using Site): Nothing = throwClass(ClassType.NullPointerException)
+
+  private def iae(using Site): Nothing = throwClass(IllegalArgumentException)
+
+  private def classObject(t: Type)(using Site): Value = interp.classObject(t)
+
+  // the method that is passed to the initialization of classes (it only identifies the cause of the initialization)
+  private lazy val initializingMethod: Method =
+    project.classFile(ClassType.Class).get.findMethod("forName", MethodDescriptor("(Ljava/lang/String;)Ljava/lang/Class;")).get
+
+  // -------------------------------------------------------------------------------------------------------------
+  // values
+
+  private def ref(v: Value): RefValue = v.asRef
+
+  private def bool(b: Boolean): Value = Value.Int32(Topped.Actual(if b then 1 else 0))
+
+  private def bool(b: Option[Boolean]): Value = b.map(bool).getOrElse(Value.Int32(Topped.Top))
+
+  private def int(i: Int): Value = Value.Int32(Topped.Actual(i))
+
+  private val nullValue: Value = Value.ReferenceValue(nullRef)
+
+  private val unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
+
+  private def join(v1: Value, v2: Value): Value = joinAll(Seq(() => v1, () => v2))
+
+  // joins the results and effects of the alternatives
+  private def alternatives(alts: Seq[() => Value]): Value = joinAll(alts)
+
+  private def mayThrow(v: => Value, c: ClassType)(using Site): Value = alternatives(Seq(() => v, () => throwClass(c)))
+
+  // the result of an operation on an object that is unknown to the analysis: any value of the type, or any exception
+  private def unknownResult(t: Type)(using Site): Value =
+    alternatives(Seq(() => topOf(t), () => throwValue(unknownObject)))
+
+  // a decision of three-valued logic
+  private def decide(b: Option[Boolean])(ifTrue: => Value)(ifFalse: => Value): Value = b match
+    case Some(true) => ifTrue
+    case Some(false) => ifFalse
+    case None => alternatives(Seq(() => ifTrue, () => ifFalse))
+
+  // the alternatives of an operation on a reference: one for each abstract object and array, and for unknown objects and null
+  private def onRef(v: Value)(obj: AbstractObject => Value)(arr: AbstractArray => Value)(unknown: => Value)(isNull: => Value): Value =
+    val r = ref(v)
+    val alts = r.objects.toSeq.map(o => () => obj(o)) ++ r.arrays.toSeq.map(a => () => arr(a)) ++
+      Option.when(r.unknown)(() => unknown) ++ Option.when(r.maybeNull)(() => isNull)
+    if alts.isEmpty then unknown else alternatives(alts)
+
+  // an operation on a reflective object (a class object or a java.lang.reflect object): the operation is applied to
+  // the objects that the analysis knows, unknown objects yield unknownResult(resultType), null a NullPointerException
+  private def onReflective[A](v: Value, resultType: Type)(known: AbstractObject => Option[A])(f: (AbstractObject, A) => Value)(using Site): Value =
+    onRef(v)(o => known(o).map(f(o, _)).getOrElse(unknownResult(resultType)))(_ => unknownResult(resultType))(unknownResult(resultType))(npe)
+
+  private def onClass(v: Value, resultType: Type)(f: Type => Value)(using Site): Value =
+    onReflective(v, resultType)(classObjectType)((_, t) => f(t))
+
+  private def member(o: AbstractObject): Option[ClassMember] = objectSite(o) match
+    case Some(Site.ReflectiveMember(m)) => Some(m)
+    case _ => None
+
+  private def onMethod(v: Value, resultType: Type)(f: (AbstractObject, Method) => Value)(using Site): Value =
+    onReflective(v, resultType)(o => member(o).collect { case m: Method => m })(f)
+
+  private def onField(v: Value, resultType: Type)(f: (AbstractObject, Field) => Value)(using Site): Value =
+    onReflective(v, resultType)(o => member(o).collect { case f: Field => f })(f)
+
+  private def readField(o: AbstractObject, field: FieldIdent): Value =
+    o.fields.get(field).map(a => store.read(a).getOrElse(topOf(field.fieldType))).getOrElse(topOf(field.fieldType))
+
+  private def writeField(o: AbstractObject, field: FieldIdent, v: Value): Unit =
+    o.fields.get(field).foreach(store.write(_, v))
+
+  private def isSubtype(sub: ReferenceType, sup: ReferenceType): Boolean = project.classHierarchy.isSubtypeOf(sub, sup)
+
+  private def isSubtype(sub: Type, sup: Type): Boolean = (sub, sup) match
+    case (s: ReferenceType, t: ReferenceType) => isSubtype(s, t)
+    case _ => sub == sup
+
+  private def typeOf(o: AbstractObject): ReferenceType = o.cls.thisType
+
+  // the class of the method that executes the reflective operation
+  private def callerClass(using site: Site): Option[ClassType] = site match
+    case Site.Instruction(m, _) => Some(m.classFile.thisType)
+    case _ => None
+
+  private def classFile(t: Type): Option[ClassFile] = t match
+    case ct: ClassType => project.classFile(ct)
+    case _ => None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // boxing
+
+  private def constant(v: Value): Option[AnyVal] = v match
+    case Value.Int32(Topped.Actual(i)) => Some(i)
+    case Value.Int64(Topped.Actual(l)) => Some(l)
+    case Value.Float32(Topped.Actual(f)) => Some(f)
+    case Value.Float64(Topped.Actual(d)) => Some(d)
+    case _ => None
+
+  // the values whose boxes are cached by valueOf (with the default size of the integer cache)
+  private def isCached(t: BaseType, value: Long): Boolean = t match
+    case BooleanType | ByteType => true
+    case CharType => 0 <= value && value <= 127
+    case ShortType | IntegerType | LongType => -128 <= value && value <= 127
+    case _ => false
+
+  // the box of a primitive value (valueOf)
+  def box(t: Type, v: Value)(using site: Site): Value = t match
+    case bt: BaseType =>
+      val boxSite = (bt, constant(v)) match
+        case (FloatType | DoubleType, _) => Some(Site.Box(site))
+        case (_, Some(c: Int)) => Some(if isCached(bt, c) then Site.BoxedConstant(bt, c) else Site.Box(site))
+        case (_, Some(c: Long)) => Some(if isCached(bt, c) then Site.BoxedConstant(bt, c) else Site.Box(site))
+        case _ => None
+      boxSite match
+        case Some(s) =>
+          val wrapper = wrapperTypes(bt)
+          val field = FieldIdent(wrapper, "value", bt)
+          objectOps.makeObject(objAlloc(s), project.classFile(wrapper).get, Seq((v, Site.FieldInitialization(s, field), field)))
+        // the box of an unknown value may be a cached object
+        case None => unknownObject
+    case VoidType => nullValue
+    case _ => v
+
+  // the type and value of a box, the value is unknown if the box was not created by `box`
+  private def unbox(o: AbstractObject): Option[(BaseType, Value)] =
+    unwrappedTypes.get(o.cls.thisType).map: bt =>
+      objectSite(o) match
+        case Some(Site.BoxedConstant(_, _) | Site.Box(_)) => bt -> readField(o, FieldIdent(o.cls.thisType, "value", bt))
+        case _ => bt -> topOf(bt)
+
+  // the conversion of a primitive value to another primitive type (as done by the xxxValue methods of the wrappers)
+  private def convert(v: Value, to: BaseType): Value =
+    val number: Option[java.lang.Number] = constant(v).map:
+      case i: Int => Int.box(i)
+      case l: Long => Long.box(l)
+      case f: Float => Float.box(f)
+      case d: Double => Double.box(d)
+      case other => throw IllegalStateException(s"unexpected constant $other")
+    number match
+      case None => topOf(to)
+      case Some(n) => to match
+        case BooleanType => v
+        case ByteType => int(n.byteValue)
+        case CharType => int(n.intValue.toChar.toInt)
+        case ShortType => int(n.shortValue)
+        case IntegerType => int(n.intValue)
+        case LongType => Value.Int64(Topped.Actual(n.longValue))
+        case FloatType => Value.Float32(Topped.Actual(n.floatValue))
+        case DoubleType => Value.Float64(Topped.Actual(n.doubleValue))
+
+  // the conversion of an argument of a reflective operation (an element of the Object[] of Method.invoke, or the
+  // value of Field.set) to the parameter type: None if the conversion definitely fails, and whether it may fail
+  private case class Converted(value: Option[Value], mayFail: Boolean)
+
+  private def convertArg(t: Type, v: Value): Converted =
+    val r = ref(v)
+    t match
+      case bt: BaseType =>
+        val unboxed = r.objects.toSeq.map(o => unbox(o).filter((src, _) => isWidening(src, bt)).map((_, value) => convert(value, bt)))
+        val values = unboxed.flatten ++ Option.when(r.unknown)(topOf(bt))
+        Converted(values.reduceOption(join), unboxed.exists(_.isEmpty) || r.arrays.nonEmpty || r.mayBeNull)
+      case rt: ReferenceType =>
+        val types = r.objects.toSeq.map(typeOf) ++ r.arrays.toSeq.map(_.arrayType)
+        val mayFail = r.unknown || types.exists(!isSubtype(_, rt))
+        val maySucceed = r.mayBeNull || types.exists(isSubtype(_, rt))
+        Converted(Option.when(maySucceed)(v), mayFail)
+      case _ => Converted(None, true)
+
+  // calls f with the converted arguments, or throws an IllegalArgumentException
+  private def withConverted(converted: Seq[Converted], mayFail: Boolean)(f: Seq[Value] => Value)(using Site): Value =
+    if converted.exists(_.value.isEmpty) then iae
+    else if mayFail || converted.exists(_.mayFail) then mayThrow(f(converted.map(_.value.get)), IllegalArgumentException)
+    else f(converted.map(_.value.get))
+
+  // the arguments of a reflective invocation, given as Object[]
+  private def withArguments(m: Method, argsArray: Value)(f: Seq[Value] => Value)(using Site): Value =
+    val params = m.parameterTypes
+    onRef(argsArray)(_ => iae) { a =>
+      val element = store.read(a.elements).getOrElse(Value.TopValue)
+      a.length match
+        case Topped.Actual(n) if n != params.size => iae
+        case Topped.Actual(_) => withConverted(params.map(convertArg(_, element)), false)(f)
+        case Topped.Top => withConverted(params.map(convertArg(_, element)), true)(f)
+    } (withConverted(params.map(p => Converted(Some(topOf(p)), true)), true)(f)) {
+      // a null array is an empty argument list
+      if params.isEmpty then f(Seq()) else iae
+    }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // reflective objects
+
+  private def memberObject(m: ClassMember)(using Site): Value =
+    val cls = m match
+      case _: Field => FieldClass
+      case m: Method if m.isConstructor => ConstructorClass
+      case _ => MethodClass
+    createObject(cls)(using Site.ReflectiveMember(m))
+
+  // an array of reflective objects, allocated at the call site
+  private def objectArray(componentType: ClassType, elements: Seq[Value])(using site: Site): Value =
+    val default = elements.reduceOption(join).getOrElse(nullValue)
+    arrayOps.makeArray(site)(interp.arrayAlloc(site), default, ArrayType(componentType), int(elements.size))
+
+  // the access check of reflective operations, unless setAccessible(true) was called
+  private def accessChecked(o: AbstractObject, m: Method | Field)(f: => Value)(using Site): Value =
+    if callerClass.forall(mayAccess(_, m)) then f
+    else readField(o, Override) match
+      case Value.Int32(Topped.Actual(0)) => throwClass(IllegalAccessException)
+      case Value.Int32(Topped.Actual(_)) => f
+      case _ => mayThrow(f, IllegalAccessException)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // classes
+
+  private def forName(nameV: Value, initialize: Option[Boolean])(using site: Site, fixed: Fixed): Value =
+    val r = ref(nameV)
+    if r.isDefinitelyNull then npe
+    else knownString(r) match
+      case None => unknownResult(ClassType.Class)
+      case Some(name) => typeForName(name) match
+        case None => throwClassWithMessage(ClassNotFoundException, name)
+        case Some(t) => decide(initialize)(initialized(t))(classObject(t))
+
+  private def initialized(t: ReferenceType)(using site: Site, fixed: Fixed): Value =
+    t match
+      case ct: ClassType => ensureInitialization(initializingMethod)(ct)
+      case _ => ()
+    classObject(t)
+
+  // the parameter types given to getMethod and its siblings: the possible types of the elements and the length of the
+  // array (None if unknown), or None if the array is unknown
+  private def parameterTypes(v: Value): Seq[Option[(Option[Set[Type]], Option[Int])]] =
+    val r = ref(v)
+    r.arrays.toSeq.map: a =>
+      val element = ref(store.read(a.elements).getOrElse(Value.TopValue))
+      val types = Option.when(!element.unknown && element.arrays.isEmpty && element.objects.forall(classObjectType(_).isDefined))(element.objects.flatMap(classObjectType))
+      val length = a.length match
+        case Topped.Actual(n) => Some(n)
+        case Topped.Top => None
+      Some((types, length))
+    ++ Option.when(r.maybeNull)(Some((Some(Set()), Some(0)))) ++ Option.when(r.unknown)(None)
+
+  // the lookup of a method or constructor by name and parameter types among the candidates
+  private def lookupMethod(candidates: Seq[Method], name: String, paramsV: Value)(using Site): Value =
+    val named = candidates.filter(_.name == name)
+    val alts = parameterTypes(paramsV).map:
+      case None => () => if named.isEmpty then throwClass(NoSuchMethodException) else mayThrow(named.map(memberObject).reduce(join), NoSuchMethodException)
+      case Some((types, length)) =>
+        val matching = named.filter(m => length.forall(_ == m.parameterTypes.size) && types.forall(ts => m.parameterTypes.forall(ts.contains)))
+        // methods with more than one parameter may be found or not, since the element types are summarized
+        val exact = length.contains(0)
+        val found = if exact then ReflectionLookup.selectMethod(matching, name, Seq()).toSeq else matching
+        () =>
+          if found.isEmpty then throwClass(NoSuchMethodException)
+          else if exact then memberObject(found.head)
+          else mayThrow(found.map(memberObject).reduce(join), NoSuchMethodException)
+    if alts.isEmpty then unknownResult(MethodClass) else alternatives(alts)
+
+  private def withName(nameV: Value, resultType: Type)(f: String => Value)(using Site): Value =
+    val r = ref(nameV)
+    if r.isDefinitelyNull then npe
+    else knownString(r) match
+      case Some(name) => f(name)
+      case None => unknownResult(resultType)
+
+  // whether an object of the type is an instance of the class (Class.isInstance and Class.cast)
+  // isNull is the result for null
+  private def isInstance(cls: Type, v: Value, isNull: Boolean): Option[Boolean] =
+    val r = ref(v)
+    val decisions = r.objects.map(o => isSubtype(typeOf(o), cls)) ++ r.arrays.map(a => isSubtype(a.arrayType, cls)) ++
+      (if r.unknown then Set(true, false) else Set()) ++ (if r.maybeNull then Set(isNull) else Set())
+    if decisions.isEmpty then None
+    else if decisions == Set(true) then Some(true)
+    else if decisions == Set(false) then Some(false)
+    else None
+
+  private def classModel(name: String, desc: String, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    def receiver = args.head
+    def members(resultComponent: ClassType)(f: ClassFile => Seq[ClassMember]): Value =
+      onClass(receiver, ArrayType(resultComponent))(t => objectArray(resultComponent, classFile(t).toSeq.flatMap(f).map(memberObject)))
+    Some((name, desc) match
+      case ("forName", "(Ljava/lang/String;)Ljava/lang/Class;") => forName(args(0), Some(true))
+      case ("forName", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;") =>
+        forName(args(0), args(1) match
+          case Value.Int32(Topped.Actual(b)) => Some(b != 0)
+          case _ => None)
+      case ("getName", "()Ljava/lang/String;") =>
+        onClass(receiver, ClassType.String)(t => makeStringObj(javaName(t)))
+      // the simple name is cached per class, and only interned if it is the name of the class
+      case ("getSimpleName", "()Ljava/lang/String;") =>
+        onClass(receiver, ClassType.String): t =>
+          val name = simpleName(t)
+          if name == javaName(t) then makeStringObj(name)
+          else interp.createStringObj(name)(using Site.FieldInitialization(Site.ClassObject(t), SimpleName))
+      case ("isInstance", "(Ljava/lang/Object;)Z") =>
+        onClass(receiver, BooleanType)(t => bool(isInstance(t, args(1), isNull = false)))
+      case ("isAssignableFrom", "(Ljava/lang/Class;)Z") =>
+        onClass(receiver, BooleanType)(t => onClass(args(1), BooleanType)(other => bool(isSubtype(other, t))))
+      case ("isInterface", "()Z") => onClass(receiver, BooleanType)(t => bool(classFile(t).exists(_.isInterfaceDeclaration)))
+      case ("isArray", "()Z") => onClass(receiver, BooleanType)(t => bool(t.isArrayType))
+      case ("isPrimitive", "()Z") => onClass(receiver, BooleanType)(t => bool(t.isBaseType || t.isVoidType))
+      case ("isEnum", "()Z") => onClass(receiver, BooleanType)(t => bool(classFile(t).exists(cf => cf.isEnumDeclaration && cf.superclassType.contains(ClassType("java/lang/Enum")))))
+      case ("getSuperclass", "()Ljava/lang/Class;") =>
+        onClass(receiver, ClassType.Class):
+          case _: ArrayType => classObject(ClassType.Object)
+          case t => classFile(t).filterNot(_.isInterfaceDeclaration).flatMap(_.superclassType).map(classObject).getOrElse(nullValue)
+      case ("getComponentType", "()Ljava/lang/Class;") =>
+        onClass(receiver, ClassType.Class):
+          case at: ArrayType => classObject(at.componentType)
+          case _ => nullValue
+      case ("cast", "(Ljava/lang/Object;)Ljava/lang/Object;") =>
+        val arg = args(1)
+        def cast(b: Option[Boolean]) = decide(b)(arg)(throwClass(ClassType.ClassCastException))
+        onRef(receiver)(o => cast(classObjectType(o).flatMap(isInstance(_, arg, isNull = true))))(_ => cast(None))(cast(None))(npe)
+      case ("getDeclaredMethods", "()[Ljava/lang/reflect/Method;") => members(MethodClass)(declaredMethods)
+      case ("getMethods", "()[Ljava/lang/reflect/Method;") =>
+        onClass(receiver, ArrayType(MethodClass))(t => objectArray(MethodClass, publicMethods(t).map(memberObject)))
+      case ("getDeclaredConstructors", "()[Ljava/lang/reflect/Constructor;") => members(ConstructorClass)(declaredConstructors)
+      case ("getConstructors", "()[Ljava/lang/reflect/Constructor;") => members(ConstructorClass)(publicConstructors)
+      case ("getDeclaredFields", "()[Ljava/lang/reflect/Field;") => members(FieldClass)(declaredFields)
+      case ("getFields", "()[Ljava/lang/reflect/Field;") =>
+        onClass(receiver, ArrayType(FieldClass))(t => objectArray(FieldClass, ReflectionLookup.publicFields(t).map(memberObject)))
+      case ("getDeclaredMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;") =>
+        onClass(receiver, MethodClass)(t => withName(args(1), MethodClass)(n => lookupMethod(classFile(t).toSeq.flatMap(declaredMethods), n, args(2))))
+      case ("getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;") =>
+        onClass(receiver, MethodClass)(t => withName(args(1), MethodClass)(n => lookupMethod(publicMethods(t), n, args(2))))
+      case ("getDeclaredConstructor", "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;") =>
+        onClass(receiver, ConstructorClass)(t => lookupMethod(classFile(t).toSeq.flatMap(declaredConstructors), "<init>", args(1)))
+      case ("getConstructor", "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;") =>
+        onClass(receiver, ConstructorClass)(t => lookupMethod(classFile(t).toSeq.flatMap(publicConstructors), "<init>", args(1)))
+      case ("getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;") =>
+        onClass(receiver, FieldClass)(t => withName(args(1), FieldClass)(n =>
+          classFile(t).flatMap(_.fields.find(_.name == n)).map(memberObject).getOrElse(throwClass(NoSuchFieldException))))
+      case ("getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;") =>
+        onClass(receiver, FieldClass)(t => withName(args(1), FieldClass)(n =>
+          findPublicField(t, n).map(memberObject).getOrElse(throwClass(NoSuchFieldException))))
+      case ("newInstance", "()Ljava/lang/Object;") =>
+        onClass(receiver, ClassType.Object)(t => classFile(t).toSeq.flatMap(declaredConstructors).find(_.parameterTypes.isEmpty) match
+          case None => throwClass(InstantiationException)
+          case Some(ctor) =>
+            if !callerClass.forall(mayAccess(_, ctor)) then throwClass(IllegalAccessException)
+            else instantiate(ctor, Seq(), wrap = false))
+      case _ => return None)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // invocation
+
+  private def invocationTargetException(target: Value)(using site: Site): Value =
+    val exc = createThrowable(InvocationTargetException, None)
+    objectOps.setField(site, project.classFile(InvocationTargetException).get)(exc, InvocationTarget, target)
+    exc
+
+  // invokes the method, its exceptions are wrapped in an InvocationTargetException
+  private def invokeWrapped(m: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Value =
+    catchThrown(interp.invoke(m, args))(exc => throwValue(invocationTargetException(exc)))
+
+  private def invokeMethod(methodV: Value, receiver: Value, argsArray: Value)(using site: Site, fixed: Fixed): Value =
+    onMethod(methodV, ClassType.Object): (o, m) =>
+      accessChecked(o, m):
+        val declaring = m.classFile.thisType
+        if m.isStatic then
+          withArguments(m, argsArray): args =>
+            ensureInitialization(m)(declaring)
+            box(m.returnType, invokeWrapped(m, args))
+        else
+          def invokeOn(recv: Value, cls: ClassFile): Value =
+            withArguments(m, argsArray): args =>
+              val target = if m.isPrivate then m else selectVirtualMethod(m, cls)(using interp.throwClass(site))
+              box(m.returnType, invokeWrapped(target, recv +: args))
+          onRef(receiver) { obj =>
+            if !isSubtype(typeOf(obj), declaring) then iae
+            else invokeOn(Value.ReferenceValue(objectRef(obj)), obj.cls)
+          } { arr =>
+            if !isSubtype(arr.arrayType, declaring) then iae
+            else invokeOn(Value.ReferenceValue(arrayRef(arr)), project.classFile(ClassType.Object).get)
+          } (unknownResult(ClassType.Object)) (npe)
+
+  private def instantiate(ctor: Method, args: Seq[Value], wrap: Boolean)(using site: Site, fixed: Fixed): Value =
+    val cf = ctor.classFile
+    if cf.isAbstract || cf.isInterfaceDeclaration then throwClass(InstantiationException)
+    ensureInitialization(ctor)(cf.thisType)
+    val obj = createObject(cf.thisType)
+    if wrap then invokeWrapped(ctor, obj +: args) else interp.invoke(ctor, obj +: args)
+    obj
+
+  private def newInstance(ctorV: Value, argsArray: Value)(using site: Site, fixed: Fixed): Value =
+    onMethod(ctorV, ClassType.Object): (o, ctor) =>
+      accessChecked(o, ctor):
+        val cf = ctor.classFile
+        if cf.isEnumDeclaration then iae
+        else if cf.isAbstract || cf.isInterfaceDeclaration then throwClass(InstantiationException)
+        else withArguments(ctor, argsArray)(args => instantiate(ctor, args, wrap = true))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // fields
+
+  // the alternatives for the receiver of a field access
+  // unknownValue is the result for unknown receivers
+  private def onReceiver(f: Field, objV: Value, unknownValue: Value)(access: Option[AbstractObject] => Value)(using Site): Value =
+    if f.isStatic then access(None)
+    else onRef(objV)(o => if isSubtype(typeOf(o), f.classFile.thisType) then access(Some(o)) else iae)(_ => iae) {
+      alternatives(Seq(() => unknownValue, () => npe, () => iae))
+    } (npe)
+
+  private def getField(fieldV: Value, objV: Value, as: Option[BaseType])(using site: Site, fixed: Fixed): Value =
+    val resultType = as.getOrElse(ClassType.Object)
+    onField(fieldV, resultType): (o, f) =>
+      accessChecked(o, f):
+        val known = onReceiver(f, objV, topOf(f.fieldType)) {
+          case None => readStaticField(initializingMethod, f)
+          // the fields of library classes are initialized by library code, which is not analyzed
+          case Some(obj) => if project.isLibraryType(f.classFile.thisType) then topOf(f.fieldType) else readField(obj, f.getIdent)
+        }
+        as match
+          case None => box(f.fieldType, known)
+          case Some(t) => f.fieldType match
+            case bt: BaseType if isWidening(bt, t) => convert(known, t)
+            case _ => iae
+
+  private def setField(fieldV: Value, objV: Value, value: Value, as: Option[BaseType])(using site: Site, fixed: Fixed): Value =
+    onField(fieldV, VoidType): (o, f) =>
+      accessChecked(o, f):
+        onReceiver(f, objV, Value.Void): receiver =>
+          def write: Value =
+            val converted = as match
+              case None => convertArg(f.fieldType, value)
+              case Some(t) => f.fieldType match
+                case bt: BaseType if isWidening(t, bt) => Converted(Some(convert(value, bt)), false)
+                case _ => Converted(None, true)
+            withConverted(Seq(converted), false): vs =>
+              receiver match
+                case None => writeStaticField(initializingMethod, f, vs.head)
+                case Some(obj) => writeField(obj, f.getIdent, vs.head)
+              Value.Void
+          if !f.isFinal then write
+          else if f.isStatic || f.classFile.superclassType.contains(ClassType("java/lang/Record")) then throwClass(IllegalAccessException)
+          else readField(o, Override) match
+            case Value.Int32(Topped.Actual(0)) => throwClass(IllegalAccessException)
+            case Value.Int32(Topped.Actual(_)) => write
+            case _ => mayThrow(write, IllegalAccessException)
+
+  private def setAccessible(v: Value, flag: Value)(using Site): Value =
+    onRef(v)(o => { writeField(o, Override, flag); Value.Void })(_ => Value.Void)(Value.Void)(npe)
+
+  private def memberModel(cls: ClassType, name: String, desc: String, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    def receiver = args.head
+    Some((cls, name, desc) match
+      case (MethodClass, "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;") => invokeMethod(receiver, args(1), args(2))
+      case (ConstructorClass, "newInstance", "([Ljava/lang/Object;)Ljava/lang/Object;") => newInstance(receiver, args(1))
+      case (AccessibleObjectClass | MethodClass | ConstructorClass | FieldClass, "setAccessible", "(Z)V") => setAccessible(receiver, args(1))
+      case (AccessibleObjectClass, "trySetAccessible", "()Z") => { setAccessible(receiver, bool(true)); bool(true) }
+      case (MethodClass | FieldClass, "getName", "()Ljava/lang/String;") =>
+        onReflective(receiver, ClassType.String)(member)((_, m) => makeStringObj(m.name))
+      case (ConstructorClass, "getName", "()Ljava/lang/String;") =>
+        onMethod(receiver, ClassType.String)((_, m) => makeStringObj(javaName(m.classFile.thisType)))
+      case (MethodClass | ConstructorClass | FieldClass, "getDeclaringClass", "()Ljava/lang/Class;") =>
+        onReflective(receiver, ClassType.Class)(member):
+          case (_, m: Method) => classObject(m.classFile.thisType)
+          case (_, f: Field) => classObject(f.classFile.thisType)
+          case _ => topOf(ClassType.Class)
+      case (MethodClass | ConstructorClass | FieldClass, "getModifiers", "()I") =>
+        onReflective(receiver, IntegerType)(member):
+          case (_, m: Method) => int(methodModifiers(m))
+          case (_, f: Field) => int(fieldModifiers(f))
+          case _ => topOf(IntegerType)
+      case (MethodClass | ConstructorClass, "getParameterCount", "()I") => onMethod(receiver, IntegerType)((_, m) => int(m.parameterTypes.size))
+      case (MethodClass, "getReturnType", "()Ljava/lang/Class;") => onMethod(receiver, ClassType.Class)((_, m) => classObject(m.returnType))
+      case (FieldClass, "getType", "()Ljava/lang/Class;") => onField(receiver, ClassType.Class)((_, f) => classObject(f.fieldType))
+      case (FieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;") => getField(receiver, args(1), None)
+      case (FieldClass, "set", "(Ljava/lang/Object;Ljava/lang/Object;)V") => setField(receiver, args(1), args(2), None)
+      case (FieldClass, n, _) if n.startsWith("get") && accessorType(n.drop(3)).isDefined && args.size == 2 =>
+        getField(receiver, args(1), accessorType(n.drop(3)))
+      case (FieldClass, n, _) if n.startsWith("set") && accessorType(n.drop(3)).isDefined && args.size == 3 =>
+        setField(receiver, args(1), args(2), accessorType(n.drop(3)))
+      case _ => return None)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // arrays
+
+  private def onArray(arrayV: Value, resultType: Type)(f: AbstractArray => Value)(using Site): Value =
+    onRef(arrayV)(_ => iae)(f)(alternatives(Seq(() => topOf(resultType), () => npe, () => iae, () => throwClass(ClassType.ArrayIndexOutOfBoundsException))))(npe)
+
+  private def arrayModel(name: String, desc: String, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    def element(a: AbstractArray): Value =
+      arrayOps.get(site)(Value.ReferenceValue(arrayRef(a)), args(1)).getOrElse(throwClass(ClassType.ArrayIndexOutOfBoundsException))
+    def set(a: AbstractArray, converted: Converted): Value =
+      withConverted(Seq(converted), false): vs =>
+        arrayOps.set(site)(Value.ReferenceValue(arrayRef(a)), args(1), vs.head).getOrElse(throwClass(ClassType.ArrayIndexOutOfBoundsException))
+        Value.Void
+    Some((name, desc) match
+      case ("newInstance", "(Ljava/lang/Class;I)Ljava/lang/Object;") =>
+        onClass(args(0), ClassType.Object):
+          case VoidType => iae
+          case ct: FieldType =>
+            val length = args(1)
+            def create = createArray(length, ct)
+            length match
+              case Value.Int32(Topped.Actual(n)) if n < 0 => throwClass(ClassType.NegativeArraySizeException)
+              case Value.Int32(Topped.Actual(_)) => create
+              case _ => mayThrow(create, ClassType.NegativeArraySizeException)
+          case _ => unknownResult(ClassType.Object)
+      case ("getLength", "(Ljava/lang/Object;)I") =>
+        onArray(args(0), IntegerType)(a => Value.Int32(a.length))
+      case ("get", "(Ljava/lang/Object;I)Ljava/lang/Object;") =>
+        onArray(args(0), ClassType.Object)(a => box(a.arrayType.componentType, element(a)))
+      case ("set", "(Ljava/lang/Object;ILjava/lang/Object;)V") =>
+        onArray(args(0), VoidType)(a => set(a, convertArg(a.arrayType.componentType, args(2))))
+      case (n, _) if n.startsWith("get") && accessorType(n.drop(3)).isDefined && args.size == 2 =>
+        val t = accessorType(n.drop(3)).get
+        onArray(args(0), t)(a => a.arrayType.componentType match
+          case ct: BaseType if isWidening(ct, t) => convert(element(a), t)
+          case _ => iae)
+      case (n, _) if n.startsWith("set") && accessorType(n.drop(3)).isDefined && args.size == 3 =>
+        val t = accessorType(n.drop(3)).get
+        onArray(args(0), VoidType)(a => a.arrayType.componentType match
+          case ct: BaseType if isWidening(t, ct) => set(a, Converted(Some(convert(args(2), ct)), false))
+          case _ => iae)
+      case _ => return None)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // boxing
+
+  private val valueMethods = Map(
+    "booleanValue" -> BooleanType, "byteValue" -> ByteType, "charValue" -> CharType, "shortValue" -> ShortType,
+    "intValue" -> IntegerType, "longValue" -> LongType, "floatValue" -> FloatType, "doubleValue" -> DoubleType)
+
+  private def boxingModel(cls: ClassType, mth: Method, args: Seq[Value])(using site: Site): Option[Value] =
+    val bt = unwrappedTypes(cls)
+    if mth.name == "valueOf" && mth.parameterTypes == Seq(bt) then Some(box(bt, args.head))
+    else valueMethods.get(mth.name).filter(_ => mth.parameterTypes.isEmpty && !mth.isStatic).map: t =>
+      onRef(args.head)(o => unbox(o).map((_, v) => convert(v, t)).getOrElse(topOf(t)))(_ => topOf(t))(topOf(t))(npe)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // dispatch
+
+  def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val cls = mth.classFile.thisType
+    val desc = mth.descriptor.toJVMDescriptor
+    cls match
+      case ClassType.Object if mth.name == "getClass" && desc == "()Ljava/lang/Class;" =>
+        Some(onRef(args.head)(o => classObject(typeOf(o)))(a => classObject(a.arrayType))(unknownObject)(npe))
+      case ClassType.Class => classModel(mth.name, desc, args)
+      case MethodClass | ConstructorClass | FieldClass | AccessibleObjectClass | ExecutableClass => memberModel(cls, mth.name, desc, args)
+      case ArrayClass => arrayModel(mth.name, desc, args)
+      case _ if unwrappedTypes.contains(cls) => boxingModel(cls, mth, args)
+      case _ => None

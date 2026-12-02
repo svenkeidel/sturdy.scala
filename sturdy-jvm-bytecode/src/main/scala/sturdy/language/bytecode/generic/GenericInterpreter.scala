@@ -147,6 +147,20 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   protected def throwObject(exception: V, pc: Int): Nothing =
     except.throws(JvmExcept.ThrowObject(exception, pc, exceptionState()))
 
+  // evaluates body and handles the objects it throws (used by models of methods that catch exceptions, e.g.,
+  // reflective invocations that wrap the exceptions of the invoked method). other control flow is propagated.
+  def catchThrown[A](body: => A)(handler: V => A)(using J[A]): A =
+    except.tryCatch(body) {
+      case JvmExcept.ThrowObject(exc, _, state) =>
+        restoreExceptionState(state)
+        handler(exc)
+      case e => except.throws(e)
+    }
+
+  // throws the exception object at the current instruction
+  def throwValue(exception: V)(using site: Site): Nothing =
+    throwObject(exception, currentPC)
+
   implicit val project: Project[URL]
 
   private def fail(k: FailureKind, what: String) = failure.fail(k, what)
@@ -1007,8 +1021,21 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   private def getStaticFieldAddr(caller: ClassType, mth: Method, ident: FieldIdent)(using Fixed, Site): Addr =
     val resolvedField = resolveField(ident, caller)
     // only the class that declares the field is initialized (JVM spec §5.5)
-    ensureInitialization(mth)(resolvedField.classFile.thisType)
-    staticFieldTable.get((), resolvedField.getIdent).option(fail(BytecodeFailure.FieldNotFound, ident.toString))(identity)
+    staticFieldAddr(mth, resolvedField)
+
+  // the address of a static field, initializing its class first
+  def staticFieldAddr(mth: Method, field: Field)(using Fixed, Site): Addr =
+    ensureInitialization(mth)(field.classFile.thisType)
+    staticFieldTable.get((), field.getIdent).option(fail(BytecodeFailure.FieldNotFound, field.toJava))(identity)
+
+  // reads and writes a static field like getstatic and putstatic (without resolution and access control)
+  def readStaticField(mth: Method, field: Field)(using Fixed, Site): V =
+    if !requiresInitialization(field.classFile.thisType) then staticFieldOfUninitializedClass(field)
+    else store.readOrElse(staticFieldAddr(mth, field), fail(BytecodeFailure.UnboundStaticVar, field.name))
+
+  def writeStaticField(mth: Method, field: Field, v: V)(using Fixed, Site): Unit =
+    if requiresInitialization(field.classFile.thisType) then
+      store.write(staticFieldAddr(mth, field), narrowToFieldType(v, field.fieldType))
 
   enum AbortEval extends FailureKind:
     // abort eval due to System.exit
