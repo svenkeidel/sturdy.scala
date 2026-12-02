@@ -206,7 +206,7 @@ analyzed program's state; static initializers of library classes are not execute
 ### 11. Summaries of library methods
 
 **Missing:** library methods were assumed to throw no exceptions, to have no side effects on the program and to
-call no methods of the program. On the OpenJDK tests this made the analysis unsound for 22 tests (see below). The
+call no methods of the program. On the OpenJDK tests this made the analysis unsound for 22 tests (see the OpenJDK section). The
 test pattern `try { libraryCall(); throw new RuntimeException("failed"); } catch (ExpectedException e) {}` made it
 conclude that `main` always throws. 20 of the 22 tests check library methods that throw. The other two have
 different causes:
@@ -303,14 +303,14 @@ tests, native libraries, negative compilation tests, preview features). Every ru
 `jvm-fail`. Each run has a 30 s budget. The reports are written to `openjdk-tests/report-concrete.md` and
 `openjdk-tests/report-constant-analysis.md`.
 
-| outcome | concrete interpreter | constant analysis |
-|---|---|---|
-| pass | 186 | 712 |
-| fail | 192 | 22 |
-| unsupported | 347 | 1 |
-| error (crash of the interpreter) | 0 | 4 |
-| timeout | 67 | 53 |
-| jvm-fail | 191 | 191 |
+| outcome | concrete interpreter | constant analysis (before summaries) | constant analysis (with summaries) |
+|---|---|---|---|
+| pass | 188 | 712 | 737 |
+| fail | 193 | 22 | 0 |
+| unsupported | 348 | 1 | 1 |
+| error (crash of the interpreter) | 0 | 4 | 4 |
+| timeout | 63 | 53 | 50 |
+| jvm-fail | 191 | 191 | 191 |
 
 Concrete interpreter: *pass* means the program terminates normally (or throws if `@run main/fail`). Almost all
 *unsupported* results are native methods that are not modeled yet, mostly reflection (`Class.forName0`,
@@ -320,13 +320,12 @@ gaps: `NoClassDefFoundError`/`ExceptionInInitializerError` raised because the in
 (`java.lang.management`, `java.lang.invoke.MethodHandles`, the class loaders) hit an unmodeled part of the VM.
 
 Constant analysis: *pass* means the analysis terminates without crashing, and *fail* means it is unsound – the
-concrete interpreter completes `main` normally, but the analysis concludes that `main` always throws. All 22 unsound
-results are consequences of the documented assumption that library methods throw no exceptions: the tests check that
-JDK methods throw (`Integer.decode("bad")`, `StringBuffer.getChars` out of bounds, ...) with the pattern
-`try { libraryCall(); throw new RuntimeException("failed"); } catch (ExpectedException e) {}`. The 4 crashes are
+concrete interpreter completes `main` normally, but the analysis concludes that `main` always throws. Before the
+library summaries (section 11), 22 runs were unsound; with them, none is. The timeouts vary slightly between runs
+(a few runs take close to 30 s; e.g., `StringBuffer/Supplementary` takes about 40 s). The 4 crashes are
 `jsr`/`ret` (`LastJsrTest`, an `ArrayIndexOutOfBoundsException` instead of an unsupported-instruction report), a
 `NoSuchElementException: key not found: ()` in two tests that use `MethodHandles.Lookup` (`TestPrivateLookup`,
-`WinCommand`), and an out-of-memory error in `UmodUpkgDiffCL_Umod`.
+`WinCommand`), and an out-of-memory error in one of the `AccessCheck` tests.
 
 ## Limitations and next steps
 
