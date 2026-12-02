@@ -583,7 +583,19 @@ object NjrTests:
   lazy val results: Map[String, Result] =
     val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
     try
-      val futures = benchmarks.map(b => b.id -> pool.submit(() => run(b)))
+      val progress = File(baseDir, s"progress$suffix.tsv")
+      Files.writeString(progress.toPath, "")
+      // the summary of each benchmark is written as soon as it is done, so that results survive a crash of the test run
+      def runAndLog(b: Benchmark): Result =
+        val r = run(b)
+        val line = Seq(b.id, r.status, r.analysis, r.analysisMillis.map(_.toString).getOrElse(""),
+          r.concrete.map(c => s"${c.label} ${c.detail}").getOrElse(""), r.agreement, r.checkedExecutions.toString,
+          r.checkedInstructions.toString, r.definite.size.toString, r.underCallback.size.toString,
+          r.definite.headOption.map((v, _) => s"${v.kindLabel} at ${v.method}:${v.pc}: ${v.detail}").getOrElse(""))
+          .map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
+        progress.synchronized(Files.writeString(progress.toPath, line + "\n", java.nio.file.StandardOpenOption.APPEND))
+        r
+      val futures = benchmarks.map(b => b.id -> pool.submit(() => runAndLog(b)))
       futures.map((id, f) => id -> f.get()).toMap
     finally pool.shutdown()
 
