@@ -1,7 +1,7 @@
 package sturdy.values.integer
 
 import sturdy.{IsSound, Soundness}
-import sturdy.data.{JOptionA, JOptionC, JOptionPowerset, NoJoin, SomeJOption, joinComputations, joinWithFailure, noJoin, given}
+import sturdy.data.{JOptionC, NoJoin, joinComputations, joinWithFailure, given}
 import sturdy.effect.EffectStack
 import sturdy.effect.failure.Failure
 import sturdy.values.*
@@ -10,1143 +10,607 @@ import sturdy.values.config.Overflow
 import sturdy.values.convert.*
 import sturdy.values.ordering.*
 
-import java.nio.{ByteBuffer, ByteOrder}
-import scala.collection.immutable.{AbstractSeq, LinearSeq, TreeSet}
+import java.nio.ByteOrder
+import scala.collection.immutable.TreeSet
+import scala.collection.mutable.ListBuffer
+import scala.util.boundary
+import boundary.break
 import Ordering.Implicits.infixOrderingOps
 import Numeric.Implicits.infixNumericOps
-import Integral.Implicits.infixIntegralOps
-import scala.collection.mutable.{ArrayBuffer, ListBuffer}
-import scala.util.boundary
-import boundary.{Label, break}
-
 
 object NumericInterval:
-  val DEBUG_INTERVALS = false
+  /** Enables expensive consistency checks of the interval operations. */
+  inline val DEBUG_INTERVALS = false
+
+  inline def debugAssert(inline cond: Boolean, inline msg: => Any = ""): Unit =
+    if (DEBUG_INTERVALS) assert(cond, msg)
 
   def constant[I](i: I): NumericInterval[I] = NumericInterval(i, i)
 
+  /** Creates an interval and checks that its bounds are ordered if [[DEBUG_INTERVALS]] is enabled. */
   inline def safe[I](low: I, high: I)(using Ordering[I]): NumericInterval[I] =
-    if (!DEBUG_INTERVALS || low <= high)
-      sturdy.values.integer.NumericInterval(low, high)
-    else
-      throw new IllegalArgumentException(s"Illegal interval bounds $low, $high")
+    debugAssert(low <= high, s"Illegal interval bounds $low, $high")
+    NumericInterval(low, high)
 
-case class NumericInterval[I](low: I, high: I)://, overflow: Topped[Boolean])
-  import NumericInterval.*
-
-  override def toString: String =
-    s"[$low, $high]"
+/** The interval of all integers `i` with `low <= i <= high`. */
+case class NumericInterval[I](low: I, high: I):
+  override def toString: String = s"[$low, $high]"
 
   def toHexString(using Numeric[I]): String =
     s"[${java.lang.Long.toHexString(low.toLong)}, ${java.lang.Long.toHexString(high.toLong)}]"
 
   def containsNum(n: I)(using Ordering[I]): Boolean = low <= n && n <= high
 
-  def toBoolean(using ord: Ordering[I], num: Numeric[I]): Topped[Boolean] =
-    val zero = num.fromInt(0)
-    if (low == zero && low == high)
-      Topped.Actual(false)
-    else if (containsNum(zero))
-      Topped.Top
-    else
-      Topped.Actual(true)
+  def isConstant: Boolean = low == high
+
+  def toConstant: Topped[I] = if (isConstant) Topped.Actual(low) else Topped.Top
+
+  def isTop(using t: Top[NumericInterval[I]]): Boolean = this == t.top
+
+  def toBoolean(using Ordering[I], Numeric[I]): Topped[Boolean] =
+    val zero = Numeric[I].zero
+    if (low == zero && high == zero) Topped.Actual(false)
+    else if (containsNum(zero)) Topped.Top
+    else Topped.Actual(true)
 
   def countOfNumsInInterval(using Numeric[I]): BigInt = BigInt(high.toLong) - BigInt(low.toLong) + 1
 
-  def unsignedBounds(using num: Numeric[I], ord: Ordering[I]): (I, I) = {
-    val zero = num.zero
-    if (low < zero && high >= zero) {
-      (zero, num.fromInt(-1))
-    } else {
-      (low, high)
-    }
-  }
+  /** Bounds of this interval when its numbers are interpreted as unsigned numbers. */
+  def unsignedBounds(using num: Numeric[I], ord: Ordering[I]): (I, I) =
+    if (low < num.zero && high >= num.zero) (num.zero, num.fromInt(-1)) // [0, unsigned max]
+    else (low, high)
 
-  def getDecomposition(using ord: Ordering[I], num: Numeric[I]): Decomposition[I] =
-    val zero = num.fromInt(0)
-    val one = num.fromInt(1)
-    Decomposition(
-      lessZero = if (low <= -one) Some(NumericInterval.safe(low, high.min(-one))) else None,
-      leqZero = if (low <= zero) Some(NumericInterval.safe(low, high.min(zero))) else None,
-      hasZero = containsNum(zero),
-      geqZero = if (high >= zero) Some(NumericInterval.safe(low.max(zero), high)) else None,
-      greaterZero = if (high >= one) Some(NumericInterval.safe(low.max(one), high)) else None
-    )
+  /** The numbers `< 0` of this interval. */
+  def negativePart(using num: Numeric[I], ord: Ordering[I]): Option[NumericInterval[I]] =
+    Option.when(low < num.zero)(NumericInterval(low, high.min(num.fromInt(-1))))
 
-  def map[J](f: I => J): NumericInterval[J] =
-      NumericInterval(f(low), f(high))
+  /** The numbers `<= 0` of this interval. */
+  def nonPositivePart(using num: Numeric[I], ord: Ordering[I]): Option[NumericInterval[I]] =
+    Option.when(low <= num.zero)(NumericInterval(low, high.min(num.zero)))
 
-  def isConstant: Boolean = low == high
+  /** The numbers `>= 0` of this interval. */
+  def nonNegativePart(using num: Numeric[I], ord: Ordering[I]): Option[NumericInterval[I]] =
+    Option.when(high >= num.zero)(NumericInterval(low.max(num.zero), high))
 
-  def toConstant: Topped[I] =
-    if (isConstant)
-      Topped.Actual(low)
-    else
-      Topped.Top
+  /** The numbers `> 0` of this interval. */
+  def positivePart(using num: Numeric[I], ord: Ordering[I]): Option[NumericInterval[I]] =
+    Option.when(high > num.zero)(NumericInterval(low.max(num.one), high))
 
-  def isTop(using Top[NumericInterval[I]]): Boolean =
-    this == summon[Top[NumericInterval[I]]].top
+  def map[J](f: I => J): NumericInterval[J] = NumericInterval(f(low), f(high))
 
+  /** Smallest interval containing `f(x, y)` for all bounds `x` of this and `y` of `other`. */
   def combineCross[J, K](other: NumericInterval[J], f: (I, J) => K)(using Ordering[K]): NumericInterval[K] =
-    val x1y1 = f(low, other.low)
-    val x1y2 = f(low, other.high)
-    val x2y1 = f(high, other.low)
-    val x2y2 = f(high, other.high)
-    NumericInterval.safe(x1y1.min(x1y2).min(x2y1).min(x2y2), x1y1.max(x1y2).max(x2y1).max(x2y2))
-
-case class Decomposition[I](lessZero: Option[NumericInterval[I]], leqZero: Option[NumericInterval[I]],
-                            hasZero: Boolean,
-                            geqZero: Option[NumericInterval[I]], greaterZero: Option[NumericInterval[I]])
-
-
+    val results = Seq(f(low, other.low), f(low, other.high), f(high, other.low), f(high, other.high))
+    NumericInterval.safe(results.min, results.max)
 
 given StandardIntervalIntegerOps[I](using Ordering[I], IntegerOps[I, I], StrictIntegerOps[I, I, NoJoin], Numeric[I], Top[NumericInterval[I]])
   (using Failure, EffectStack): NumericIntervalIntegerOps[I] =
   new NumericIntervalIntegerOps(20)
 
-
+/**
+ * Interval abstraction of the two's complement integer operations `ops`.
+ *
+ * @param feasibleNumberOfOps if an operation cannot be computed precisely with interval arithmetic (e.g., because of
+ *                            overflows) and the number of concrete operations to evaluate is at most this number, the
+ *                            result is computed by evaluating the concrete operation for all values.
+ */
 class NumericIntervalIntegerOps[I]
   (val feasibleNumberOfOps: Int)
   (using ordering: Ordering[I], ops: IntegerOps[I, I], strict: StrictIntegerOps[I, I, NoJoin], num: Numeric[I], t: Top[NumericInterval[I]])(using f: Failure, j: EffectStack) extends IntegerOps[I, NumericInterval[I]]:
 
-  import NumericInterval.constant
+  import NumericInterval.{constant, debugAssert}
 
-  private val zero = num.fromInt(0)
-  private val one = num.fromInt(1)
+  private val zero = num.zero
+  private val one = num.one
+  private val two = num.fromInt(2)
 
-  private val (numWithHighestBitSetToOne, signBit, minValue, maxValue, numBits) = {
-    var i = one
-    var highestValue = one
-    var bitCounter = zero
-    while (i > zero) {
-      i = ops.shiftLeft(i, one)
-      highestValue = ops.bitOr(highestValue, i)
-      bitCounter += one
-    }
-    // i is now 0b10000000... = minValue (1 is sign bit)
-    (ops.shiftRightUnsigned(i, one), i, i, ops.bitXor(highestValue, i), bitCounter + one)
-  }
+  private val numBits: I = ops.nonzeroBitCount(-one)
+  private val minValue: I = ops.shiftLeft(one, numBits - one) // 100...0
+  private val maxValue: I = ops.sub(minValue, one)           // 011...1
+  private val signBit: I = minValue
+  private val highestNonSignBit: I = ops.shiftRightUnsigned(signBit, one) // 010...0
+  private val numBitsMinusOne: NumericInterval[I] = constant(numBits - one)
 
-  val top: NumericInterval[I] = NumericInterval.safe(minValue, maxValue)
+  val top: NumericInterval[I] = NumericInterval(minValue, maxValue)
 
-  def deleteNumFromInterval(i: NumericInterval[I], num: I): List[NumericInterval[I]] = boundary:
-    {
-    if (num > i.high || num < i.low) {
-      break(List(i))
-    }
-    var result = List[NumericInterval[I]]()
-    if (num == minValue && i.low == minValue && i.high != minValue)
-      result = NumericInterval.safe(minValue + one, i.high) :: result
-    else if (num != minValue && num - one >= i.low)   // for num = minValue there would be an overflow in this condition
-      result = NumericInterval.safe(i.low, num - one) :: result
-    if (num == maxValue && i.high == maxValue && i.low != maxValue)
-      result = NumericInterval.safe(i.low, maxValue - one) :: result
-    else if (num != maxValue && num + one <= i.high) // for num = maxValue there would be an overflow in this condition
-      result = NumericInterval.safe(num + one, i.high) :: result
-    result
-  }
+  private inline def iv(low: I, high: I): NumericInterval[I] = NumericInterval.safe(low, high)
 
-  def integerLit(i: I): NumericInterval[I] = NumericInterval.safe(i, i)
+  // ---------------------------------------------------------------------------------------------------------------
+  // Helpers
+
+  /** Smallest interval containing all given (non-empty) intervals. */
+  private def hull(intervals: Iterable[NumericInterval[I]]): NumericInterval[I] =
+    debugAssert(intervals.nonEmpty)
+    intervals.reduce((a, b) => iv(a.low.min(b.low), a.high.max(b.high)))
+
+  /** The interval `i` without the number `n` as at most two intervals. */
+  private def removeNum(i: NumericInterval[I], n: I): List[NumericInterval[I]] =
+    if (!i.containsNum(n))
+      List(i)
+    else
+      // n > i.low implies n > minValue and n < i.high implies n < maxValue, hence no overflows
+      List(
+        Option.when(n > i.low)(iv(i.low, n - one)),
+        Option.when(n < i.high)(iv(n + one, i.high))
+      ).flatten
+
+  /** All numbers of `v`, only use for small intervals. */
+  private def elements(v: NumericInterval[I]): Seq[I] =
+    Seq.iterate(v.low, v.countOfNumsInInterval.toInt)(ops.add(_, one))
+
+  /** Joins the results of `op` for all numbers of `v` if feasible, otherwise returns `fallback`. */
+  private def bruteForceOrElse(v: NumericInterval[I])(op: I => NumericInterval[I])(fallback: => NumericInterval[I]): NumericInterval[I] =
+    if (v.countOfNumsInInterval > feasibleNumberOfOps) fallback
+    else hull(elements(v).map(op))
+
+  /** Computes `op` for all pairs of numbers of `v1` and `v2` if feasible, otherwise returns `fallback`. */
+  private def bruteForceOrElse(v1: NumericInterval[I], v2: NumericInterval[I])(op: (I, I) => I)(fallback: => NumericInterval[I]): NumericInterval[I] =
+    if (v1.countOfNumsInInterval * v2.countOfNumsInInterval > feasibleNumberOfOps) fallback
+    else
+      val ys = elements(v2)
+      hull(for (x <- elements(v1); y <- ys) yield constant(op(x, y)))
+
+  private def divByZero(v1: NumericInterval[I], v2: NumericInterval[I]): Nothing =
+    f.fail(IntegerDivisionByZero, s"$v1 / $v2")
+
+  /**
+   * Lifts a division-like operation `op` that is only defined for divisors that do not contain zero:
+   * fails if the divisor is zero and may fail if the divisor contains zero.
+   */
+  private def withNonZeroDivisor(v1: NumericInterval[I], v2: NumericInterval[I])
+                                (op: (NumericInterval[I], NumericInterval[I]) => NumericInterval[I]): NumericInterval[I] =
+    withNonZeroDivisor(v1, v2, v2)(op)
+
+  /** Like the above, but computes `op` for the non-zero numbers of `divisor`, which contains zero iff `v2` does. */
+  private def withNonZeroDivisor(v1: NumericInterval[I], v2: NumericInterval[I], divisor: NumericInterval[I])
+                                (op: (NumericInterval[I], NumericInterval[I]) => NumericInterval[I]): NumericInterval[I] =
+    if (v2.low == zero && v2.high == zero)
+      divByZero(v1, v2)
+    else if (!v2.containsNum(zero))
+      op(v1, divisor)
+    else
+      joinWithFailure(hull(removeNum(divisor, zero).map(op(v1, _))))(divByZero(v1, v2))
+
+  private def bitIsOne(n: I, bit: I): Boolean = ops.bitAnd(n, bit) != zero
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Arithmetic
+
+  def integerLit(i: I): NumericInterval[I] = constant(i)
   def randomInteger(): NumericInterval[I] = top
 
-  def intervalToRange(x: NumericInterval[I]): ArrayBuffer[I] = boundary:
-    {
-    var i = x.low
-    val result = ArrayBuffer[I]()
-    while (true) {
-      result.append(i)
-      if (i == x.high) {
-        break(result)
-      }
-      i += one
-    }
-
-    throw IllegalStateException()
-  }
-
-  def toUnsigned(i: I): BigInt = boundary:
-    {
-    val signBitSetToOneAsUnsigned = BigInt(maxValue.toLong) + 1
-    if (i == minValue) {
-      break(signBitSetToOneAsUnsigned)
-    }
-
-    if (i < zero) {
-      signBitSetToOneAsUnsigned * 2 - i.toLong
-    } else {
-      i.toLong
-    }
-  }
-
-  def joinMultipleIntervals(intervals: Iterable[NumericInterval[I]])(using num: Numeric[I]): NumericInterval[I] =
-    if (NumericInterval.DEBUG_INTERVALS)
-      assert(intervals.nonEmpty)
-    intervals.tail.foldLeft(intervals.head) {
-      (joinedInterval, currentInterval) => NumericIntervalJoin(joinedInterval, currentInterval).get
-    }
-
-  def computeOpBruteForceIfFeasibleElseTake(unOp: I => I, v: NumericInterval[I], soundResult: NumericInterval[I]): NumericInterval[I] =
-    boundary:
-      val count = v.countOfNumsInInterval
-      if (count > feasibleNumberOfOps)
-        break(soundResult)
-
-      var lb = maxValue
-      var ub = minValue
-
-      val worstLb = soundResult.low
-      val worstUb = soundResult.high
-
-      var x = v.low
-      while (true) {    // quasi x <= v.high, but this does not detect the overflow if v.high == maxValue
-        val result = unOp(x)
-        lb = lb.min(result)
-        ub = ub.max(result)
-        if (lb <= worstLb && ub >= worstUb) {
-          if (NumericInterval.DEBUG_INTERVALS)
-            assert(lb == worstLb && ub == worstUb)
-          break(soundResult)
-        }
-        if (x == v.high) {
-          if (NumericInterval.DEBUG_INTERVALS)
-            assert(NumericIntervalOrdering.lteq(NumericInterval.safe(lb, ub), soundResult))
-          break(NumericInterval.safe(lb, ub))
-        }
-
-        x = ops.add(x, one)
-      }
-      throw IllegalStateException()
-
-
-  def computeOpBruteForceIfFeasibleElseTake(op: (I, I) => I,
-                                            v1: NumericInterval[I],
-                                            v2: NumericInterval[I],
-                                            soundResult: NumericInterval[I]
-                                           ): NumericInterval[I] = {
-
-    boundary: (ret: Label[NumericInterval[I]]) ?=>
-      if (v1.countOfNumsInInterval * v2.countOfNumsInInterval > feasibleNumberOfOps) {
-        soundResult
-      } else {
-        var lb = maxValue
-        var ub = minValue
-        val worstLb = soundResult.low
-        val worstUb = soundResult.high
-        var x = v1.low
-        while (true) { // quasi "while(x <= v1.high)", but this does not detect the overflow if v1.high == maxValue
-          var y = v2.low
-          boundary { (whl: Label[Unit]) ?=>
-            while (true) { // quasi "while(y <= v2.high)", but this does not detect the overflow if v2.high == maxValue
-              val result = op(x, y)
-              lb = lb.min(result)
-              ub = ub.max(result)
-              if (lb <= worstLb && ub >= worstUb) {
-                if (NumericInterval.DEBUG_INTERVALS)
-                  assert(lb == worstLb && ub == worstUb)
-                break(soundResult)(using ret)
-              }
-
-              if (x == v1.high && y == v2.high) {
-                if (NumericInterval.DEBUG_INTERVALS)
-                  assert(NumericIntervalOrdering.lteq(NumericInterval.safe(lb, ub), soundResult))
-                break(NumericInterval.safe(lb, ub))(using ret)
-              }
-              if (y == v2.high) break()(using whl)
-              y = ops.add(y, one)
-            }
-          }
-          x = ops.add(x, one)
-        }
-
-        throw IllegalStateException()
-      }
-  }
-
-  def computeOpBruteForceIfFeasibleElseTakeWithOneOperandFixed(op: I => NumericInterval[I], v: NumericInterval[I],
-                                                               soundResult: NumericInterval[I]
-                                                              ): NumericInterval[I] = {
-    boundary:
-      val count = v.countOfNumsInInterval
-      if (count > feasibleNumberOfOps)
-        break(soundResult)
-
-      var lb = maxValue
-      var ub = minValue
-
-      val worstLb = soundResult.low
-      val worstUb = soundResult.high
-
-      var x = v.low
-      while (true) {    // quasi x <= v.high, but this does not detect the overflow if v.high == maxValue
-        val result = op(x)
-        lb = lb.min(result.low)
-        ub = ub.max(result.high)
-        if (lb <= worstLb && ub >= worstUb) {
-          if (NumericInterval.DEBUG_INTERVALS)
-            assert(lb == worstLb && ub == worstUb)
-          break(soundResult)
-        }
-        if (x == v.high) {
-          if (NumericInterval.DEBUG_INTERVALS)
-            assert(NumericIntervalOrdering.lteq(NumericInterval.safe(lb, ub), soundResult))
-          break(NumericInterval.safe(lb, ub))
-        }
-        x = ops.add(x, one)
-      }
-      throw IllegalStateException()
-  }
-
-  def add(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = {
-    /*
-    // see Hacker's delight by Henry S. Warren, Jr., Chapter 4.2 (https://doc.lagout.org/security/Hackers%20Delight.pdf)
-
-    Fig. 4.2:
-    s = a + c;
-    t = v + d;
-    u = a & c & ~s & ~(v & d &~t);
-    v = ((a ^ c) | ~(a ^ s)) & (~v & ~d & t);
-    if ((u | v) < 0) {
-      s = 0x80000000;
-      t = 0x7FFFFFFF;}
-    */
-
+  def add(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // Overflow detection of Hacker's Delight by Henry S. Warren, Jr., Chapter 4.2, Fig. 4.2:
+    // If the lower or upper bounds overflow in different directions, the result is top; otherwise wrapping the
+    // bounds is precise.
     inline def not(i: I): I = ops.invertBits(i)
-    inline def and3(i1: I, i2: I, i3: I): I = ops.bitAnd(ops.bitAnd(i1, i2), i3)
-    inline def and4(i1: I, i2: I, i3: I, i4: I): I = ops.bitAnd(ops.bitAnd(ops.bitAnd(i1, i2), i3), i4)
+    inline def and(i1: I, i2: I): I = ops.bitAnd(i1, i2)
     inline def or(i1: I, i2: I): I = ops.bitOr(i1, i2)
     inline def xor(i1: I, i2: I): I = ops.bitXor(i1, i2)
 
     val NumericInterval(a, b) = v1
     val NumericInterval(c, d) = v2
+    val s = ops.add(a, c)
+    val t = ops.add(b, d)
+    val u = and(and(and(a, c), not(s)), not(and(and(b, d), not(t))))
+    val v = and(or(xor(a, c), not(xor(a, s))), and(and(not(b), not(d)), t))
+    if (or(u, v) < zero) top else iv(s, t)
 
-    var s = ops.add(a, c)
-    var t = ops.add(b, d)
+  def sub(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // v1 - v2 = v1 + (-v2), but -minValue = minValue, hence v2 = minValue is handled separately.
+    if (v2.low != minValue)
+      add(v1, iv(-v2.high, -v2.low))
+    else if (v2.high != minValue)
+      joinComputations(sub(v1, constant(minValue)))(sub(v1, iv(minValue + one, v2.high)))
+    else (strict.subStrict(v1.low, minValue), strict.subStrict(v1.high, minValue)) match
+      case (JOptionC.Some(l), JOptionC.Some(h)) => iv(l, h)  // no overflow
+      case (JOptionC.Some(_), _) => top                       // only v1.high - minValue overflows
+      case _ => iv(ops.sub(v1.low, minValue), ops.sub(v1.high, minValue)) // all results overflow
 
-    val u = and4(
-      a,
-      c,
-      not(s),
-      not(and3(b, d, not(t)))
-    )
-    val v = ops.bitAnd(
-      or(xor(a, c), not(xor(a, s))),
-      and3(not(b), not(d), t)
-    )
-
-    if (or(u, v) < zero) {
-      s = minValue
-      t = maxValue
-    }
-
-    NumericInterval.safe(s, t)
-  }
-
-  def sub(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = {
-    // We want to calculate v1 + (-1) * v2, but (-1) * minValue = minValue, so we have to manage this case by hand.
-    if (v2.low == minValue && v2.high == minValue) {
-      val lowResult = strict.subStrict(v1.low, minValue)
-      val highResult = strict.subStrict(v1.high, minValue)
-      (lowResult, highResult) match {
-        case (JOptionC.None(), h) =>
-          // every result will overflow in the positive direction
-          if (NumericInterval.DEBUG_INTERVALS)
-            assert(h == JOptionC.None())
-          NumericInterval.safe(ops.sub(v1.low, minValue), ops.sub(v1.high, minValue))
-        case (JOptionC.Some(_), JOptionC.None()) =>
-          // only v1.high - minValue overflows in the positive direction
-          top
-        case (JOptionC.Some(l), JOptionC.Some(h)) =>
-          // no result will overflow
-          NumericInterval.safe(l, h)
-        case _ =>
-          sys.error("I thought StrictIntegerOps would only return Some and None...")
-      }
-    } else if (v2.low == minValue) {
-      joinComputations(
-        sub(v1, NumericInterval.safe(minValue, minValue))
-      )(
-        sub(v1, NumericInterval.safe(minValue + one, v2.high))
-      )
-    } else {
-      add(v1, mul(v2, NumericInterval.safe(-one, -one)))
-    }
-  }
-
-  def mul(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = boundary:
-    val mulStrict = (i1: I, i2: I) => strict.mulStrict(i1, i2)
-      .getOrElse(break(top)) // imprecise! For I = Int: [Int.MaxValue, Int.MaxValue] * [2, 3] = [-2, Int.MaxValue - 2] != Top
-
-    // the following use of combineCross can be seen in Table 6 of "Complete Interval Arithmetic and its Implementation on the Computer" by Ulrich W. Kulisch
-    // https://www.math.kit.edu/ianm2/~kulisch/media/arjpkx.pdf
-
-
-    val resultImpreciseWhenOverflowing = v1.combineCross(v2, mulStrict)   // see Table 6 in https://www.math.kit.edu/ianm2/~kulisch/media/arjpkx.pdf
-    if (resultImpreciseWhenOverflowing.isTop)
-      computeOpBruteForceIfFeasibleElseTake(ops.mul, v1, v2, top)
-    else
-      resultImpreciseWhenOverflowing
+  def mul(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // Without overflows, the bounds of the product are products of the bounds, see Table 6 of "Complete Interval
+    // Arithmetic and its Implementation on the Computer" by Ulrich W. Kulisch
+    // (https://www.math.kit.edu/ianm2/~kulisch/media/arjpkx.pdf).
+    // With overflows, the result is imprecise, e.g., for I = Int: [MaxValue, MaxValue] * [2, 3] = [-2, MaxValue - 2].
+    val result = boundary[Option[NumericInterval[I]]]:
+      Some(v1.combineCross(v2, (x, y) => strict.mulStrict(x, y).getOrElse(break(None))))
+    result match
+      case Some(r) if r != top => r
+      case _ => bruteForceOrElse(v1, v2)(ops.mul)(top)
 
   def max(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
-    NumericInterval.safe(ops.max(v1.low, v2.low), ops.max(v1.high, v2.high))
+    iv(v1.low.max(v2.low), v1.high.max(v2.high))
 
   def min(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
-    NumericInterval.safe(ops.min(v1.low, v2.low), ops.min(v1.high, v2.high))
-
+    iv(v1.low.min(v2.low), v1.high.min(v2.high))
 
   def absolute(v: NumericInterval[I]): NumericInterval[I] =
-    if (v.low == minValue) { // abs(minValue) = minValue * (-1) = minValue in Scala, C++, Java
-      NumericInterval.safe(minValue, v.high.abs)
-    } else if (v.low < zero) {
-      if (v.high < zero) {
-        // neg, neg
-        NumericInterval.safe(v.high.abs, v.low.abs)
-      } else {
-        // neg, pos
-        NumericInterval.safe(zero, v.low.abs.max(v.high))
-      }
-    } else {
-      // pos, pos
+    if (v.low >= zero)
       v
+    else if (v.low == minValue)
+      // abs(minValue) = minValue and abs(minValue + 1) = maxValue
+      if (v.high == minValue) v else top
+    else if (v.high < zero)
+      iv(-v.high, -v.low)
+    else
+      iv(zero, (-v.low).max(v.high))
+
+  def div(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    withNonZeroDivisor(v1, v2) { (dividend, divisor) =>
+      // Without overflows, the bounds of the quotient are quotients of the bounds, see Table 7 of Kulisch (see mul).
+      // The only overflow is minValue / -1 = minValue, hence both are handled separately.
+      if (dividend.low == minValue && divisor.high == -one)
+        val dividends = constant(minValue) :: removeNum(dividend, minValue)
+        val divisors = constant(-one) :: removeNum(divisor, -one)
+        hull(for (x <- dividends; y <- divisors) yield x.combineCross(y, ops.div))
+      else
+        dividend.combineCross(divisor, ops.div)
     }
 
-  private inline def divByZero(v1: NumericInterval[I], v2: NumericInterval[I]) = f.fail(IntegerDivisionByZero, s"$v1 / $v2")
-
-  private def divWith(f: (I, I) => I, v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = boundary:
-    def divWithDivisorNotContainingZero(b1: NumericInterval[I], b2: NumericInterval[I]): NumericInterval[I] = {
-      // the use of combineCross in divWithoutOverflowsAndDivisorNeqZero is legitimated by Table 7 of "Complete Interval Arithmetic and its Implementation on the Computer" by Ulrich W. Kulisch
-      // https://www.math.kit.edu/ianm2/~kulisch/media/arjpkx.pdf
-
-      // minValue / (-1) = minValue, therefore combineCross does not work if (-1 is an interval limit of v2 && minValue is an interval limit of v1)
-      // In this case we join the results of combineCross( { v1\{minValue}, minValue } x { v2\{-1}, -1} )
-      if (b1.low == minValue && b2.high == -one) {
-        val newB1 = NumericInterval.safe(minValue, minValue) :: deleteNumFromInterval(b1, minValue)
-        val newB2 = NumericInterval.safe(-one, -one) :: deleteNumFromInterval(b2, -one)
-        joinMultipleIntervals(
-          newB1.flatMap(x => newB2.map(y => x.combineCross(y, f)))
-        )
-      } else {
-        b1.combineCross(b2, f)
-      }
+  def divUnsigned(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    withNonZeroDivisor(v1, v2) { (x, y) =>
+      // Let n = numBits. Negative numbers as signed are numbers >= 2^(n-1) as unsigned.
+      val results = ListBuffer[NumericInterval[I]]()
+      if (y.containsNum(one))
+        results += x // x / 1 = x
+      for (yNeg <- y.negativePart)
+        // y >= 2^(n-1) as unsigned: x / y = 1 if x >= y as unsigned (<=> y <= x < 0 as signed) and 0 otherwise
+        val xNeg = x.negativePart
+        if (xNeg.exists(_.high >= yNeg.low))
+          results += constant(one)
+        if (x.nonNegativePart.nonEmpty || xNeg.exists(_.low < yNeg.high))
+          results += constant(zero)
+      for (yGeq2 <- y.positivePart.flatMap(removeNum(_, one).headOption))
+        // y >= 2: the quotient is monotonically increasing in x and decreasing in y within each sign of x
+        if (x.containsNum(zero))
+          results += constant(zero)
+        for (part <- x.negativePart ++ x.positivePart)
+          results += iv(ops.divUnsigned(part.low, yGeq2.high), ops.divUnsigned(part.high, yGeq2.low))
+      hull(results)
     }
 
-    if (v2.low == zero && v2.high == zero)
-      break(divByZero(v1, v2))
+  /** `-|v|`, which does not overflow in contrast to `|v|`. */
+  private def negativeAbsolute(v: NumericInterval[I]): NumericInterval[I] =
+    if (v.low >= zero) iv(-v.high, -v.low)
+    else if (v.high <= zero) v
+    else iv(v.low.min(-v.high), zero)
 
-    if (!v2.containsNum(zero)) {
-      divWithDivisorNotContainingZero(v1, v2)
-    } else {
-      val v2sWithoutZero = deleteNumFromInterval(v2, zero)
-
-      joinWithFailure(
-        joinMultipleIntervals(
-          v2sWithoutZero.map(currentV2 =>
-            divWithDivisorNotContainingZero(v1, currentV2)
-          )
-        )
-      )(divByZero(v1, v2))
+  def remainder(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // a % n has the following properties:
+    // i)   a % n >= 0 if a >= 0 and a % n <= 0 if a < 0.
+    // ii)  a % n = a % (-n). This also holds for minValue, although -minValue is not representable.
+    // iii) |a % n| <= |a|
+    // iv)  |a % n| <= |n| - 1
+    // Using ii), we reduce the computation to divisors in [minValue, -1], because |minValue| is not representable.
+    // Mapping the whole divisor to -|n| before removing zero is more precise than splitting it by sign first.
+    withNonZeroDivisor(v1, v2, negativeAbsolute(v2)) { (dividend, negativeDivisor) =>
+      hull(
+        dividend.nonPositivePart.map(remainderNonPositiveDividend(_, negativeDivisor)) ++
+        dividend.positivePart.map { a =>
+          // a % n = -((-a) % n) by i) and ii)
+          val r = remainderNonPositiveDividend(iv(-a.high, -a.low), negativeDivisor)
+          iv(-r.high, -r.low)
+        }
+      )
     }
 
-  def div(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = divWith(ops.div, v1, v2)
+  /** Remainder for a dividend `b` in [minValue, 0] and a divisor `m` in [minValue, -1]. */
+  private def remainderNonPositiveDividend(dividend: NumericInterval[I], divisor: NumericInterval[I]): NumericInterval[I] =
+    val NumericInterval(b1, b2) = dividend
+    val NumericInterval(m1, m2) = divisor
+    debugAssert(b2 <= zero && m2 < zero)
+    // The comments argue about [a1, a2] % [n1, n2] with [a1, a2] = [-b2, -b1] and [n1, n2] = [-m2, -m1],
+    // i.e., the absolute values of the dividend and divisor.
+    if (m2 < b1)
+      // a2 < n1: a % n = a
+      dividend
+    else if (m1 < b1)
+      // n1 <= a2 < n2: result = [0, a2] = [a2 % a2, a2 % n2], which is precise by iii)
+      iv(b1, zero)
+    else if (b1 == b2 && b1 == m1)
+      // a1 == a2 == n2: n2 % (n2 - i) = i for i < n2/2, and n2 % (n2 - i) <= n2/2 otherwise by iv),
+      // hence result = [0, min(n2 - n1, n2/2 - 1)] if n2 is even and [0, min(n2 - n1, floor(n2/2))] if n2 is odd.
+      val halfN2 = ops.div(m1, two)
+      val bound = if (ops.remainder(m1, two) == zero) halfN2 + one else halfN2
+      iv((m1 - m2).max(bound), zero)
+    else
+      // result = [0, n2 - 1], which is precise if all residues are taken (a2 - a1 + 1 >= n2), if a2 == n2 and a1 != a2,
+      // and if a1 < n2 < a2. Only if n2 <= a1 and a2 - a1 + 1 < n2, we try to be more precise.
+      val sound = iv(m1 + one, zero)
+      if (m1 >= b2 && -(b2 - b1 + one) > m1)
+        bruteForceOrElse(divisor)(remainderWithConstantDivisor(dividend, _))(sound)
+      else
+        sound
 
-  def divUnsigned(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = boundary:
-    if (v2.low == zero && v2.high == zero) {
-      break(divByZero(v1, v2))
-    }
-
-    val possibleResults = ArrayBuffer[NumericInterval[I]]()   // elements will be joined in the end
-    if (v2.containsNum(one)) {
-      // v1 / 1 = v1
-      possibleResults.append(v1)
-    }
-
-    val decomp1 = v1.getDecomposition
-    val decomp2 = v2.getDecomposition
-    // let v := numBits
-    if (decomp2.lessZero.nonEmpty) {
-      // let y < 0 as signed (=> y >= 2^(v-1) as unsigned)
-      // x / y = 1 if x >= y as unsigned (<=> y <= x < 0 as signed)
-      //       = 0 if x < y as unsigned (<=> x >= 0 || 0 > x < y as signed)
-      val y_lt0 = decomp2.lessZero.get
-      val x_lt0 = decomp1.lessZero
-      if (x_lt0.nonEmpty && x_lt0.get.high >= y_lt0.low) {
-        possibleResults.append(NumericInterval.safe(one, one))
-      }
-      val x_geq0 = decomp1.geqZero
-      if (x_geq0.nonEmpty || (x_lt0.nonEmpty && x_lt0.get.low < y_lt0.high)) {
-        possibleResults.append(NumericInterval.safe(zero, zero))
-      }
-    }
-    val y_geq2Option = decomp2.greaterZero.flatMap(gt0 =>   // get interval of all y \in v2 with y >= 2
-      deleteNumFromInterval(gt0, one) match
-        case Nil => None
-        case List(geq2) =>
-          Some(geq2)
-        case _ => throw IllegalStateException(s"$gt0 - {1} with $gt0 >= 1 should result in one interval")
-    )
-
-    if (y_geq2Option.nonEmpty) {
-      // let y >= 2 as signed
-      // then 0 <= x / y < 2^(v-1)
-
-      val y_geq2 = y_geq2Option.get
-      if (decomp1.hasZero) {
-        // 0 / y = 0
-        possibleResults.append(NumericInterval.safe(zero, zero))
-      }
-      if (decomp1.lessZero.nonEmpty) {
-        // let x < 0 as signed (<=> x >= 2^(v-1) as unsigned)
-
-        // x1 <= x2 < 0 as signed <=> 2^(v-1) <= x1 <= x2 as unsigned.
-        // Thus _/_ is monotonically increasing in its first argument
-        // and monotonically decreasing in its second argument for the current domain.
-        // Hence, the result is the following:
-        val x_lt0 = decomp1.lessZero.get
-        possibleResults.append(NumericInterval.safe(
-          ops.divUnsigned(x_lt0.low, y_geq2.high),
-          ops.divUnsigned(x_lt0.high, y_geq2.low),
-        ))
-      }
-      if (decomp1.greaterZero.nonEmpty) {
-        // let x > 0 as signed (<=> 0 < x < 2^(v-1) as unsigned)
-
-        // 0 < x1 <= x2 as signed <=> 0 < x1 <= x2 < 2^(v-1) as unsigned.
-        // Thus _/_ is monotonically increasing in its first argument
-        // and monotonically decreasing in its second argument for the current domain.
-        // Hence, the result is the following:
-        val x_gt0 = decomp1.greaterZero.get
-        possibleResults.append(NumericInterval.safe(
-          ops.divUnsigned(x_gt0.low, y_geq2.high),
-          ops.divUnsigned(x_gt0.high, y_geq2.low),
-        ))
-      }
-    }
-
-    if (NumericInterval.DEBUG_INTERVALS)
-      assert(possibleResults.nonEmpty, s"$v1 $v2       $y_geq2Option")
-    val result = joinMultipleIntervals(possibleResults)
-    if (v2.containsNum(zero)) {
-      joinWithFailure(result)(divByZero(v1, v2))
-    } else {
-      result
-    }
-
-
-  def modulo(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
-    // a mod n has result in [0, |n| - 1]. Thus most imprecise result is NumericInterval.safe(zero, maxValue)
-
-    // if [a1, a2] \subseteq [0, maxValue]: result = a rem n
-    // else if [-1, 0] \in [a1, a2]: result = [0, |n| - 1]   // mind n1 = minValue when calculating |n|. Also maybe divByZero if 0 \in n
-    // else
-    //    => [a1, a2] \subseteq [minValue, -2]
-    //    let [r1, r2] := [a1, a2] rem [n1, n2]
-    //    sound bc:
-    //    result = [0, min(r2 + |n|, |n| - 1)]   // imprecise but sound!
-    //      for v < 0: v mod m = (v rem m) + m <= r2 + |n|
-    //       otherwise 0 mod m = 0
-    //    "<=" not tight in [-3, -3] mod [2, 5]:
-    //    [-3, -3] rem [2, 5] = [-3, 0]
-    //    [-3, -3] mod [2, 5] = [0, 2] = [-3 mod 3, -3 mod 5]
-    //    min(r2 + |n|, |n| - 1) = 4 in this example
-    val NumericInterval(a1, a2) = v1
-    val NumericInterval(n1, n2) = v2
-
-    if (a1 >= zero) {
-      remainder(v1, v2)
-    } else {
-      val nAbsMinusOne = if (n1 == minValue) maxValue else n1.abs.max(n2.abs)
-      val nContainsZero = v2.containsNum(zero)
-      if (a1 <= -one && a2 >= zero) {
-        val result = NumericInterval.safe(zero, nAbsMinusOne)
-        if (nContainsZero)
-          joinWithFailure(result)(divByZero(v1, v2))
-        else
-          result
-      } else {
-        val remRes = remainder(v1, v2)
-
-        if (NumericInterval.DEBUG_INTERVALS)
-          assert(remRes.high <= zero && remRes.low > minValue)
-        val high = if (remRes == zero) nAbsMinusOne else (remRes.high + nAbsMinusOne) + one // nAbsMinusOne + one might be maxValue + 1
-        val result = computeOpBruteForceIfFeasibleElseTake(ops.modulo, v1, v2, NumericInterval.safe(zero, high))
-        if (nContainsZero)
-          joinWithFailure(result)(divByZero(v1, v2))
-        else
-          result
-      }
-    }
-
-
-
-  private def negativeAbsolute(v: NumericInterval[I]): NumericInterval[I] = {
-    if (v.high >= zero) {
-      if (v.low >= zero) {
-        // > 0, > 0
-        NumericInterval.safe(ops.mul(v.high, -one), ops.mul(v.low, -one))
-      } else {
-        // < 0, >= 0
-        NumericInterval.safe(v.low.min(ops.mul(v.high, -one)), zero)
-      }
-    } else {
-      // <= 0, <= 0
-      v
-    }
-  }
-
-  private def remainderWithConstDivisor(dividend: NumericInterval[I], divisor: I): NumericInterval[I] = {
-    if (NumericInterval.DEBUG_INTERVALS)
-      assert(dividend.high <= zero && dividend.low <= dividend.high)
-    val negativeDivisor = if (divisor < zero) divisor else (-one) * divisor
-    val positiveDivisor = BigInt.long2bigInt(divisor.toLong) * (-1)
-    if (dividend.countOfNumsInInterval >= positiveDivisor) {
-      NumericInterval.safe(negativeDivisor + one, zero)
-    } else {
+  /** Remainder for a dividend in [minValue, 0] and a constant divisor < 0. */
+  private def remainderWithConstantDivisor(dividend: NumericInterval[I], divisor: I): NumericInterval[I] =
+    debugAssert(dividend.high <= zero && divisor < zero)
+    val all = iv(divisor + one, zero)
+    if (dividend.countOfNumsInInterval >= -BigInt(divisor.toLong))
+      all // all residues are taken
+    else
       val remOfLow = ops.remainder(dividend.low, divisor)
       val remOfHigh = ops.remainder(dividend.high, divisor)
-      if (remOfLow <= remOfHigh) {
-        NumericInterval.safe(remOfLow, remOfHigh)
-      } else {
-        NumericInterval.safe(negativeDivisor + one, zero)
-      }
-    }
-  }
+      if (remOfLow <= remOfHigh) iv(remOfLow, remOfHigh) else all
 
-  def remainder(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = {
-    // computes a % n with the following properties:
-    // i) a % n >= 0 if a >= 0; a % n <= 0 if a < 0.
-    // ii) a % n = a % (-n). This also holds for minValue, although -minValue is not an element of I (actually -minValue = minValue = minValue.abs)
-    // iii) |a % n| <= a
-    // iv) |a % n| <= n-1
+  def remainderUnsigned(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // TODO: more precise implementation akin to the signed remainder
+    sub(v1, mul(divUnsigned(v1, v2), v2))
 
-
-    // We reduce the calculation to a % n with a \subseteq [minValue, 0] and n \subseteq [minValue, -1].
-    // Of course it would be nicer to reduce it to positive values, but the problem is that our representation of I
-    // assumes that Top = [minValue, maxValue] = [-maxValue - 1, maxValue]
-    // Thus abs(minValue) = minValue and there is no positive representation for this number.
-
-    def remainderNegativeDividendAndDivisor(dividend: NumericInterval[I], divisor: NumericInterval[I]): NumericInterval[I] = {
-      inline def isEven(n: I): Boolean = ops.modulo(n, num.fromInt(2)) == zero
-
-      val NumericInterval(b1, b2) = dividend
-      val NumericInterval(m1, m2) = divisor
-      if (NumericInterval.DEBUG_INTERVALS) {
-        assert(b2 <= zero && b1 <= b2)
-        assert(m2 < zero && m1 <= m2)
-      }
-
-      // The proofs in the comments are for [a1, a2] % [n1, n2] with [a1, a2] = [-v2, -v1] = |[v1, v2]| and [n1, n2] = [-m2, -m1] = |[m1, m2]|
-      // so that we only have to deal with non negative numbers in the proofs.
-
-      // [a1, a2] % [n1, n2] \subseteq [0, maxValue] bc of asserts
-
-      // if divisorContainedMinValue, then the first three cases handle situation correctly
-      if (m2 < b1)
-      // a2 < n1
-      // a % n = a for all a \in [a1, a2], n \in [n1, n2]
-      // => result = NumericInterval.safe(a1, a2)
-        NumericInterval.safe(b1, b2)
-      else if (m1 < b1) // && m2 >= v1
-      // a2 < n2 && n1 <= a2
-      // result = [0, a2] = [a2 % a2, a2 % n2]. result cant be bigger than a2 bc of iii)
-        NumericInterval.safe(b1, zero)
-      else if (b1 == b2 && b1 == m1 && isEven(m1))
-      // a1 == a2 && a2 == m2 && isEven(n2)
-      // result = [0, min(n2-n1, n2/2 - 1)]
-      // n2 % (n2 - i) = i for i \in {0, 1, ..., n2/2 - 1},
-      // bc n2 = 1*(n2 - i) + i and n2 - i >= n2/2 + 1 > i.
-      // n2 % (n2 - i) <= n2/2 - 1 for i >= n2/2, bc. n2 - i <= n2/2 and iv)
-        NumericInterval.safe(ops.max(m1 - m2, ops.div(m1, num.fromInt(2)) + one), zero)
-      else if (b1 == b2 && b1 == m1) // && isOdd(m1)
-      // a1 == a2 && a2 == n2 && isOdd(n2)
-      // result = [0, min(n2-n1, floor(n2/2))]
-      // n2 % (n2 - i) = i for i \in {0, 1, ..., floor(n2/2)},
-      // bc n2 = 1*(n2 - i) + i and n2 - i >= ceil(n2/2) > i.
-      // n2 % (n2 - i) <= floor(n2/2) for i > ceil(n2/2), bc. n2 - i <= floor(n2/2) and iv)
-        NumericInterval.safe(ops.max(m1 - m2, ops.div(m1, num.fromInt(2))), zero)
-      else
-      // returned result is [0, n2-1] in this case. In the following cases this is precise:
-      // if (a2 - a1 + 1 >= n2) (#[a1, a2] >= n2 - 1  => All values are of Z/(n2)Z are taken)
-      // if (a2 == n2 && a1 != a2)
-      //    result = [0, a2-1] = [a2 % n2, (a2-1) % n2]. result cant be bigger than a2-1 = n2-1 bc of iv)
-      // if (a1 < n2 < a2)
-      //    result = [0, n2 - 1] = [n2 % n2, (n2-1) % n2]. result cant be bigger than n2-1 bc of iv)
-      // The only imprecise case is n2 <= a1 && a2-a1+1 < n2
-        if (m1 >= b2 && ops.mul(b2 - b1 + one, -one) > m1)
-          computeOpBruteForceIfFeasibleElseTakeWithOneOperandFixed(remainderWithConstDivisor(dividend, _), divisor, NumericInterval.safe(m1 + one, zero))
-        else
-          NumericInterval.safe(m1 + one, zero)
-    }
-
-    def remainderPositiveDividendAndNegativeDivisor(dividend: NumericInterval[I], divisor: NumericInterval[I]): NumericInterval[I] = {
-      if (NumericInterval.DEBUG_INTERVALS) {
-        assert(dividend.low >= one && dividend.low <= dividend.high)
-        assert(divisor.high <= -one && divisor.low <= divisor.high)
-      }
-
-      val negativeDividend: NumericInterval[I] = NumericInterval.safe(ops.mul(dividend.high, -one), ops.mul(dividend.low, -one))
-      // using ii):
-      mul(constant(num.fromInt(-1)), remainderNegativeDividendAndDivisor(negativeDividend, divisor))
-    }
-
-    def remainderNegativeDivisor(dividend: NumericInterval[I], divisor: NumericInterval[I]): NumericInterval[I] = {
-      if (NumericInterval.DEBUG_INTERVALS)
-        assert(divisor.high < zero && divisor.low <= divisor.high)
-
-      val decomp = dividend.getDecomposition
-      val possibleResults = ArrayBuffer[NumericInterval[I]]()
-
-      if (decomp.leqZero.nonEmpty)
-        possibleResults.append(remainderNegativeDividendAndDivisor(decomp.leqZero.get, divisor))
-
-      if (decomp.greaterZero.nonEmpty)
-        possibleResults.append(remainderPositiveDividendAndNegativeDivisor(decomp.greaterZero.get, divisor))
-
-      joinMultipleIntervals(possibleResults)
-    }
-    val dividend = v1
-    val divisorAbs = negativeAbsolute(v2) // see ii)
-
-    val decompDivisor = divisorAbs.getDecomposition
-    (decompDivisor.lessZero, decompDivisor.hasZero) match {
-      case (None, true) => divByZero(v1, v2)
-      case (None, false) => throw IllegalStateException("negative abs of divisor cannot be > 0")
-      case (Some(negativeDivisor), hasZero) =>
-        val result = remainderNegativeDivisor(dividend, negativeDivisor)
-        if (hasZero)
-          joinWithFailure(result)(divByZero(v1, v2))
-        else
-          result
-    }
-  }
-
-  def remainderUnsigned(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = {
-    // TODO optimize aking to singed remainder
-    val q = divUnsigned(v1, v2)
-    val r = sub(v1, mul(q, v2))
-    r
-  }
-
-  def gcd(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = {
-    computeOpBruteForceIfFeasibleElseTake(ops.gcd, v1, v2,
-      top // the current implementation of ConcreteIntOps yields gcd(minValue, minValue) = minValue
-    )
-  }
-
-  // see Hacker's delight by Henry S. Warren, Jr., Chapter 4.3 (https://doc.lagout.org/security/Hackers%20Delight.pdf)
-  def bitAnd(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
-    // use of DeMorgan-Rules as explained in Hacker's Delight
-    invertBits(bitOr(NumericInterval.safe(
-      ops.invertBits(v1.high),
-      ops.invertBits(v1.low)), NumericInterval.safe(
-      ops.invertBits(v2.high),
-      ops.invertBits(v2.low)
-    )))
-
-  private def bitIsOne(num: I, numWithOneNonZeroBit: I): Boolean = ops.bitAnd(num, numWithOneNonZeroBit) != zero
-
-  // see Hacker's delight by Henry S. Warren, Jr., Chapter 4.3 (https://doc.lagout.org/security/Hackers%20Delight.pdf)
-  def bitOr(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
-    def minOr(a: I, b: I, c: I, d: I): I = boundary:
-      // see Fig. 4.3
-      var m = numWithHighestBitSetToOne
-      while (m != zero) {
-        if (!bitIsOne(a, m) && bitIsOne(c, m)) {
-          val temp = ops.bitAnd(ops.bitOr(a, m), -m)
-          if (temp <= b)
-            break(ops.bitOr(temp, c))
-        } else if (bitIsOne(a, m) && !bitIsOne(c, m)) {
-          val temp = ops.bitAnd(ops.bitOr(c, m), -m)
-          if (temp <= d)
-            break(ops.bitOr(a, temp))
+  def modulo(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // a mod n = a % n if a % n >= 0, and a % n + |n| otherwise. Thus, a mod n is in [0, |n| - 1].
+    withNonZeroDivisor(v1, v2) { (dividend, divisor) =>
+      // the divisor does not contain zero, hence it is either positive or negative
+      val (minAbs, maxAbsMinusOne) =
+        if (divisor.low > zero) (divisor.low, divisor.high - one)
+        else (-divisor.high, -(divisor.low + one)) // -(minValue + 1) = maxValue
+      hull(
+        dividend.nonNegativePart.map(remainder(_, divisor)) ++
+        dividend.negativePart.map { a =>
+          val r = remainder(a, divisor) // in [-(|n| - 1), 0]
+          val sound =
+            if (r.low == zero) constant(zero)
+            else if (r.high < zero)
+              // a % n < 0, hence a mod n = a % n + |n| in [max(1, r1 + min|n|), r2 + max|n|]
+              iv(one.max(r.low + minAbs), r.high + one + maxAbsMinusOne)
+            else iv(zero, maxAbsMinusOne)
+          bruteForceOrElse(a, divisor)(ops.modulo)(sound)
         }
-        m = ops.shiftRightUnsigned(m, one)
-      }
-      ops.bitOr(a, c)
-
-    def maxOr(a: I, b: I, c: I, d: I): I = boundary:
-      // see Fig. 4.4
-      var m = numWithHighestBitSetToOne
-      while (m != zero) {
-        if (bitIsOne(b, m) && bitIsOne(d, m)) {
-          var temp = ops.bitOr(b - m, m - one)
-          if (temp >= a)
-            break(ops.bitOr(temp, d))
-
-          temp = ops.bitOr(d - m, m - one)
-          if (temp >= c)
-            break(ops.bitOr(b, temp))
-        }
-        m = ops.shiftRightUnsigned(m, one)
-      }
-      ops.bitOr(b, d)
-
-    val a = v1.low
-    val b = v1.high
-    val c = v2.low
-    val d = v2.high
-
-    // following match of indicatorForSignsOfABCD corresponds to Table 4.1
-    var indicatorForSignsOfABCD = 0
-    if (d >= zero) indicatorForSignsOfABCD |= 1
-    if (c >= zero) indicatorForSignsOfABCD |= 2
-    if (b >= zero) indicatorForSignsOfABCD |= 4
-    if (a >= zero) indicatorForSignsOfABCD |= 8
-
-    indicatorForSignsOfABCD match
-      case 0 | 3 | 12 | 15 => NumericInterval.safe(minOr(a, b, c, d), maxOr(a, b, c, d))
-      case 1 => NumericInterval.safe(a                , -one)
-      case 4 => NumericInterval.safe(c                , -one)
-      case 5 => NumericInterval.safe(ops.min(a, c), maxOr(zero, b, zero, d))
-      case 7 => NumericInterval.safe(minOr(a, -one, c, d), maxOr(zero, b, c, d))
-      case 13 => NumericInterval.safe(minOr(a, b, c, -one), maxOr(a, b, zero, d))
-
-  def bitXor(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] = {
-    // see Hacker's delight by Henry S. Warren, Jr., Chapter 4.3 (https://doc.lagout.org/security/Hackers%20Delight.pdf)
-
-    // for minXorValueForPosInterval and maxXorValueForPosInterval see the text and code image right above the section "Signed Bounds".
-    // minXorValueForPosInterval and maxXorValueForPosInterval only work for positive numbers as pointed out in the section "Signed Bounds".
-    def minXorValueForPosInterval(b1: NumericInterval[I], b2: NumericInterval[I]): I = {
-      var a = b1.low
-      val b = b1.high
-      var c = b2.low
-      val d = b2.high
-      var m = numWithHighestBitSetToOne
-      while (m != zero) {
-        if (!bitIsOne(a, m) && bitIsOne(c, m)) {
-          val temp = ops.bitAnd(ops.bitOr(a, m), -m)
-          if (temp <= b)
-            a = temp
-        } else if (bitIsOne(a, m) && !bitIsOne(c, m)) {
-          val temp = ops.bitAnd(ops.bitOr(c, m), -m)
-          if (temp <= d)
-            c = temp
-        }
-        m = ops.shiftRightUnsigned(m, one)
-      }
-      ops.bitXor(a, c)
-    }
-
-    def maxXorValueForPosInterval(b1: NumericInterval[I], b2: NumericInterval[I]): I = {
-      val a = b1.low
-      var b = b1.high
-      val c = b2.low
-      var d = b2.high
-      var m = numWithHighestBitSetToOne
-      while (m != zero) {
-        if (bitIsOne(b, m) && bitIsOne(d, m)) {
-          var temp = ops.bitOr(b - m, m - one)
-          if (temp >= a) {
-            b = temp
-          } else {
-            temp = ops.bitOr(d - m, m - one)
-            if (temp >= c) d = temp
-          }
-        }
-        m = ops.shiftRightUnsigned(m, one)
-      }
-      ops.bitXor(b, d)
-    }
-
-    val decomp1 = v1.getDecomposition
-    val decomp2 = v2.getDecomposition
-
-    val geq1 = decomp1.geqZero
-    val geq2 = decomp2.geqZero
-
-    val flipSignBit: NumericInterval[I] => NumericInterval[I] = _.map(ops.bitXor(_, signBit))
-    val lt1WithoutSign: Option[NumericInterval[I]] = decomp1.lessZero.map(i => flipSignBit(i))
-    val lt2WithoutSign: Option[NumericInterval[I]] = decomp2.lessZero.map(i => flipSignBit(i))
-
-    val results: ArrayBuffer[NumericInterval[I]] = ArrayBuffer()
-
-    val xorForPosIntervals = (b1: NumericInterval[I], b2: NumericInterval[I]) => NumericInterval.safe(minXorValueForPosInterval(b1, b2), maxXorValueForPosInterval(b1, b2))
-
-    if (geq1.nonEmpty && geq2.nonEmpty)
-      results.append(xorForPosIntervals(geq1.get, geq2.get))
-    if (lt1WithoutSign.nonEmpty && lt2WithoutSign.nonEmpty)
-      results.append(xorForPosIntervals(lt1WithoutSign.get, lt2WithoutSign.get))
-    if (lt1WithoutSign.nonEmpty && geq2.nonEmpty)
-      results.append(
-        flipSignBit(
-          xorForPosIntervals(lt1WithoutSign.get, geq2.get)
-        )
       )
-    if (geq1.nonEmpty && lt2WithoutSign.nonEmpty)
-      results.append(
-        flipSignBit(
-          xorForPosIntervals(geq1.get, lt2WithoutSign.get)
-        )
-      )
-    joinMultipleIntervals(results)
-  }
-
-  private inline def mapBounded[A](v: NumericInterval[I], mapFun: I => I): NumericInterval[I] = NumericInterval.safe(mapFun(v.low), mapFun(v.high))
-
-  def shiftLeft(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] = {
-    // it holds shiftLeft(v, s) = shiftLeft(v, s') if s mod numBits == s' mod numBits
-
-    def shiftLeftWithPreprocessedShift(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] = {
-      // shift is preprocessed like this:
-      if (NumericInterval.DEBUG_INTERVALS)
-        assert(shift.low > -numBits && shift.high < numBits && shift.countOfNumsInInterval <= numBits.toLong)
-      val vCount = v.countOfNumsInInterval
-
-      def resultForConstantShift(shift: I): NumericInterval[I] = boundary:
-        if (NumericInterval.DEBUG_INTERVALS)
-          assert(shift >= zero && shift < numBits)
-        if (shift == zero)
-          break(v)
-
-        val firstBitShiftedOut = ops.shiftLeft(one, numBits - shift)    // rightmost bit which will overflow by the shift
-        val allBitsThatWontVanishSetToOne = firstBitShiftedOut - one
-        val intervalsOfNotVanishedBits: List[NumericInterval[I]] = // all values that can appear when setting the bits to zero that overflow by the shift.
-          if (vCount >= toUnsigned(firstBitShiftedOut)) {
-            // all values are possible
-            List(NumericInterval.safe(zero, allBitsThatWontVanishSetToOne))
-          } else {
-            val lowNotVanishingBits = ops.bitAnd(v.low, allBitsThatWontVanishSetToOne)
-            val highNotVanishingBits = ops.bitAnd(v.high, allBitsThatWontVanishSetToOne)
-            if (lowNotVanishingBits <= highNotVanishingBits) {
-              List(NumericInterval.safe(lowNotVanishingBits, highNotVanishingBits))
-            } else {
-              // e.g. v = [0110, 1010] and firstBitShiftedOut = 1000. Then we must return
-              // [110, 111] for the numbers < 1000 and [000, 010] for the numbers > 1000
-              List(NumericInterval.safe(lowNotVanishingBits, allBitsThatWontVanishSetToOne), NumericInterval.safe(zero, highNotVanishingBits))
-            }
-          }
-
-        val shiftByShift = ops.shiftLeft(_, shift)
-        val bitThatWillBeSignBit = ops.shiftRightUnsigned(firstBitShiftedOut, one)
-        // when we shift each interval [l, h] of intervalsOfNotVanishedBits, we get the correct result, if the numbers were unsigned.
-        // So we (only) have to consider the case when the sign bit of shift(h) is 1 and the sign bit of shift(l) is 0.
-        joinMultipleIntervals(
-          intervalsOfNotVanishedBits.map { v =>
-            if ((v.low >= bitThatWillBeSignBit) == (v.high >= bitThatWillBeSignBit)) {
-              NumericInterval.safe(shiftByShift(v.low), shiftByShift(v.high))
-            } else {
-              // now shift(v.low) >= 0 and shift(v.high) < 0.
-              // Thus 10000...0 = minValue is a possible result and also
-              // 01...10...0 is also in the interval where the number of ones is (#bits that don't vanish - 1). This is
-              // the max value that can be achieved by a shiftLeft(_, shift). We compute it like this:
-              // shift(allBitsThatWontVanishSetToOne) = 11...10...0, so we only have to remove the sign bit.
-              NumericInterval.safe(minValue, ops.bitAnd(maxValue, shiftByShift(allBitsThatWontVanishSetToOne)))
-            }
-          }
-        )
-
-
-      joinMultipleIntervals(intervalToRange(shift).map { s =>
-        val sAsPositive = if (s < zero) s + numBits else s
-        val result = resultForConstantShift(sAsPositive)
-        result
-      })
     }
 
-    val countOfOriginalShift = shift.countOfNumsInInterval
+  def gcd(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // ConcreteIntOps yields gcd(minValue, minValue) = minValue, hence the fallback is top.
+    bruteForceOrElse(v1, v2)(ops.gcd)(top)
 
-    val sh: NumericInterval[I] =    // sh \subseteq [-numBits + 1, numBits - 1]
-      if (countOfOriginalShift < numBits.toLong) {
-        val remOfLow = ops.modulo(shift.low, numBits)
-        val remOfHigh = ops.modulo(shift.high, numBits)
-        if (remOfLow <= remOfHigh)
-          NumericInterval.safe(remOfLow, remOfHigh)
-        else
-          NumericInterval.safe(remOfLow - numBits, remOfHigh)
-      } else {
-        bitAnd(shift, NumericInterval.safe(numBits - one, numBits - one))   // shift % numBits
-      }
-    shiftLeftWithPreprocessedShift(v, sh)
-  }
-
-  private inline def shiftRightOfPositiveNumberAndShiftBetween0AndNumBits(v: NumericInterval[I], shiftLtNumBits: NumericInterval[I]): NumericInterval[I] = {
-    if (NumericInterval.DEBUG_INTERVALS)
-      assert(v.low >= zero && shiftLtNumBits.low >= zero && shiftLtNumBits.high < numBits)
-    // for v >= 0 and 0 <= s < numBits: v >>> s is monotonically increasing in v and monotonically decreasing in s
-    NumericInterval.safe(
-      ops.shiftRight(v.low, shiftLtNumBits.high),
-      ops.shiftRight(v.high, shiftLtNumBits.low)
-    )
-  }
-
-  def shiftRight(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] = {
-    val decomp = v.getDecomposition
-    val possibleResults = ArrayBuffer[NumericInterval[I]]() // elements will be joined in the end
-    val sh = bitAnd(shift, NumericInterval.safe(numBits - one, numBits - one)) // = shift % [numBits, numBits]
-    if (NumericInterval.DEBUG_INTERVALS)
-      assert(sh.low >= zero && sh.high < numBits)
-
-    if (decomp.lessZero.nonEmpty) {
-      val lt0 = decomp.lessZero.get
-      // let x < 0, 0 <= s < numBits. Then shiftRight(x, s) is monotonically increasing in both arguments.
-      possibleResults.append(NumericInterval.safe(
-        ops.shiftRight(lt0.low, sh.low),
-        ops.shiftRight(lt0.high, sh.high)
-      ))
-    }
-
-    if (decomp.geqZero.nonEmpty) {
-      // let x < 0, 0 <= s < numBits. Then shiftRight(x, s) is monotonically increasing in x and monot. descreasing in s.
-      possibleResults.append(shiftRightOfPositiveNumberAndShiftBetween0AndNumBits(decomp.geqZero.get, sh))
-    }
-
-    joinMultipleIntervals(possibleResults)
-  }
-
-  def shiftRightUnsigned(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] = {
-    inline def modNumBits(interval: NumericInterval[I]) = bitAnd(interval, NumericInterval.safe(numBits - one, numBits - one))
-    def getShiftMinusOne(shiftBetween0AndNumBitsMinusOne: NumericInterval[I]): NumericInterval[I] = {
-      val countOfInterval = shift.countOfNumsInInterval
-      if (countOfInterval >= 2 && countOfInterval < numBits.toLong && ops.bitAnd(shift.high, numBits - one) == zero) {
-        val shiftWithoutMod0 = modNumBits(NumericInterval.safe(shift.low, shift.high - one))
-        if (NumericInterval.DEBUG_INTERVALS)
-          assert(shiftWithoutMod0.low > zero)
-        NumericInterval.safe(
-          shiftWithoutMod0.low - one,
-          shiftWithoutMod0.high - one
-        )
-      } else {
-        NumericInterval.safe(ops.max(zero, shiftBetween0AndNumBitsMinusOne.low - one), shiftBetween0AndNumBitsMinusOne.high - one)
-      }
-    }
-
-    val decomp = v.getDecomposition
-    val possibleResults = ArrayBuffer[NumericInterval[I]]() // elements will be joined in the end
-    val sh = modNumBits(shift)    // (i) later we have to consider that sh contains too many numbers, e.g. when shift = [-1, 0]. Then sh = [0, numBits].
-    if (NumericInterval.DEBUG_INTERVALS)
-      assert(sh.low >= zero && sh.high < numBits)
-
-    if (decomp.geqZero.nonEmpty) {
-      possibleResults.append(shiftRightOfPositiveNumberAndShiftBetween0AndNumBits(decomp.geqZero.get, sh))
-    }
-
-    if (decomp.lessZero.nonEmpty && sh.low == zero) {
-      possibleResults.append(decomp.lessZero.get)
-    }
-
-    if (decomp.lessZero.nonEmpty && sh.high != zero) {  // sh.high != zero <=> sh != [zero, zero]
-      val lt0 = decomp.lessZero.get
-      // for l <= h < 0 it holds [l, h] >>> 1 = [l >>> 1, h >>> 1] >= 0
-      // Thus [l, h] >>> sh = [l >>> 1, h >>> 1] >>> (sh - 1).
-      val intervalShiftedByOne: NumericInterval[I] = NumericInterval.safe(ops.shiftRightUnsigned(lt0.low, one), ops.shiftRightUnsigned(lt0.high, one))
-      val shiftMinusOne: NumericInterval[I] = getShiftMinusOne(sh)    // getShiftMinusOne will consider (i) and the returned bound contains the correct min and max value
-      // We only need to know the min and maxValue of sh because of the monotonicity argument in
-      // shiftRightOfPositiveNumberAndShiftBetween0AndNumBits, which we will use now:
-      possibleResults.append(shiftRightOfPositiveNumberAndShiftBetween0AndNumBits(intervalShiftedByOne, shiftMinusOne))
-    }
-
-    joinMultipleIntervals(possibleResults)
-  }
-
-  def rotateLeft(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] = computeOpBruteForceIfFeasibleElseTake(ops.rotateLeft, v, shift, top)
-
-  def rotateRight(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] = computeOpBruteForceIfFeasibleElseTake(ops.rotateRight, v, shift, top)
-
-  def countLeadingZeros(v: NumericInterval[I]): NumericInterval[I] =
-    val decomp = v.getDecomposition
-    val results = ArrayBuffer[NumericInterval[I]]()
-    if (decomp.lessZero.nonEmpty)
-    // bitSign is set to one
-      results.append(NumericInterval.safe(zero, zero))
-    if (decomp.geqZero.nonEmpty)
-      // if y >= x and x,y >= 0, then clz(y) <= clz(x)
-      val geq0 = decomp.geqZero.get
-      results.append(NumericInterval.safe(ops.countLeadingZeros(geq0.high), ops.countLeadingZeros(geq0.low)))
-    joinMultipleIntervals(results)
-
-  def countTrailingZeros(v: NumericInterval[I]): NumericInterval[I] = boundary:
-    def findPositionOfHighestOneFollowedByZeros(b: NumericInterval[I]): I = boundary: findRet ?=>
-      if (NumericInterval.DEBUG_INTERVALS)
-        assert(b.high < zero || b.low > zero)
-      // find max. n s.t. the rightmost n bits of v.high can be set to zero and the resulting num is in v.
-
-      // Call this num (that maximizes n) x. Suppose c2 = ctz(y) > ctz(x) and y \in v.
-      // Then y has a 1 at the c2-th bit (we always count from the right and the least sign. bit is the zeroth bit).
-      // y must have a 0 where v.high has a 1 at a position j > c2, or otherwise either y > v or we would have found y with our method.
-      // Now take the leftmost bits of v.high until (incl.) position j, append j 0's to the right and call this number z.
-      // It holds v.high >= z > y >= v.low and ctz(z) > ctz(y), which is a contradiction.
-
-      var ub = numBits
-      var i = signBit
-      var testNum = zero
-      while (i != one) {
-        if (bitIsOne(b.high, i)) {
-          testNum = ops.bitXor(testNum, i)
-          if (b.containsNum(testNum)) {
-            break(ops.countTrailingZeros(testNum))(using findRet)
-          }
-        }
-        i = ops.shiftRightUnsigned(i, one)
-      }
-      // if here, then v = [1, 1] or v = [-1, -1]
-      zero
-
-    if (v.low == v.high)
-      break(constant(ops.countTrailingZeros(v.low)))
-    // now there will always be an odd number in the interval, so result.low = zero
-
-    if (v.containsNum(zero))
-      break(NumericInterval.safe(zero, numBits))
-
-    NumericInterval.safe(zero, findPositionOfHighestOneFollowedByZeros(v))
-
-  def nonzeroBitCount(v: NumericInterval[I]): NumericInterval[I] = {
-    def nonzeroBitCountForIntervalNotChangingSign(v: NumericInterval[I]): NumericInterval[I] = {
-      if (NumericInterval.DEBUG_INTERVALS)
-        assert(v.high < zero || v.low >= zero)
-      if (v.low == v.high)
-        constant(ops.nonzeroBitCount(v.low))
-      else
-        NumericInterval.safe(minimizeOnes(v), numBits - minimizeOnes(invertBits(v)))
-    }
-
-    def minimizeOnes(b: NumericInterval[I]): I = boundary:
-      // max zeros:
-      // go from left (excl. sign bit) to right and compare v.low v.high:
-      //    if n-bit (counting from the right) is different:
-      //      n-th bit of v.low must be zero
-      //      if all <n-bits of v.low are 0:
-      //        return nzbc(v.low)
-      //      else
-      //        nzbc(v.low) + 1 (set n-th bit to 1, <n-bits to 0, and >n like all numbers in v
-
-      val (l, h) = (b.low, b.high)
-      var i = signBit
-      var copyingBoundsFromLeftToRight = zero
-      while (i != zero) {
-        (bitIsOne(l, i), bitIsOne(h, i)) match {
-          case (true, true) => copyingBoundsFromLeftToRight = ops.bitXor(copyingBoundsFromLeftToRight, i)
-          case (false, false) => // do nothing
-          case (true, false) => throw IllegalStateException(s"it should be $l <= $h")
-          case (false, true) =>
-            if (copyingBoundsFromLeftToRight == l)
-              break(ops.nonzeroBitCount(l))
-            else
-              break(ops.nonzeroBitCount(ops.bitXor(copyingBoundsFromLeftToRight, i)))
-        }
-        i = ops.shiftRightUnsigned(i, one)
-      }
-      // if here, then l == h
-      throw IllegalStateException("l != h should hold when calling this function")
-
-    val decomp = v.getDecomposition
-
-    joinMultipleIntervals(List(
-      decomp.geqZero.map(nonzeroBitCountForIntervalNotChangingSign),
-      decomp.lessZero.map(nonzeroBitCountForIntervalNotChangingSign)
-    ).filter(_.nonEmpty).map(_.get)
-    )
-  }
+  // ---------------------------------------------------------------------------------------------------------------
+  // Bit operations, see Hacker's Delight by Henry S. Warren, Jr., Chapter 4.3
+  // (https://doc.lagout.org/security/Hackers%20Delight.pdf)
 
   def invertBits(v: NumericInterval[I]): NumericInterval[I] =
-    /*
-    Let l <= x <= h.
-    Then ~h <= ~x <= ~l, because:
+    // ~x = -x - 1 is antitone, hence l <= x <= h implies ~h <= ~x <= ~l.
+    iv(ops.invertBits(v.high), ops.invertBits(v.low))
 
-    -x = twosCompl(x) = ~x + 1
-    => ~x = -x - 1
-    => ~h = -h - 1 <= -x - 1 = ~x = -x - 1 <= -l - 1 = ~l
-       and of course these bounds are tight for x=l and x=h
-    */
-    NumericInterval.safe(ops.invertBits(v.high), ops.invertBits(v.low))
+  def bitAnd(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // De Morgan: x & y = ~(~x | ~y)
+    invertBits(bitOr(invertBits(v1), invertBits(v2)))
+
+  def bitOr(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // Fig. 4.3, for a <= x <= b and c <= y <= d with non-negative bounds
+    def minOr(a: I, b: I, c: I, d: I): I = boundary:
+      var m = highestNonSignBit
+      while m != zero do
+        if (!bitIsOne(a, m) && bitIsOne(c, m))
+          val temp = ops.bitAnd(ops.bitOr(a, m), -m)
+          if (temp <= b) break(ops.bitOr(temp, c))
+        else if (bitIsOne(a, m) && !bitIsOne(c, m))
+          val temp = ops.bitAnd(ops.bitOr(c, m), -m)
+          if (temp <= d) break(ops.bitOr(a, temp))
+        m = ops.shiftRightUnsigned(m, one)
+      ops.bitOr(a, c)
+
+    // Fig. 4.4
+    def maxOr(a: I, b: I, c: I, d: I): I = boundary:
+      var m = highestNonSignBit
+      while m != zero do
+        if (bitIsOne(b, m) && bitIsOne(d, m))
+          val temp1 = ops.bitOr(b - m, m - one)
+          if (temp1 >= a) break(ops.bitOr(temp1, d))
+          val temp2 = ops.bitOr(d - m, m - one)
+          if (temp2 >= c) break(ops.bitOr(b, temp2))
+        m = ops.shiftRightUnsigned(m, one)
+      ops.bitOr(b, d)
+
+    val NumericInterval(a, b) = v1
+    val NumericInterval(c, d) = v2
+    // Table 4.1, the signs of a, b, c, d
+    (a >= zero, b >= zero, c >= zero, d >= zero) match
+      case (false, false, false, false) | (false, false, true, true) |
+           (true, true, false, false) | (true, true, true, true) => iv(minOr(a, b, c, d), maxOr(a, b, c, d))
+      case (false, false, false, true) => iv(a, -one)
+      case (false, true, false, false) => iv(c, -one)
+      case (false, true, false, true) => iv(a.min(c), maxOr(zero, b, zero, d))
+      case (false, true, true, true) => iv(minOr(a, -one, c, d), maxOr(zero, b, c, d))
+      case (true, true, false, true) => iv(minOr(a, b, c, -one), maxOr(a, b, zero, d))
+      case signs => throw IllegalStateException(s"Impossible signs of interval bounds $signs")
+
+  def bitXor(v1: NumericInterval[I], v2: NumericInterval[I]): NumericInterval[I] =
+    // see the code right above the section "Signed Bounds", only valid for non-negative bounds
+    def minXor(x: NumericInterval[I], y: NumericInterval[I]): I =
+      var a = x.low
+      val b = x.high
+      var c = y.low
+      val d = y.high
+      var m = highestNonSignBit
+      while m != zero do
+        if (!bitIsOne(a, m) && bitIsOne(c, m))
+          val temp = ops.bitAnd(ops.bitOr(a, m), -m)
+          if (temp <= b) a = temp
+        else if (bitIsOne(a, m) && !bitIsOne(c, m))
+          val temp = ops.bitAnd(ops.bitOr(c, m), -m)
+          if (temp <= d) c = temp
+        m = ops.shiftRightUnsigned(m, one)
+      ops.bitXor(a, c)
+
+    def maxXor(x: NumericInterval[I], y: NumericInterval[I]): I =
+      val a = x.low
+      var b = x.high
+      val c = y.low
+      var d = y.high
+      var m = highestNonSignBit
+      while m != zero do
+        if (bitIsOne(b, m) && bitIsOne(d, m))
+          val temp1 = ops.bitOr(b - m, m - one)
+          if (temp1 >= a) b = temp1
+          else
+            val temp2 = ops.bitOr(d - m, m - one)
+            if (temp2 >= c) d = temp2
+        m = ops.shiftRightUnsigned(m, one)
+      ops.bitXor(b, d)
+
+    def xorNonNegative(x: NumericInterval[I], y: NumericInterval[I]): NumericInterval[I] = iv(minXor(x, y), maxXor(x, y))
+
+    // Split both intervals by sign. Negative numbers are mapped to non-negative ones by flipping the sign bit,
+    // the sign bit of the result is set if exactly one of the arguments is negative.
+    def flipSignBit(v: NumericInterval[I]): NumericInterval[I] = v.map(ops.bitXor(_, signBit))
+    val pos1 = v1.nonNegativePart
+    val pos2 = v2.nonNegativePart
+    val neg1 = v1.negativePart.map(flipSignBit)
+    val neg2 = v2.negativePart.map(flipSignBit)
+    hull(
+      (for (x <- pos1; y <- pos2) yield xorNonNegative(x, y)) ++
+      (for (x <- neg1; y <- neg2) yield xorNonNegative(x, y)) ++
+      (for (x <- neg1; y <- pos2) yield flipSignBit(xorNonNegative(x, y))) ++
+      (for (x <- pos1; y <- neg2) yield flipSignBit(xorNonNegative(x, y)))
+    )
+
+  /** `shift mod numBits`, which is what the shift operations use. */
+  private def modNumBits(shift: NumericInterval[I]): NumericInterval[I] = bitAnd(shift, numBitsMinusOne)
+
+  def shiftLeft(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] =
+    // shiftLeft(v, s) = shiftLeft(v, s mod numBits)
+    val vCount = v.countOfNumsInInterval
+
+    def shiftLeftConstant(s: I): NumericInterval[I] =
+      debugAssert(s >= zero && s < numBits)
+      if (s == zero)
+        v
+      else
+        val firstBitShiftedOut = ops.shiftLeft(one, numBits - s) // rightmost bit that overflows by the shift
+        val keptBits = firstBitShiftedOut - one                   // all bits that do not overflow
+        // all values of the bits that do not overflow
+        val keptValues: List[NumericInterval[I]] =
+          if (vCount >= (BigInt(1) << (numBits - s).toInt))
+            List(iv(zero, keptBits))
+          else
+            val low = ops.bitAnd(v.low, keptBits)
+            val high = ops.bitAnd(v.high, keptBits)
+            if (low <= high) List(iv(low, high))
+            // e.g., v = [0110, 1010] and firstBitShiftedOut = 1000: [110, 111] and [000, 010]
+            else List(iv(low, keptBits), iv(zero, high))
+
+        val newSignBit = ops.shiftRightUnsigned(firstBitShiftedOut, one)
+        hull(keptValues.map { kept =>
+          if ((kept.low >= newSignBit) == (kept.high >= newSignBit))
+            // shifting is monotone if the new sign bit does not change within the interval
+            iv(ops.shiftLeft(kept.low, s), ops.shiftLeft(kept.high, s))
+          else
+            // the result contains 100...0 = minValue and the largest result 011..10..0, which is the shifted kept bits
+            // without the sign bit
+            iv(minValue, ops.bitAnd(maxValue, ops.shiftLeft(keptBits, s)))
+        })
+
+    // shift mod numBits as an interval in [-numBits + 1, numBits - 1] with at most numBits numbers
+    val shiftMod =
+      if (shift.countOfNumsInInterval < numBits.toLong)
+        val low = ops.modulo(shift.low, numBits)
+        val high = ops.modulo(shift.high, numBits)
+        if (low <= high) iv(low, high) else iv(low - numBits, high)
+      else
+        modNumBits(shift)
+    hull(elements(shiftMod).map(s => shiftLeftConstant(if (s < zero) s + numBits else s)))
+
+  /** Shift right for `v >= 0` and `0 <= shift < numBits`, which is increasing in `v` and decreasing in `shift`. */
+  private def shiftRightNonNegative(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] =
+    debugAssert(v.low >= zero && shift.low >= zero && shift.high < numBits)
+    iv(ops.shiftRight(v.low, shift.high), ops.shiftRight(v.high, shift.low))
+
+  def shiftRight(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] =
+    val sh = modNumBits(shift)
+    hull(
+      // for x < 0 and 0 <= s < numBits, x >> s is increasing in both arguments
+      v.negativePart.map(neg => iv(ops.shiftRight(neg.low, sh.low), ops.shiftRight(neg.high, sh.high))) ++
+      v.nonNegativePart.map(shiftRightNonNegative(_, sh))
+    )
+
+  def shiftRightUnsigned(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] =
+    // sh contains too many numbers if shift wraps around a multiple of numBits, e.g., shift = [-1, 0] yields [0, numBits - 1]
+    val sh = modNumBits(shift)
+
+    // Bounds of sh - 1 for the non-zero shifts in sh
+    def shiftMinusOne: NumericInterval[I] =
+      val count = shift.countOfNumsInInterval
+      if (count >= 2 && count < numBits.toLong && ops.bitAnd(shift.high, numBits - one) == zero)
+        // shift.high is the only number with shift mod numBits = 0
+        val nonZero = modNumBits(iv(shift.low, shift.high - one))
+        debugAssert(nonZero.low > zero)
+        iv(nonZero.low - one, nonZero.high - one)
+      else
+        iv(zero.max(sh.low - one), sh.high - one)
+
+    hull(
+      v.nonNegativePart.map(shiftRightNonNegative(_, sh)) ++
+      v.negativePart.filter(_ => sh.low == zero) ++ // x >>> 0 = x
+      v.negativePart.filter(_ => sh.high != zero).map { neg =>
+        // for l <= h < 0: [l, h] >>> s = ([l >>> 1, h >>> 1] >>> (s - 1)) with [l >>> 1, h >>> 1] >= 0
+        val shiftedByOne = iv(ops.shiftRightUnsigned(neg.low, one), ops.shiftRightUnsigned(neg.high, one))
+        shiftRightNonNegative(shiftedByOne, shiftMinusOne)
+      }
+    )
+
+  def rotateLeft(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] =
+    bruteForceOrElse(v, shift)(ops.rotateLeft)(top)
+
+  def rotateRight(v: NumericInterval[I], shift: NumericInterval[I]): NumericInterval[I] =
+    bruteForceOrElse(v, shift)(ops.rotateRight)(top)
+
+  def countLeadingZeros(v: NumericInterval[I]): NumericInterval[I] =
+    hull(
+      v.negativePart.map(_ => constant(zero)) ++ // the sign bit is set
+      // clz is decreasing for non-negative numbers
+      v.nonNegativePart.map(pos => iv(ops.countLeadingZeros(pos.high), ops.countLeadingZeros(pos.low)))
+    )
+
+  def countTrailingZeros(v: NumericInterval[I]): NumericInterval[I] =
+    // The maximal number of trailing zeros is achieved by the number in v that results from setting as many rightmost
+    // bits of v.high to zero as possible: Suppose y in v has more trailing zeros c than this number x. Then y has a zero
+    // at a position j > c where v.high has a one, otherwise y > v.high or we would have found y. Then v.high with all
+    // bits right of j set to zero is a number z in v with v.high >= z > y >= v.low and ctz(z) > ctz(y), a contradiction.
+    def maxTrailingZeros(b: NumericInterval[I]): I = boundary:
+      debugAssert(b.high < zero || b.low > zero)
+      var bit = signBit
+      var candidate = zero
+      while bit != one do
+        if (bitIsOne(b.high, bit))
+          candidate = ops.bitXor(candidate, bit)
+          if (b.containsNum(candidate))
+            break(ops.countTrailingZeros(candidate))
+        bit = ops.shiftRightUnsigned(bit, one)
+      zero // v = [1, 1] or v = [-1, -1]
+
+    if (v.isConstant)
+      constant(ops.countTrailingZeros(v.low))
+    else if (v.containsNum(zero))
+      iv(zero, numBits)
+    else
+      // the interval contains an odd number
+      iv(zero, maxTrailingZeros(v))
+
+  def nonzeroBitCount(v: NumericInterval[I]): NumericInterval[I] =
+    // The minimal number of ones: going from the most significant bit to the right, copy the common bits of low and
+    // high. At the first bit where they differ, low has a 0 and high has a 1. If all remaining bits of low are 0, low
+    // is minimal, otherwise the common prefix followed by a single 1.
+    def minOnes(b: NumericInterval[I]): I = boundary:
+      val NumericInterval(l, h) = b
+      var bit = signBit
+      var prefix = zero
+      while bit != zero do
+        (bitIsOne(l, bit), bitIsOne(h, bit)) match
+          case (true, true) => prefix = ops.bitXor(prefix, bit)
+          case (false, false) =>
+          case (true, false) => throw IllegalStateException(s"it should be $l <= $h")
+          case (false, true) =>
+            break(ops.nonzeroBitCount(if (prefix == l) l else ops.bitXor(prefix, bit)))
+        bit = ops.shiftRightUnsigned(bit, one)
+      throw IllegalStateException("l != h should hold when calling this function")
+
+    // within a sign, the maximal number of ones is numBits minus the minimal number of ones of the inverted interval
+    def countForSameSign(b: NumericInterval[I]): NumericInterval[I] =
+      debugAssert(b.high < zero || b.low >= zero)
+      if (b.isConstant) constant(ops.nonzeroBitCount(b.low))
+      else iv(minOnes(b), numBits - minOnes(invertBits(b)))
+
+    hull(v.nonNegativePart.map(countForSameSign) ++ v.negativePart.map(countForSameSign))
 
 given TopNumericIntervalInt: Top[NumericInterval[Int]] with
   def top: NumericInterval[Int] = NumericInterval.safe(Integer.MIN_VALUE, Integer.MAX_VALUE)
@@ -1164,19 +628,19 @@ given NumericIntervalOrdering[I](using Ordering[I]): PartialOrder[NumericInterva
     y.low <= x.low && x.high <= y.high
 
 given NumericIntervalJoin[I](using Ordering[I]): Join[NumericInterval[I]] with
-  import NumericInterval.*
   override def apply(v1: NumericInterval[I], v2: NumericInterval[I]): MaybeChanged[NumericInterval[I]] =
     MaybeChanged(NumericInterval.safe(v1.low.min(v2.low), v1.high.max(v2.high)), v1)
 
 class NumericIntervalWiden[I](bounds: => Set[I], minValue: I, maxValue: I)(using Numeric[I]) extends Widen[NumericInterval[I]]:
   private lazy val treeSet: TreeSet[I] = TreeSet.from(bounds)
   override def apply(v1: NumericInterval[I], v2: NumericInterval[I]): MaybeChanged[NumericInterval[I]] =
+    // jump to the next bound below or above, respectively
     val low =
       if (v1.low <= v2.low) v1.low
-      else treeSet.maxBefore(v2.low + summon[Numeric[I]].fromInt(1)).getOrElse(minValue)
+      else treeSet.maxBefore(v2.low + Numeric[I].one).getOrElse(minValue) // largest bound <= v2.low
     val high =
       if (v1.high >= v2.high) v1.high
-      else treeSet.minAfter(v2.high).getOrElse(maxValue)
+      else treeSet.minAfter(v2.high).getOrElse(maxValue) // smallest bound >= v2.high
     MaybeChanged(NumericInterval.safe(low, high), v1)
 
 given NumericIntervalOrderingOps[I](using Ordering[I]): OrderingOps[NumericInterval[I], Topped[Boolean]] with
@@ -1205,13 +669,11 @@ given NumericIntervalUnsignedOrderingOps[I](using ops: UnsignedOrderingOps[I, Bo
 
 given NumericIntervalEqOps[I](using Ordering[I]): EqOps[NumericInterval[I], Topped[Boolean]] with
   override def equ(iv1: NumericInterval[I], iv2: NumericInterval[I]): Topped[Boolean] =
-    if (iv1.low == iv1.high && iv1.high == iv2.low && iv2.low == iv2.high) Topped.Actual(true)
+    if (iv1.isConstant && iv1 == iv2) Topped.Actual(true)
     else if (iv1.high < iv2.low || iv2.high < iv1.low) Topped.Actual(false)
     else Topped.Top
   override def neq(iv1: NumericInterval[I], iv2: NumericInterval[I]): Topped[Boolean] =
-    if (iv1.low == iv1.high && iv1.high == iv2.low && iv2.low == iv2.high) Topped.Actual(false)
-    else if (iv1.high < iv2.low || iv2.high < iv1.low) Topped.Actual(true)
-    else Topped.Top
+    equ(iv1, iv2).map(!_)
 
 given ConvertNumericIntervalsByteInt[B, I](using convert: ConvertByteInt[B, I])(using Numeric[B], Ordering[B], Numeric[I], Ordering[I]): ConvertByteInt[NumericInterval[B], NumericInterval[I]] with
   override def apply(from: NumericInterval[B], conf: BitSign): NumericInterval[I] = ??? // TODO
@@ -1258,13 +720,12 @@ given ConvertNumericIntervalsLongInt[L, I](using Numeric[I], Numeric[L], Top[Num
     }
 
 given ConvertNumericIntervalToConstant[From, To, I]: Convert[From, To, NumericInterval[I], Topped[I], NilCC.type] with
-  def apply(i: NumericInterval[I], conf: NilCC.type): Topped[I] =
-    if (i.isConstant) Topped.Actual(i.low) else Topped.Top
+  def apply(i: NumericInterval[I], conf: NilCC.type): Topped[I] = i.toConstant
 
 given ConvertConstantToNumericInterval[From, To, I](using Top[NumericInterval[I]]): Convert[From, To, Topped[I], NumericInterval[I], NilCC.type] with
   def apply(i: Topped[I], conf: NilCC.type): NumericInterval[I] = i match
     case Topped.Top => summon[Top[NumericInterval[I]]].top
-    case Topped.Actual(l) => NumericInterval(l, l)
+    case Topped.Actual(l) => NumericInterval.constant(l)
 
 given ConvertNumericIntervalToBytes[From, To, I, B]
   (using convert: Convert[From, To, I, Seq[B], config.BytesSize && SomeCC[ByteOrder]], topB: Top[NumericInterval[B]], num: Numeric[I])
@@ -1296,12 +757,8 @@ given ConvertNumericIntervalToBytes[From, To, I, B]
         byteIntervals += topB.top
       }
     }
-    val res = if (conf.c2.t == ByteOrder.BIG_ENDIAN)
-      byteIntervals.toSeq
-    else
-      byteIntervals.view.reverse.toSeq
-//    println(s"$i => $res")
-    res
+    if (conf.c2.t == ByteOrder.BIG_ENDIAN) byteIntervals.toSeq
+    else byteIntervals.reverse.toSeq
 
 
 given ConvertBytesToNumericInterval[From, To, I]
@@ -1337,16 +794,12 @@ given ConvertBytesToNumericInterval[From, To, I]
     val bigEndianConf = conf.c1.c1 && SomeCC(ByteOrder.BIG_ENDIAN, false) && conf.c2
     val low = convert(lowBytes.toSeq, bigEndianConf)
     val high = convert(highBytes.toSeq, bigEndianConf)
-//    println(s"$bytes => $byteIntervals => ($lowBytes, $highBytes) => ${(low, high)}   ($conf)")
-    val value = NumericInterval.safe(low, high)
-    value
+    NumericInterval.safe(low, high)
 
 given SoundnessNumericInterval[L: Ordering]: Soundness[L, NumericInterval[L]] with
   override def isSound(l: L, n: NumericInterval[L]): IsSound =
-      if(n.low <= l && l <= n.high)
-        IsSound.Sound
-      else
-        IsSound.NotSound(s"$n does not contain $l")
+    if (n.containsNum(l)) IsSound.Sound
+    else IsSound.NotSound(s"$n does not contain $l")
 
 given NumericIntervalRange: IntervalRange[NumericInterval[Int]] with
   override def range(iv: NumericInterval[Int]): Option[Range] =
