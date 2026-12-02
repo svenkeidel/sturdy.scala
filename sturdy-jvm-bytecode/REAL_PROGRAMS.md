@@ -487,6 +487,11 @@ The harness records the running time of the constant analysis per run (without l
 | runs that took ≥ 5 s before (32 runs) | 399.6 s | 324.5 s | −19 % |
 | runs that took < 100 ms before (567 runs) | 8.6 s | 18.9 s | (noise, see below) |
 
+To estimate the run-to-run variation, the 78 runs that took at least 1 s before (without `modules/AccessCheck`) were
+analyzed twice more with each version, alternating between the versions. Their total time was 458.7 s, 445.7 s and
+449.2 s before (mean 451.2 s) and 404.3 s, 405.6 s and 392.2 s after (mean 400.7 s): the variation between runs of
+the same version is about 3 %, the improvement 11 %.
+
 The gain is largest for the long-running analyses, whose in-states contain large stores (e.g., `reflect/Generics/Probe`
 27.8 s → 21.0 s, `ref/ReferenceEnqueuePending` 22.5 s → 16.2 s, `annotation/TypeAnnotationReflection` 12.4 s → 8.9 s).
 Analyses that are dominated by arithmetic on many values (`Math`/`StrictMath` tests) change by less than ±10 %.
