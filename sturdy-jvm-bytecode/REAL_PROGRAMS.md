@@ -690,6 +690,55 @@ Two causes multiply:
    iteration of the enclosing loop and recomputed (`IDEX.getWriteALUOp` in pipeline_simulator: 541 computations
    with 21 distinct in-states).
 
+### A global monotone heap
+
+Following the diagnosis above, the constant analysis can keep the heap as one global state that only grows
+(`ConstantAnalysis.Instance(..., globalHeap = true)`): the store is not part of the in- and out-states of fixpoint
+nodes, of the states of jumps, returns and exceptions, or of the joins of alternative computations, and
+`ConstantAnalysis.inRounds` analyzes the program in rounds (fresh fixpoint caches, the heap of the previous round)
+until a round does not grow the heap. The soundness of this algorithm is proven in Lean in `sturdy-fixpoint-lean`
+(theorems `embed_postfixpoint`, `round_sound` and `solve_sound`, based on Proposition 5.1 and Theorem 5.2 of the
+paper on combinator-based fixpoint algorithms): the final round is a fixpoint computation for the abstract interpreter
+specialized to the final heap. The heap becomes flow-insensitive: a read sees all values written anywhere, also later.
+The default is still the flow-sensitive heap.
+
+Measured on the 7 benchmarks of the profile above (60 s): 6 of the 7 analyses complete in 3 to 18 s with 2 to 4
+rounds (all 7 exceeded 60 s before), and the analysis evaluates 17 000 to 30 000 instructions per second instead of
+800 to 2 000. On all 293 benchmarks (60 s, NJR_GLOBAL_HEAP=true):
+
+| outcome | flow-sensitive heap | global heap |
+|---|---|---|
+| sound | 76 | 167 |
+| sound, violations only under callbacks | 8 | 23 |
+| unsound | 4 | 15 |
+| analysis timeout | 205 | 86 |
+| analysis error | 0 | 2 |
+
+Every benchmark that is sound with the flow-sensitive heap is sound with the global heap, and the 4 unsound ones are
+the same. The 11 additional unsound benchmarks are all benchmarks whose analysis did not complete with the
+flow-sensitive heap; their violations are caused by the soundness assumptions of section 13 (subclasses of collections
+in the program, e.g., `SampleSet extends ArrayList`; collections of third-party libraries, e.g., GNU Trove and Guava;
+unmodeled library methods such as `Objects.requireNonNull`, `Optional.get` and `Class.getEnumConstants`; callbacks of
+library methods, e.g., `Observer.update` called by `Observable.notifyObservers`). The 2 analysis errors are crashes of
+benchmarks whose analysis did not complete before: a `TopValue` on the operand stack of `pop2`/`dup2` (InterviewTraining)
+and an array operation on a value that also contains objects (jcores). Both are values that verified bytecode cannot
+have at these instructions, and their cause is not known yet.
+
+The first run with the global heap found two bugs of the existing implementation, which caused operand stacks of
+callees to leak into their callers (stack height violations in 3 benchmarks); they occurred more often with the global
+heap because fixpoint nodes hit the cache much more often:
+
+* `StackedStates` joined the output state of a recurrent result (bottom: the state in which the computation was cut
+  off) with the outputs of other iterations. A recurrent result and its state are now treated as bottom.
+* the constant analysis kept the operand frame at the point of a jump, return or exception, whose handler restores the
+  state carried by the exception; this frame was joined with operand frames of other heights (the join of operand
+  frames pads the shorter one). The frame is now cleared after the state has been captured (`leaveThrownState`).
+
+The tests of the constant analysis, the library summaries, the reflection models and the library models run with and
+without a global heap. All are sound; two reflection targets are no longer exact with a global heap (`++count` on a new
+object reads the default value 0 before the write, but the global heap also contains the written value).
+The WebAssembly tests could not be run in this environment (they need the native Apron binaries).
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading, no annotations, generic signatures or module checks in the
@@ -697,8 +746,9 @@ Two causes multiply:
   (needs `Formatter`, regular expressions and locale data), no system properties, no files/IO, no pattern-matching
   `switch` (`invokedynamic` with `SwitchBootstraps`).
 * Constant analysis: performance – recursive methods are iterated context-insensitively at the level of jump
-  targets, and the in-state of a fixpoint node includes the whole heap, so programs like `ExpressionEvaluator`
-  take long; dataflow-style iteration per basic block would be faster.
+  targets, and with the flow-sensitive heap the in-state of a fixpoint node includes the whole heap, so programs like
+  `ExpressionEvaluator` take long; the global heap (see "A global monotone heap") avoids most of this cost, and
+  dataflow-style iteration per basic block would be faster.
 * Constant analysis: library methods without a summary or model (see sections 11 and 13) are treated optimistically
   (no exceptions, no callbacks into the program, no side effects except on the collections, arrays and library fields of
   the objects that they get), all heap updates are weak (fields of objects allocated once are still joined with their default value

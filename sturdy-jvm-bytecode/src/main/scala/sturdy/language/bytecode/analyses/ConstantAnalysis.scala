@@ -218,7 +218,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     private def withArrays[A](ctx: ArrayOpContext, ref: RefValue)(onArray: AbstractArray => A)(onUnknown: => A)(using WithJoin[A]): A =
       joinAll(ref.arrays.toSeq.map(a => () => onArray(a)) ++
         Option.when(ref.unknown)(() => onUnknown) ++
-        Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation on object $ref at $ctx")) ++
+        Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation at $ctx on object $ref")) ++
         Option.when(ref.mayBeNull)(() => throwClass(ctx)(ClassType.NullPointerException)))
 
     override def get(ctx: ArrayOpContext)(ref: RefValue, idx: I32): JOption[WithJoin, Value] =
