@@ -226,9 +226,9 @@ this is extensive "by monotonicity of `f̂`". The argument needs the *results* `
 the atomic soundness definition does not provide: `stackWiden` is not sound in the sense of `SoundCombinator`
 (`stackWiden_not_sound`). It is sound for interpreters whose results are monotone in the call (`stackWiden_soundFor`),
 but the fixpoint `p = φ (eval p)` of a fixpoint algorithm with stack widening is in general not monotone in the call,
-so Theorem 5.2 does not apply. `Iteration.lean` proves soundness of stack widening rigorously, for the iteration
-strategies of `sturdy.fix.iter`, against the collecting semantics, assuming that the collecting semantics is monotone
-in the call. -/
+so Theorem 5.2 does not apply. `WideningOrder.lean` fixes this by comparing results up to an upper bound of the call
+(`⊑↑`), for which stack widening is sound (`stackWiden_soundUp`), and `Iteration.lean` proves stack widening sound for
+the iteration strategies of `sturdy.fix.iter`. Both assume that the collecting semantics is monotone in the call. -/
 
 section Widening
 variable {α : Type u} {β : Type v} [Poset α] [Poset β]

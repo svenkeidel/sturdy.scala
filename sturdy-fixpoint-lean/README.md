@@ -17,6 +17,7 @@ most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Exa
 | `Combinators.lean` | sound combinators, Theorems 5.2, 5.3, 5.5, Corollary 5.6 for `φ_alternative` and `φ_filter` |
 | `Library.lean` | the non-iterating combinators of `sturdy.fix` and Section 4, soundness is inflationarity |
 | `Justified.lean` | soundness per call: justified sets of results (`justified_sound`) |
+| `WideningOrder.lean` | soundness up to widening of the call (`⊑↑`), for which `φ_stackWiden` is sound |
 | `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening (`Iter.solve_sound`) |
 | `IterationExample.lean` | runs of the three strategies, with and without stack widening |
 | `MonotoneState.lean`, `Algorithm.lean`, `Example.lean` | a fixpoint algorithm with a monotone global heap (below) |
@@ -44,7 +45,7 @@ on state, or on the abstract interpreter itself.
 | `φ_unroll`, `φ_unfold` | `unroll`, `unfold` | `unroll_sound`, `unfold_sound` |
 | `log`, `ControlLogger`, `φ_CFG`, `φ_debug` | `trace` (extensive post-processing) | `trace_sound` |
 | `contextSensitive`, `checkThreadInterrupted` | `wrap` (result-preserving) | `wrap_sound` |
-| `φ_stackWiden`, `φ_callsiteSensitive` | `stackWiden`, `callsiteSensitive` | `stackWiden_soundFor`, `stackWiden_not_sound` |
+| `φ_stackWiden`, `φ_callsiteSensitive` | `stackWiden`, `callsiteSensitive` | `stackWiden_soundUp`, `callsiteSensitive_soundUp` (for `⊑↑`); `stackWiden_not_sound` (for `⊑`) |
 | `iter.innermost`, `iter.outermost`, `iter.topmost`, `StackedStates`, `ContextualInStateWidening` | `Iter.fixCall`, `Iter.solve` | `Iter.solve_sound`, `Iter.solve_isSome` |
 
 Stateful combinators (`Unwind`, `Log`, `ContextSensitive`, the predecessor of the control-flow graph) are modelled
@@ -55,8 +56,31 @@ call, and the theorems hold for every behavior of the state.
 *results* `f̂(x̂)` to be monotone in the call, which the definition does not provide, and in fact `φ_stackWiden` is
 not sound in the sense of the paper (`stackWiden_not_sound`, a two-element counterexample). It is sound for results
 that are monotone in the call (`stackWiden_soundFor`), but the fixpoint `p = φ(eval(p))` of an algorithm with stack
-widening is in general not monotone in the call, so Theorem 5.2 does not apply. Stack widening is proven sound
-rigorously as part of the iteration strategies, against the collecting semantics.
+widening is in general not monotone in the call, so Theorem 5.2 does not apply.
+
+### Soundness up to widening (`WideningOrder.lean`)
+
+The fix is to compare analysis results up to an upper bound of the call:
+
+`q ⊑↑ p  :⟺  ∀ a. ∃ a' ⊒ a. q(a') ⊑ p(a)`
+
+`⊑↑` is a preorder that contains `⊑` (and coincides with it for `q` monotone in the call, `le_of_leUp`).
+
+* With `⊑↑` in place of `⊑`, soundness of combinators (`SoundUp`) is again inflationarity
+  (`soundUp_iff_inflationaryUp`); every sound combinator stays sound (`soundUp_of_sound`), and sound combinators
+  compose (`soundUp_comp`).
+* **`φ_stackWiden` and `φ_callsiteSensitive` are sound** for every function, without monotonicity assumptions
+  (`stackWiden_soundUp`, `callsiteSensitive_soundUp`): take `a' := ∇ a`.
+* Theorem 5.2 holds for `⊑↑` (`fix_postfixpointUp`, and `fixUp_postfixpoint` without monotonicity of `eval̂`).
+* **Proposition 5.1 holds for `⊑↑`** (`postfixpointUp_sound`): if `eval̂(p) ⊑↑ p`, then `lfp(eval) ⊑ γ ∘ p`. This needs
+  a pointwise concretization and a collecting semantics that is monotone in the call (`Semantics` of `Justified.lean`):
+  answering a call with the result of an upper bound is only sound if the larger call means more. The proof is an
+  instance of `justified_sound`.
+* Together: `fix_φ` with a combinator that is sound up to widening, e.g., `φ_stackWiden ∇ ∘ φ` for a sound `φ`, yields a
+  sound result (`fixUp_sound`, `stackWiden_comp_sound`).
+
+The stateful iteration strategies are not functions `(A → B) → (A → B)`; they are proven sound with stack widening in
+`Iteration.lean`, whose `Covered` is `⊑↑` at the level of single results.
 
 ### Soundness per call (`Justified.lean`)
 
