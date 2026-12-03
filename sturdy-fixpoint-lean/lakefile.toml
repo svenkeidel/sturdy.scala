@@ -1,0 +1,5 @@
+name = "MonotoneFixpoint"
+defaultTargets = ["MonotoneFixpoint"]
+
+[[lean_lib]]
+name = "MonotoneFixpoint"
