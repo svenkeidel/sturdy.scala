@@ -6,6 +6,7 @@ import org.opalj.br.{ClassType, Method}
 import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.SturdyThrowable
 import sturdy.language.bytecode.abstractions.Site
+import sturdy.language.bytecode.abstractions
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.generic.FixIn
 import sturdy.values.Topped
@@ -42,8 +43,11 @@ object NjrProfiling:
     var maxExceptStateSize = 0
     var calls = 0L
     val callsPerMethod: mutable.HashMap[Method, Long] = mutable.HashMap()
+    // the number of rounds of the analysis with a global heap
+    var rounds = 0
 
-  class ProfilingAnalysis(proj: Project[URL], val counters: Counters) extends ConstantAnalysis.Instance(proj, Map()):
+  class ProfilingAnalysis(proj: Project[URL], val counters: Counters, initStore: Map[abstractions.Addr, ConstantAnalysis.Value] = Map(),
+                          globalHeap: Boolean = false) extends ConstantAnalysis.Instance(proj, initStore, globalHeap):
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       if mth != null then counters.evals((mth, pc)) = counters.evals.getOrElse((mth, pc), 0L) + 1
       super.eval(inst, mth, pc)
@@ -57,7 +61,7 @@ object NjrProfiling:
       val key = (mth, pc)
       counters.jumps(key) = counters.jumps.getOrElse(key, 0L) + 1
       counters.jumpInStates.getOrElseUpdate(key, mutable.Set()) += effectStack.getInState(FixIn.Jump(pc, mth)).hashCode()
-      val storeSize = store.getState.size
+      val storeSize = if globalHeap then 0 else store.getState.size
       counters.storeSizeSum += storeSize
       counters.maxStoreSize = counters.maxStoreSize max storeSize
       val exceptStateSize = (except.getState: Any) match
@@ -77,7 +81,7 @@ object NjrProfiling:
 
   def report(b: NjrTests.Benchmark, c: Counters, outcome: String, millis: Long, isApp: Method => Boolean): String =
     val sb = StringBuilder()
-    sb.append(s"# ${b.id}\n\noutcome: $outcome after $millis ms\n\n")
+    sb.append(s"# ${b.id}\n\noutcome: $outcome after $millis ms${if NjrTests.globalHeap then s" (global heap, ${c.rounds} rounds)" else ""}\n\n")
     val evals = c.evals.values.sum
     val appEvals = c.evals.iterator.filter((k, _) => isApp(k._1)).map(_._2).sum
     sb.append(s"instructions: $evals evaluations of ${c.evals.size} distinct instructions (factor ${if c.evals.isEmpty then 0 else evals / c.evals.size})\n")
@@ -86,7 +90,7 @@ object NjrProfiling:
     val inStates = c.jumpInStates.values.map(_.size).sum
     sb.append(s"fixpoint nodes: ${c.jumpRequests} requests, $jumps computations of ${c.jumps.size} distinct nodes with $inStates distinct in-states\n")
     sb.append(s"method calls: ${c.calls} (${c.callsPerMethod.size} distinct methods)\n")
-    sb.append(s"store size at node computations: max ${c.maxStoreSize}, average ${if jumps == 0 then 0 else c.storeSizeSum / jumps}\n")
+    sb.append(s"store size at node computations: max ${c.maxStoreSize}, average ${if jumps == 0 then 0 else c.storeSizeSum / jumps}${if NjrTests.globalHeap then " (global store, not part of the state)" else ""}\n")
     sb.append(s"pending exceptions at node computations: max ${c.maxExceptStateSize}\n\n")
 
     val perMethod = c.evals.groupMapReduce(_._1._1)(_._2)(_ + _).toSeq.sortBy(-_._2)
@@ -112,9 +116,9 @@ object NjrProfiling:
     val start = System.nanoTime()
     recording.start()
     @volatile var interp: Option[ProfilingAnalysis] = None
-    val result = NjrTests.withTimeout:
-      val analysis = ProfilingAnalysis(proj, counters)
+    def run(analysis: ProfilingAnalysis): String =
       interp = Some(analysis)
+      counters.rounds += 1
       given Site = Site.External
       analysis.stack.push(analysis.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(0)), ClassType.String))
       try
@@ -123,6 +127,11 @@ object NjrProfiling:
       catch
         case e: InterruptedException => throw e
         case e: SturdyThrowable => "completed (throws)"
+    def runAll(): String =
+      if NjrTests.globalHeap then
+        ConstantAnalysis.inRounds[ProfilingAnalysis, String](heap => ProfilingAnalysis(proj, counters, heap, globalHeap = true))(run).result
+      else run(ProfilingAnalysis(proj, counters))
+    val result = NjrTests.withTimeout(runAll())
     val millis = (System.nanoTime() - start) / 1000000
     recording.stop()
     recording.close()

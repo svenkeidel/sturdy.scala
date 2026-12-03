@@ -16,8 +16,13 @@ object ConstantAnalysisRunner:
   def runConcrete(m: Method): ConcreteInterpreter.Value = withLargeStack:
     ConcreteInterpreter.Instance(project, Map()).invokeExternal(m)
 
-  def runAbstract(m: Method): ConstantAnalysis.Value = withLargeStack:
-    ConstantAnalysis.Instance(project, Map()).invokeExternal(m)
+  // global: the analysis with a global heap, in rounds (ConstantAnalysis.inRounds)
+  def runAbstract(m: Method, global: Boolean = false): ConstantAnalysis.Value = withLargeStack:
+    if global then
+      ConstantAnalysis.inRounds(heap => ConstantAnalysis.Instance(project, heap, globalHeap = true))(_.invokeExternal(m)).result
+    else ConstantAnalysis.Instance(project, Map()).invokeExternal(m)
+
+  def suffix(global: Boolean): String = if global then " with a global heap" else ""
 
   // whether the concrete value is described by the abstract value
   def isSound(c: ConcreteInterpreter.Value, a: ConstantAnalysis.Value): Boolean =
@@ -47,10 +52,10 @@ class ConstantAnalysisTest extends AnyFunSuite:
     "nullCheck", "instanceofCheck", "finallyBlock", "switchConst", "booleanLogic", "multiArray"
   )
 
-  for m <- targetMethods do
-    test(s"constant analysis is sound for ${m.name}"):
+  for m <- targetMethods; global <- Seq(false, true) do
+    test(s"constant analysis is sound for ${m.name}${suffix(global)}"):
       val concrete = runConcrete(m)
-      val abstractResult = runAbstract(m)
+      val abstractResult = runAbstract(m, global)
       info(s"concrete: $concrete, abstract: $abstractResult")
       assert(isSound(concrete, abstractResult), s"abstract result $abstractResult does not contain concrete result $concrete")
       if expectedPrecise.contains(m.name) then
@@ -101,10 +106,10 @@ class LibrarySummariesTest extends AnyFunSuite:
          ConstantAnalysis.Value.Float32(Topped.Actual(_)) | ConstantAnalysis.Value.Float64(Topped.Actual(_)) => true
     case _ => false
 
-  for m <- targets do
-    test(s"constant analysis with library summaries for ${m.name}"):
+  for m <- targets; global <- Seq(false, true) do
+    test(s"constant analysis with library summaries for ${m.name}${suffix(global)}"):
       val concrete = runConcrete(m)
-      val abstractResult = runAbstract(m)
+      val abstractResult = runAbstract(m, global)
       info(s"concrete: $concrete, abstract: $abstractResult")
       assert(isSound(concrete, abstractResult), s"abstract result $abstractResult does not contain concrete result $concrete")
       if m.name.endsWith("Precise") then
@@ -124,11 +129,16 @@ class ReflectionAnalysisTest extends AnyFunSuite:
          ConstantAnalysis.Value.Float32(Topped.Actual(_)) | ConstantAnalysis.Value.Float64(Topped.Actual(_)) => true
     case _ => false
 
-  for m <- targets do
-    test(s"constant analysis with reflection for ${m.name}"):
+  // with a global heap, a read of a field also sees the values that are written later: `Counter.next()` returns
+  // `++count`, which reads the default value 0 of a new counter before the write of 1, but the global heap contains
+  // the write of 1, so the result is not exact
+  val impreciseWithGlobalHeap: Set[String] = Set("newInstancePrecise", "classNewInstancePrecise")
+
+  for m <- targets; global <- Seq(false, true) do
+    test(s"constant analysis with reflection for ${m.name}${suffix(global)}"):
       val concrete = runConcrete(m)
-      val abstractResult = runAbstract(m)
+      val abstractResult = runAbstract(m, global)
       info(s"concrete: $concrete, abstract: $abstractResult")
       assert(isSound(concrete, abstractResult), s"abstract result $abstractResult does not contain concrete result $concrete")
-      if m.name.endsWith("Precise") then
+      if m.name.endsWith("Precise") && !(global && impreciseWithGlobalHeap.contains(m.name)) then
         assert(isPrecise(abstractResult), s"expected precise result for ${m.name}")

@@ -322,7 +322,35 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case Topped.Actual(b) => Topped.Actual(!b)
       case Topped.Top => Topped.Top
 
-  class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value]) extends GenericInstance:
+  // The result of the analysis in rounds with a global heap: the instance of the final round (in which the heap did
+  // not grow), the result of that round, and the number of rounds.
+  case class Rounds[I, R](instance: I, result: R, rounds: Int)
+
+  // Runs an analysis in rounds with a global heap (Instance with globalHeap = true). Every round analyzes the program
+  // from scratch (fresh fixpoint caches) with the heap of the previous round as global heap, until a round does not
+  // grow the heap. In the final round, every read of the heap sees the final heap and the analysis writes nothing new,
+  // so the result of the final round is sound (theorem round_sound in sturdy-fixpoint-lean: the round is a fixpoint
+  // computation of a sound fixpoint algorithm for the abstract interpreter specialized to the final heap).
+  // `mk` creates the instance of a round from its initial heap, `run` runs the analysis in it.
+  def inRounds[I <: Instance, R](mk: Map[abstractions.Addr, Value] => I, initialHeap: Map[abstractions.Addr, Value] = Map(),
+                                 maxRounds: Int = 1000)(run: I => R): Rounds[I, R] =
+    var heap = initialHeap
+    var round = 0
+    while true do
+      round += 1
+      val interp = mk(heap)
+      val result = run(interp)
+      val grown = interp.store.getState
+      if grown == heap then return Rounds(interp, result, round)
+      if round >= maxRounds then throw IllegalStateException(s"the heap still grows after $maxRounds rounds")
+      heap = grown
+    throw IllegalStateException("unreachable")
+
+  // globalHeap: the store is a global state that only grows (see GenericInterpreter.globalStore); the analysis must be
+  // run with inRounds then
+  class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = false) extends GenericInstance:
+    override protected def globalStore: Boolean = globalHeap
+
     override val fixpoint: fix.Fixpoint[FixIn, FixOut] =
       fix.log(new Logger[FixIn, FixOut]:
         override def enter(dom: FixIn): Unit = ()

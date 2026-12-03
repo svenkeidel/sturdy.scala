@@ -191,7 +191,8 @@ object NjrTests:
   private def joinValues(vs1: Seq[AValue], vs2: Seq[AValue]): Seq[AValue] =
     vs1.lazyZip(vs2).map((v1, v2) => joinValue(v1, v2).get)
 
-  class RecordingAnalysis(proj: Project[URL]) extends ConstantAnalysis.Instance(proj, Map()):
+  class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AValue] = Map(), globalHeap: Boolean = false)
+    extends ConstantAnalysis.Instance(proj, initStore, globalHeap):
     val states: java.util.IdentityHashMap[Method, mutable.HashMap[Int, AbstractState]] = java.util.IdentityHashMap()
     private val isApplication: java.util.IdentityHashMap[ClassFile, java.lang.Boolean] = java.util.IdentityHashMap()
 
@@ -220,36 +221,49 @@ object NjrTests:
   case class AbstractOutcome(returned: Option[AValue], thrown: Seq[AValue], failures: Set[String])
 
   enum AnalysisResult:
-    case Completed(interp: RecordingAnalysis, outcome: AbstractOutcome, millis: Long)
+    // rounds: the number of rounds of the analysis with a global heap (1 without)
+    case Completed(interp: RecordingAnalysis, outcome: AbstractOutcome, millis: Long, rounds: Int)
     case Unsupported(reason: String)
     case Crashed(reason: String)
     case Timeout
 
     def label: String = this match
-      case Completed(_, _, _) => "completed"
+      case Completed(_, _, _, _) => "completed"
       case Unsupported(_) => "unsupported"
       case Crashed(_) => "error"
       case Timeout => "timeout"
 
-  def runAnalysis(proj: Project[URL], main: Method): AnalysisResult =
+  // whether the analysis runs in rounds with a global heap (environment variable NJR_GLOBAL_HEAP=true): the states
+  // and outcome of the final round are checked
+  val globalHeap: Boolean = sys.env.get("NJR_GLOBAL_HEAP").contains("true")
+
+  // analyzes main in the instance; throws if the analysis does not support the program
+  private def analyzeMain(interp: RecordingAnalysis, main: Method): AbstractOutcome =
+    given Site = Site.External
+    interp.stack.push(interp.createArray(AValue.Int32(Topped.Actual(0)), ClassType.String))
+    val failures = interp.failure.asInstanceOf[CollectedFailures[?]]
+    val r = failures.fallible:
+      try Some(interp.invokeExternal(main)) catch case AbstractSturdyException => None
+    val thrown = interp.except.getState.toOption.toSeq.flatMap(_.collect:
+      case (ExceptionTarget.Throw(_), state) => state.value)
+    def show(msgs: Iterable[(Any, String)]) = msgs.map((k, msg) => s"$k: $msg").toSet
+    r match
+      case AFallible.Unfailing(r) => AbstractOutcome(r, thrown, Set())
+      case AFallible.MaybeFailing(r, msgs) => AbstractOutcome(r, thrown, show(msgs.set))
+      case AFallible.Failing(msgs) => AbstractOutcome(None, thrown, show(msgs.set))
+      case AFallible.Diverging(recur) => AbstractOutcome(None, thrown, Set(s"diverging: $recur"))
+
+  def runAnalysis(proj: Project[URL], main: Method, global: Boolean = globalHeap): AnalysisResult =
     val start = System.nanoTime()
+    def millis = (System.nanoTime() - start) / 1000000
     val result = withTimeout:
-      val interp = RecordingAnalysis(proj)
-      given Site = Site.External
-      interp.stack.push(interp.createArray(AValue.Int32(Topped.Actual(0)), ClassType.String))
-      val failures = interp.failure.asInstanceOf[CollectedFailures[?]]
       try
-        val r = failures.fallible:
-          try Some(interp.invokeExternal(main)) catch case AbstractSturdyException => None
-        val thrown = interp.except.getState.toOption.toSeq.flatMap(_.collect:
-          case (ExceptionTarget.Throw(_), state) => state.value)
-        def show(msgs: Iterable[(Any, String)]) = msgs.map((k, msg) => s"$k: $msg").toSet
-        val outcome = r match
-          case AFallible.Unfailing(r) => AbstractOutcome(r, thrown, Set())
-          case AFallible.MaybeFailing(r, msgs) => AbstractOutcome(r, thrown, show(msgs.set))
-          case AFallible.Failing(msgs) => AbstractOutcome(None, thrown, show(msgs.set))
-          case AFallible.Diverging(recur) => AbstractOutcome(None, thrown, Set(s"diverging: $recur"))
-        AnalysisResult.Completed(interp, outcome, (System.nanoTime() - start) / 1000000)
+        if global then
+          val rounds = ConstantAnalysis.inRounds(heap => RecordingAnalysis(proj, heap, globalHeap = true))(analyzeMain(_, main))
+          AnalysisResult.Completed(rounds.instance, rounds.result, millis, rounds.rounds)
+        else
+          val interp = RecordingAnalysis(proj)
+          AnalysisResult.Completed(interp, analyzeMain(interp, main), millis, 1)
       catch
         case e: UnsupportedOperationException => AnalysisResult.Unsupported(String.valueOf(e.getMessage).take(200))
         case e: InterruptedException => throw e
@@ -576,7 +590,9 @@ object NjrTests:
     violations: Seq[(Violation, Long)],
     // library methods that returned objects of the application which the analysis does not know (see CheckingInterpreter)
     unknownApplicationResults: Map[(String, String), Long],
-    error: Option[String]
+    error: Option[String],
+    // the number of rounds of the analysis with a global heap
+    rounds: Int = 1
   ):
     def definite: Seq[(Violation, Long)] = violations.filterNot(_._1.underCallback)
     def underCallback: Seq[(Violation, Long)] = violations.filter(_._1.underCallback)
@@ -611,7 +627,7 @@ object NjrTests:
       case None => failed(s"no main method in ${b.mainClass}")
       case Some(main) =>
         runAnalysis(proj, main) match
-          case AnalysisResult.Completed(analysis, outcome, millis) =>
+          case AnalysisResult.Completed(analysis, outcome, millis, rounds) =>
             val analyzed = analysis.states.values.asScala.map(_.size).sum
             val (interp, concrete) = runConcrete(proj, main, analysis)
             // the outcome of main is only checked if the concrete interpreter agrees with the JVM: an exception of the
@@ -630,7 +646,7 @@ object NjrTests:
               interp.map(_.stdout.toString).getOrElse(""),
               interp.map(_.checkedExecutions).getOrElse(0L), interp.map(_.checkedInstructions.size).getOrElse(0),
               interp.map(_.checkedUnderCallback).getOrElse(0L), interp.map(_.callbacks).getOrElse(0),
-              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None)
+              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds)
           case r =>
             val detail = r match
               case AnalysisResult.Unsupported(reason) => reason
@@ -647,7 +663,7 @@ object NjrTests:
       // the summary of each benchmark is written as soon as it is done, so that results survive a crash of the test run
       def runAndLog(b: Benchmark): Result =
         val r = run(b)
-        val line = Seq(b.id, r.status, r.analysis, r.analysisMillis.map(_.toString).getOrElse(""),
+        val line = Seq(b.id, r.status, r.analysis, r.analysisMillis.map(ms => if globalHeap then s"$ms (${r.rounds} rounds)" else ms.toString).getOrElse(""),
           r.concrete.map(c => s"${c.label} ${c.detail}").getOrElse(""), r.agreement, r.checkedExecutions.toString,
           r.checkedInstructions.toString, r.definite.size.toString, r.underCallback.size.toString,
           r.definite.headOption.map((v, _) => s"${v.kindLabel} at ${v.method}:${v.pc}: ${v.detail}").getOrElse(""),
@@ -670,6 +686,7 @@ object NjrTests:
     val sb = StringBuilder()
     sb.append(s"# NJR-1: soundness of the constant analysis\n\n")
     sb.append(s"${results.size} benchmarks, time budget $timeoutSeconds s per run of each interpreter, $jvmTimeoutSeconds s per run of the JVM.\n\n")
+    if globalHeap then sb.append("The analysis runs in rounds with a global heap (NJR_GLOBAL_HEAP=true).\n\n")
     def table(title: String, labels: Seq[(String, Int)]): Unit =
       sb.append(s"| $title | benchmarks |\n|---|---|\n")
       labels.foreach((l, n) => sb.append(s"| $l | $n |\n"))

@@ -5,6 +5,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.RealPrograms.*
+import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.generic.JvmExcept
 
 // Soundness tests of the models of library methods of the constant analysis (analyses.LibraryModels), one test per
@@ -32,11 +33,20 @@ object LibraryModelTargets:
 class LibraryModelsTest extends AnyFunSuite:
   import LibraryModelTargets.*
 
-  for m <- targets do
-    test(s"library model is sound for ${m.name}"):
+  // the analysis of the target, with a global heap in rounds (the instance of the final round) or without
+  def analyze(m: Method, global: Boolean): (NjrTests.RecordingAnalysis, Option[ConstantAnalysis.Value]) =
+    def run(analysis: NjrTests.RecordingAnalysis) = try Some(analysis.invokeExternal(m)) catch case AbstractSturdyException => None
+    if global then
+      val rounds = ConstantAnalysis.inRounds(heap => NjrTests.RecordingAnalysis(project, heap, globalHeap = true))(run)
+      (rounds.instance, rounds.result)
+    else
+      val analysis = NjrTests.RecordingAnalysis(project)
+      (analysis, run(analysis))
+
+  for m <- targets; global <- Seq(false, true) do
+    test(s"library model is sound for ${m.name}${if global then " with a global heap" else ""}"):
       withLargeStack:
-        val analysis = NjrTests.RecordingAnalysis(project)
-        val abstractResult = try Some(analysis.invokeExternal(m)) catch case AbstractSturdyException => None
+        val (analysis, abstractResult) = analyze(m, global)
         val interp = NjrTests.CheckingInterpreter(project, analysis)
         val concrete =
           try interp.invokeExternal(m)
@@ -53,6 +63,7 @@ class LibraryModelsTest extends AnyFunSuite:
           case Some(r) => assert(NjrTests.contains(interp, concrete, r), s"the concrete interpreter returns $concrete, the analysis $r")
         info(s"concrete: $concrete, abstract: $abstractResult")
 
+  for m <- targets do
     test(s"concrete interpreter agrees with the JVM on ${m.name}"):
       val concrete = withLargeStack:
         try ConcreteInterpreter.Instance(project, Map()).invokeExternal(m)

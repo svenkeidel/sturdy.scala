@@ -12,7 +12,7 @@ import sturdy.effect.failure.{Failure, FailureKind}
 import sturdy.effect.operandstack.DecidableOperandStack
 import sturdy.effect.store.Store
 import sturdy.effect.symboltable.DecidableSymbolTable
-import sturdy.effect.{EffectList, EffectStack}
+import sturdy.effect.{Effect, EffectList, EffectStack}
 import sturdy.fix
 import sturdy.language.bytecode.abstractions.{ArrayOpContext, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Site, StaticMethodDeclaration, getIdent}
 import sturdy.language.bytecode.algorithms.java6.{accessControl, resolveClass, resolveField, resolveInterfaceMethod, resolveMethod}
@@ -122,12 +122,23 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // may only be accessed after successful initialization
   val staticFieldTable: DecidableSymbolTable[Unit, FieldIdent, Addr]
 
+  // Whether the store is a global state that only grows (abstract interpreters whose store only has weak updates).
+  // A global store is not part of the states of the effect stack: not of the in- and out-states of fixpoint nodes,
+  // not of the states of jumps, returns and exceptions, and not of the joins of alternative computations, whose
+  // writes accumulate in the store. The analysis must then run in rounds until the store does not grow anymore
+  // (see ConstantAnalysis.inRounds and the soundness proof in sturdy-fixpoint-lean).
+  protected def globalStore: Boolean = false
+
+  // the effects that belong to the state of the effect stack
+  private def stateEffects(effects: Effect*): EffectList =
+    EffectList(effects.filterNot(e => globalStore && (e eq store))*)
+
   // needs to be lazy due to the initialization order, do not use the companion object here!
   // the initialization state of the classes belongs to the state, since it determines which static fields exist
   implicit val effectStack: EffectStack = new EffectStack(
-    EffectList(stack, failure, except, objFieldAlloc, objAlloc, arrayValAlloc, arrayAlloc, store, frame, staticFieldTable, classInitializationState),
-    { case FixIn.Exception => EffectList(stack, store, frame, staticFieldTable, classInitializationState) },
-    { case FixIn.Exception => EffectList(stack, store, frame, staticFieldTable, classInitializationState) })
+    stateEffects(stack, failure, except, objFieldAlloc, objAlloc, arrayValAlloc, arrayAlloc, store, frame, staticFieldTable, classInitializationState),
+    { case FixIn.Exception => stateEffects(stack, store, frame, staticFieldTable, classInitializationState) },
+    { case FixIn.Exception => stateEffects(stack, store, frame, staticFieldTable, classInitializationState) })
 
   // an operation that may throw an exception of the class or complete normally (only needed by abstract interpreters)
   def mayThrow(c: ClassType)(using Site): Unit
