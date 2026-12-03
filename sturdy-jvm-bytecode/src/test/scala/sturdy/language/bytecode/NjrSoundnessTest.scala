@@ -191,7 +191,7 @@ object NjrTests:
   private def joinValues(vs1: Seq[AValue], vs2: Seq[AValue]): Seq[AValue] =
     vs1.lazyZip(vs2).map((v1, v2) => joinValue(v1, v2).get)
 
-  class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AValue] = Map(), globalHeap: Boolean = false)
+  class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AValue] = Map(), globalHeap: Boolean = true)
     extends ConstantAnalysis.Instance(proj, initStore, globalHeap):
     val states: java.util.IdentityHashMap[Method, mutable.HashMap[Int, AbstractState]] = java.util.IdentityHashMap()
     private val isApplication: java.util.IdentityHashMap[ClassFile, java.lang.Boolean] = java.util.IdentityHashMap()
@@ -233,9 +233,9 @@ object NjrTests:
       case Crashed(_) => "error"
       case Timeout => "timeout"
 
-  // whether the analysis runs in rounds with a global heap (environment variable NJR_GLOBAL_HEAP=true): the states
-  // and outcome of the final round are checked
-  val globalHeap: Boolean = sys.env.get("NJR_GLOBAL_HEAP").contains("true")
+  // whether the analysis runs in rounds with a global heap (the default; NJR_GLOBAL_HEAP=false selects the
+  // flow-sensitive heap): the states and outcome of the final round are checked
+  val globalHeap: Boolean = !sys.env.get("NJR_GLOBAL_HEAP").contains("false")
 
   // analyzes main in the instance; throws if the analysis does not support the program
   private def analyzeMain(interp: RecordingAnalysis, main: Method): AbstractOutcome =
@@ -262,7 +262,7 @@ object NjrTests:
           val rounds = ConstantAnalysis.inRounds(heap => RecordingAnalysis(proj, heap, globalHeap = true))(analyzeMain(_, main))
           AnalysisResult.Completed(rounds.instance, rounds.result, millis, rounds.rounds)
         else
-          val interp = RecordingAnalysis(proj)
+          val interp = RecordingAnalysis(proj, globalHeap = false)
           AnalysisResult.Completed(interp, analyzeMain(interp, main), millis, 1)
       catch
         case e: UnsupportedOperationException => AnalysisResult.Unsupported(String.valueOf(e.getMessage).take(200))
@@ -370,10 +370,29 @@ object NjrTests:
     case Site.Instruction(mth, pc) => s"${mth.classFile.thisType.toJava}.${mth.name}:$pc"
     case s => s.toString
 
+  // the precision of the abstract states that the analysis recorded at the instructions of the application: the
+  // number of recorded values (operands and locals), the number of them that are ⊤ (numbers, or references that may
+  // be unknown objects), and a digest of all states (equal digests: equally precise results)
+  def precision(analysis: RecordingAnalysis): String =
+    val lines = mutable.ArrayBuffer[String]()
+    var values = 0L
+    var tops = 0L
+    def isTop(v: AValue): Boolean = v match
+      case AValue.Int32(Topped.Top) | AValue.Int64(Topped.Top) | AValue.Float32(Topped.Top) | AValue.Float64(Topped.Top) | AValue.TopValue => true
+      case AValue.ReferenceValue(r) => r.unknown
+      case _ => false
+    for (mth, pcs) <- analysis.states.asScala; (pc, st) <- pcs do
+      val vs = st.stack ++ st.locals
+      values += vs.size
+      tops += vs.count(isTop)
+      lines += s"${mth.toJava}:$pc ${vs.map(v => if v == null then "-" else showAbstract(v)).mkString(" ")}"
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(lines.sorted.mkString("\n").getBytes("UTF-8"))
+    s"$values values, $tops top, digest ${digest.take(6).map(b => f"$b%02x").mkString}"
+
   def showAbstract(a: AValue): String = a match
     case AValue.ReferenceValue(r) =>
-      val parts = r.objects.toSeq.map(o => s"${o.cls.thisType.toJava}@${o.oid.addrs.map(showAddr).mkString(",")}") ++
-        r.arrays.toSeq.map(arr => s"${arr.arrayType.toJava}[${arr.length}]@${arr.aid.addrs.map(showAddr).mkString(",")}") ++
+      val parts = r.objects.toSeq.map(o => s"${o.cls.thisType.toJava}@${o.oid.addrs.map(showAddr).toSeq.sorted.mkString(",")}").sorted ++
+        r.arrays.toSeq.map(arr => s"${arr.arrayType.toJava}[${arr.length}]@${arr.aid.addrs.map(showAddr).toSeq.sorted.mkString(",")}").sorted ++
         (if r.maybeNull then Seq("null") else Seq()) ++ (if r.unknown then Seq("?") else Seq())
       parts.mkString("{", ", ", "}")
     case _ => a.toString
@@ -592,7 +611,9 @@ object NjrTests:
     unknownApplicationResults: Map[(String, String), Long],
     error: Option[String],
     // the number of rounds of the analysis with a global heap
-    rounds: Int = 1
+    rounds: Int = 1,
+    // the precision of the recorded abstract states (see precision)
+    precision: String = ""
   ):
     def definite: Seq[(Violation, Long)] = violations.filterNot(_._1.underCallback)
     def underCallback: Seq[(Violation, Long)] = violations.filter(_._1.underCallback)
@@ -646,7 +667,7 @@ object NjrTests:
               interp.map(_.stdout.toString).getOrElse(""),
               interp.map(_.checkedExecutions).getOrElse(0L), interp.map(_.checkedInstructions.size).getOrElse(0),
               interp.map(_.checkedUnderCallback).getOrElse(0L), interp.map(_.callbacks).getOrElse(0),
-              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds)
+              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds, precision(analysis))
           case r =>
             val detail = r match
               case AnalysisResult.Unsupported(reason) => reason
@@ -667,7 +688,8 @@ object NjrTests:
           r.concrete.map(c => s"${c.label} ${c.detail}").getOrElse(""), r.agreement, r.checkedExecutions.toString,
           r.checkedInstructions.toString, r.definite.size.toString, r.underCallback.size.toString,
           r.definite.headOption.map((v, _) => s"${v.kindLabel} at ${v.method}:${v.pc}: ${v.detail}").getOrElse(""),
-          r.unknownApplicationResults.toSeq.sortBy(-_._2).map { case ((declared, invoked), n) => s"$declared [$invoked] x$n" }.mkString("; "))
+          r.unknownApplicationResults.toSeq.sortBy(-_._2).map { case ((declared, invoked), n) => s"$declared [$invoked] x$n" }.mkString("; "),
+          r.precision)
           .map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
         progress.synchronized(Files.writeString(progress.toPath, line + "\n", java.nio.file.StandardOpenOption.APPEND))
         r
@@ -686,7 +708,7 @@ object NjrTests:
     val sb = StringBuilder()
     sb.append(s"# NJR-1: soundness of the constant analysis\n\n")
     sb.append(s"${results.size} benchmarks, time budget $timeoutSeconds s per run of each interpreter, $jvmTimeoutSeconds s per run of the JVM.\n\n")
-    if globalHeap then sb.append("The analysis runs in rounds with a global heap (NJR_GLOBAL_HEAP=true).\n\n")
+    sb.append(if globalHeap then "The analysis runs in rounds with a global heap.\n\n" else "The analysis uses a flow-sensitive heap (NJR_GLOBAL_HEAP=false).\n\n")
     def table(title: String, labels: Seq[(String, Int)]): Unit =
       sb.append(s"| $title | benchmarks |\n|---|---|\n")
       labels.foreach((l, n) => sb.append(s"| $l | $n |\n"))

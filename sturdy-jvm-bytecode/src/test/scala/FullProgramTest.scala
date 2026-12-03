@@ -21,7 +21,7 @@ class FullProgramTest extends AnyFunSuite:
 
     for(mth <- mainMethods.filter(meth => meth.classFile.thisType.simpleName == "QuickSort")){
       val interp = new ConcreteInterpreter.Instance(pWithLibrary, Map())
-      val absInterp = new ConstantAnalysis.Instance(pWithLibrary, Map())
+      val absInterp = new ConstantAnalysis.Instance(pWithLibrary, Map(), globalHeap = false)
       println("- - - - - - - - - - - - - - - - -")
       println("Executing Method: " ++ mth.name ++ " from " ++ mth.classFile.thisType.simpleName)
       // main expects a String[] argument

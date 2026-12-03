@@ -692,19 +692,21 @@ Two causes multiply:
 
 ### A global monotone heap
 
-Following the diagnosis above, the constant analysis can keep the heap as one global state that only grows
-(`ConstantAnalysis.Instance(..., globalHeap = true)`): the store is not part of the in- and out-states of fixpoint
+Following the diagnosis above, the constant analysis keeps the heap as one global state that only grows
+(`ConstantAnalysis.Instance(..., globalHeap = true)`, run in rounds by `ConstantAnalysis.analyze`): the store is not part of the in- and out-states of fixpoint
 nodes, of the states of jumps, returns and exceptions, or of the joins of alternative computations, and
 `ConstantAnalysis.inRounds` analyzes the program in rounds (fresh fixpoint caches, the heap of the previous round)
 until a round does not grow the heap. The soundness of this algorithm is proven in Lean in `sturdy-fixpoint-lean`
 (theorems `embed_postfixpoint`, `round_sound` and `solve_sound`, based on Proposition 5.1 and Theorem 5.2 of the
 paper on combinator-based fixpoint algorithms): the final round is a fixpoint computation for the abstract interpreter
 specialized to the final heap. The heap becomes flow-insensitive: a read sees all values written anywhere, also later.
-The default is still the flow-sensitive heap.
+This is the default of the constant analysis; `ConstantAnalysis.analyze(proj, globalHeap = false)` (or
+`Instance(..., globalHeap = false)`) selects the flow-sensitive heap, and `NJR_GLOBAL_HEAP=false` selects it in the
+NJR tests.
 
 Measured on the 7 benchmarks of the profile above (60 s): 6 of the 7 analyses complete in 3 to 18 s with 2 to 4
 rounds (all 7 exceeded 60 s before), and the analysis evaluates 17 000 to 30 000 instructions per second instead of
-800 to 2 000. On all 293 benchmarks (60 s, NJR_GLOBAL_HEAP=true):
+800 to 2 000. On all 293 benchmarks (60 s):
 
 | outcome | flow-sensitive heap | global heap |
 |---|---|---|
@@ -734,8 +736,9 @@ heap because fixpoint nodes hit the cache much more often:
   state carried by the exception; this frame was joined with operand frames of other heights (the join of operand
   frames pads the shorter one). The frame is now cleared after the state has been captured (`leaveThrownState`).
 
-The tests of the constant analysis, the library summaries, the reflection models and the library models run with and
-without a global heap. All are sound; two reflection targets are no longer exact with a global heap (`++count` on a new
+The tests of the constant analysis, the library summaries, the reflection models and the library models run with the
+global heap and with the flow-sensitive heap (tests named "... with a flow-sensitive heap"); the instruction soundness
+tests use the flow-sensitive heap (they inspect the state after a single instruction). All are sound; two reflection targets are no longer exact with a global heap (`++count` on a new
 object reads the default value 0 before the write, but the global heap also contains the written value).
 The WebAssembly tests could not be run in this environment (they need the native Apron binaries).
 

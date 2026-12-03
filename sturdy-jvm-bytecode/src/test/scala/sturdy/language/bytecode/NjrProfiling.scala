@@ -47,7 +47,7 @@ object NjrProfiling:
     var rounds = 0
 
   class ProfilingAnalysis(proj: Project[URL], val counters: Counters, initStore: Map[abstractions.Addr, ConstantAnalysis.Value] = Map(),
-                          globalHeap: Boolean = false) extends ConstantAnalysis.Instance(proj, initStore, globalHeap):
+                          globalHeap: Boolean = true) extends ConstantAnalysis.Instance(proj, initStore, globalHeap):
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       if mth != null then counters.evals((mth, pc)) = counters.evals.getOrElse((mth, pc), 0L) + 1
       super.eval(inst, mth, pc)
@@ -130,7 +130,7 @@ object NjrProfiling:
     def runAll(): String =
       if NjrTests.globalHeap then
         ConstantAnalysis.inRounds[ProfilingAnalysis, String](heap => ProfilingAnalysis(proj, counters, heap, globalHeap = true))(run).result
-      else run(ProfilingAnalysis(proj, counters))
+      else run(ProfilingAnalysis(proj, counters, globalHeap = false))
     val result = NjrTests.withTimeout(runAll())
     val millis = (System.nanoTime() - start) / 1000000
     recording.stop()

@@ -45,7 +45,7 @@ class test extends AnyFunSuite:
 
     val interp = new ConcreteInterpreter.Instance(pWithLibrary, Map())
 
-    val absInterp = new ConstantAnalysis.Instance(pWithLibrary, Map())
+    val absInterp = new ConstantAnalysis.Instance(pWithLibrary, Map(), globalHeap = false)
 
     //val fixpoint = new ConcreteFixpoint[FixIn, FixOut]
 

@@ -4,7 +4,7 @@ import org.opalj.br.analyses.Project
 import org.opalj.br.{ArrayType, BaseType, BooleanType, ByteType, CharType, ClassFile, ClassType, DoubleType, Field, FieldType, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type, VoidType}
 import sturdy.data.{*, given}
 import sturdy.data.MayJoin.WithJoin
-import sturdy.effect.{EffectStack, TrySturdy}
+import sturdy.effect.{EffectStack, SturdyThrowable, TrySturdy}
 import sturdy.util.{Lazy, lazily}
 import sturdy.effect.allocation.{AAllocatorFromContext, Allocator}
 import sturdy.effect.callframe.JoinableDecidableCallFrame
@@ -331,7 +331,9 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   // grow the heap. In the final round, every read of the heap sees the final heap and the analysis writes nothing new,
   // so the result of the final round is sound (theorem round_sound in sturdy-fixpoint-lean: the round is a fixpoint
   // computation of a sound fixpoint algorithm for the abstract interpreter specialized to the final heap).
-  // `mk` creates the instance of a round from its initial heap, `run` runs the analysis in it.
+  // `mk` creates the instance of a round from its initial heap, `run` runs the analysis in it. Exceptions and failures
+  // of the analyzed program (e.g., a main method that always throws) end a round like a result; the one of the final
+  // round is rethrown.
   def inRounds[I <: Instance, R](mk: Map[abstractions.Addr, Value] => I, initialHeap: Map[abstractions.Addr, Value] = Map(),
                                  maxRounds: Int = 1000)(run: I => R): Rounds[I, R] =
     var heap = initialHeap
@@ -339,16 +341,27 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     while true do
       round += 1
       val interp = mk(heap)
-      val result = run(interp)
+      val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
       val grown = interp.store.getState
-      if grown == heap then return Rounds(interp, result, round)
+      if grown == heap then result match
+        case Right(r) => return Rounds(interp, r, round)
+        case Left(e) => throw e
       if round >= maxRounds then throw IllegalStateException(s"the heap still grows after $maxRounds rounds")
       heap = grown
     throw IllegalStateException("unreachable")
 
-  // globalHeap: the store is a global state that only grows (see GenericInterpreter.globalStore); the analysis must be
-  // run with inRounds then
-  class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = false) extends GenericInstance:
+  // Runs the constant analysis: with a global heap (the default) in rounds, returning the instance and result of the
+  // final round; with a flow-sensitive heap (globalHeap = false) in a single instance.
+  def analyze[R](proj: Project[URL], globalHeap: Boolean = true)(run: Instance => R): Rounds[Instance, R] =
+    if globalHeap then inRounds(heap => Instance(proj, heap, globalHeap = true))(run)
+    else
+      val interp = Instance(proj, Map(), globalHeap = false)
+      Rounds(interp, run(interp), 1)
+
+  // globalHeap: the store is a global state that only grows (see GenericInterpreter.globalStore); the analysis must
+  // then be run in rounds (analyze, inRounds). With globalHeap = false, the heap is flow-sensitive and part of the
+  // states of the fixpoint algorithm.
+  class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = true) extends GenericInstance:
     override protected def globalStore: Boolean = globalHeap
 
     // the operand frame that remains after a jump, return or exception is meaningless (its handler restores the state

@@ -40,11 +40,11 @@ class LibraryModelsTest extends AnyFunSuite:
       val rounds = ConstantAnalysis.inRounds(heap => NjrTests.RecordingAnalysis(project, heap, globalHeap = true))(run)
       (rounds.instance, rounds.result)
     else
-      val analysis = NjrTests.RecordingAnalysis(project)
+      val analysis = NjrTests.RecordingAnalysis(project, globalHeap = false)
       (analysis, run(analysis))
 
   for m <- targets; global <- Seq(false, true) do
-    test(s"library model is sound for ${m.name}${if global then " with a global heap" else ""}"):
+    test(s"library model is sound for ${m.name}${if global then "" else " with a flow-sensitive heap"}"):
       withLargeStack:
         val (analysis, abstractResult) = analyze(m, global)
         val interp = NjrTests.CheckingInterpreter(project, analysis)

@@ -187,11 +187,11 @@ object OpenJdkTests:
       case None => Outcome.Unsupported(s"no main method in ${run.mainClass}")
       case Some(main) =>
         val start = System.nanoTime()
-        val interp = ConstantAnalysis.Instance(proj, Map())
         given Site = Site.External
-        interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(run.args.size)), ClassType.String))
         try
-          interp.invokeExternal(main)
+          ConstantAnalysis.analyze(proj): interp =>
+            interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(run.args.size)), ClassType.String))
+            interp.invokeExternal(main)
           Outcome.Pass
         catch
           case AbstractSturdyException =>

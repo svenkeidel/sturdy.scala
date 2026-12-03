@@ -129,7 +129,8 @@ object InstructionSoundness:
       if parts.isEmpty then "no outcome" else parts.mkString(", ")
 
   def runAbstract(m: Method, args: Seq[Arg]): AbstractOutcome =
-    val interp = ConstantAnalysis.Instance(project, Map())
+    // a single instruction: one instance with a flow-sensitive heap, whose final state is inspected
+    val interp = ConstantAnalysis.Instance(project, Map(), globalHeap = false)
     args.foreach(a => interp.stack.push(a.abstractValue))
     val failures = interp.failure.asInstanceOf[CollectedFailures[?]]
     val result = failures.fallible:

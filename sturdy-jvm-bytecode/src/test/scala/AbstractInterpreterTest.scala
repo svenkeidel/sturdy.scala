@@ -37,7 +37,7 @@ class AbstractInterpreterTest extends AnyFunSuite:
     println("- - - - - - - - - - - - - - -")
     for(mth <- testMths){
       val interp = new ConcreteInterpreter.Instance(pWithLibrary, Map())
-      val constInterp = new ConstantAnalysis.Instance(pWithLibrary, Map())
+      val constInterp = new ConstantAnalysis.Instance(pWithLibrary, Map(), globalHeap = false)
       println("Executing Method: " ++ mth.name)
       println("Concrete Interpretation: " ++ interp.invokeExternal(mth).toString)
       println("Abstract Interpretation Constant Analysis: " ++ constInterp.invokeExternal(mth).toString)

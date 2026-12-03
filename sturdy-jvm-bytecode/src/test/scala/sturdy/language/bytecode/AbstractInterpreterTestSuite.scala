@@ -11,6 +11,7 @@ import org.scalatest.compatible.Assertion
 import org.scalatest.concurrent.TimeLimits
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
+import sturdy.effect.SturdyThrowable
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.abstractions.Site
 import sturdy.language.bytecode.analyses.ConstantAnalysis
@@ -168,30 +169,36 @@ abstract class AbstractInterpreterTestSuite extends AnyFunSuite with Matchers wi
         // cancelAfter(Span(1, Minutes)):
         assertCase(paths)
 
-  // returns all that is required to run the tested method
-  def runSetup(project: Project[URL], testCase: Path, caseName: String)(method: Method): (ConstantAnalysis.Instance, TestedMethodType) =
-    val mType = method.name match
-      case "main" => TestedMethodType.Main
-      case "run" => TestedMethodType.Run
-      case s => fail(s"[$caseName] invalid method name: $s")
+  // the kind of the tested method
+  def methodType(caseName: String, method: Method): TestedMethodType = method.name match
+    case "main" => TestedMethodType.Main
+    case "run" => TestedMethodType.Run
+    case s => fail(s"[$caseName] invalid method name: $s")
 
-    val abstractInterpreter = ConstantAnalysis.Instance(project, Map())
-    // args for invocation of main
-    implicit val site: Site = Site.External
-    abstractInterpreter.stack.push(abstractInterpreter.createArray(abstractInterpreter.bytecodeOps.i32ops.integerLit(0), ClassType.String))
-    if mType == TestedMethodType.Run then
-      // push System.out
-      abstractInterpreter.stack.push(abstractInterpreter.createObject(ClassTypeValues.PrintStream))
-    (abstractInterpreter, mType)
+  // analyzes the tested method (in rounds with a global heap); returns the instance of the final round and the result
+  // or the exception or failure of the analysis
+  def analyze(project: Project[URL], caseName: String, method: Method): (ConstantAnalysis.Instance, Either[SturdyThrowable, ConstantAnalysis.Value]) =
+    val mType = methodType(caseName, method)
+    val rounds = ConstantAnalysis.analyze(project): abstractInterpreter =>
+      // args for invocation of main
+      implicit val site: Site = Site.External
+      abstractInterpreter.stack.push(abstractInterpreter.createArray(abstractInterpreter.bytecodeOps.i32ops.integerLit(0), ClassType.String))
+      if mType == TestedMethodType.Run then
+        // push System.out
+        abstractInterpreter.stack.push(abstractInterpreter.createObject(ClassTypeValues.PrintStream))
+      try Right(abstractInterpreter.invokeExternal(method)) catch case e: SturdyThrowable => Left(e)
+    (rounds.instance, rounds.result)
 
   def runPositive(project: Project[URL], testCase: Path, caseName: String)(method: Method): Assertion =
-    val (abstractInterpreter, mType) = runSetup(project, testCase, caseName)(method)
-    val v = try
-      abstractInterpreter.invokeExternal(method)
+    try
+      val (abstractInterpreter, result) = analyze(project, caseName, method)
+      result match
+        case Right(_) =>
+        // all other exceptions fail the test
+        case Left(CFailureException(abstractInterpreter.AbortEval.Exit(v), _)) =>
+        case Left(CFailureException(abstractInterpreter.AbortEval.Native(m), _)) => cancel(s"[$caseName] native method encountered: $m")
+        case Left(e) => throw e
     catch
-      // all other exceptions fail the test
-      case CFailureException(abstractInterpreter.AbortEval.Exit(v), _) => v
-      case CFailureException(abstractInterpreter.AbortEval.Native(m), _) => cancel(s"[$caseName] native method encountered: $m")
       case e: UnsupportedOperationException if e.getMessage.contains("unsupported instruction") => cancel(s"[$caseName] " + e.getMessage)
 
     // TODO: consider adding assertions
@@ -199,11 +206,12 @@ abstract class AbstractInterpreterTestSuite extends AnyFunSuite with Matchers wi
     Succeeded
 
   def runNegative(project: Project[URL], testCase: Path, caseName: String)(method: Method, expectedException: ReferenceType): Assertion =
-    val (abstractInterpreter, _) = runSetup(project, testCase, caseName)(method)
     try
-      abstractInterpreter.invokeExternal(method)
-      fail(s"[$caseName] no exception thrown")
+      val (abstractInterpreter, result) = analyze(project, caseName, method)
+      result match
+        case Right(_) => fail(s"[$caseName] no exception thrown")
+        // all other exceptions fail the test
+        case Left(CFailureException(abstractInterpreter.AbortEval.Native(m), _)) => fail(s"[$caseName] native method encountered: $m")
+        case Left(e) => throw e
     catch
-      // all other exceptions fail the test
-      case CFailureException(abstractInterpreter.AbortEval.Native(m), _) => fail(s"[$caseName] native method encountered: $m")
       case e: UnsupportedOperationException if e.getMessage.contains("unsupported instruction") => fail(s"[$caseName] " + e.getMessage)

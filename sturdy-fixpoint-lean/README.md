@@ -94,7 +94,8 @@ final heap must not write anything new: otherwise reads that happened earlier in
   heap and nothing new is written, so the round is a fixpoint computation for the abstract interpreter specialized to
   the final heap, computed by the existing fixpoint algorithm (`φ_innermost` with stack widening); its result is sound
   by `round_sound`.
-* `ConstantAnalysis.Instance(..., globalHeap = true)` enables it; the default is the flow-sensitive heap.
+* `ConstantAnalysis.analyze` runs the analysis in rounds with a global heap; this is the default.
+  `globalHeap = false` selects the flow-sensitive heap, in which the store is part of all states.
 
 The heap becomes flow-insensitive: a read sees all values written anywhere in the program, also later. Since all heap
 updates of the analysis are weak and the fields of new objects are joined with their default values, the loss is

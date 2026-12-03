@@ -16,13 +16,11 @@ object ConstantAnalysisRunner:
   def runConcrete(m: Method): ConcreteInterpreter.Value = withLargeStack:
     ConcreteInterpreter.Instance(project, Map()).invokeExternal(m)
 
-  // global: the analysis with a global heap, in rounds (ConstantAnalysis.inRounds)
-  def runAbstract(m: Method, global: Boolean = false): ConstantAnalysis.Value = withLargeStack:
-    if global then
-      ConstantAnalysis.inRounds(heap => ConstantAnalysis.Instance(project, heap, globalHeap = true))(_.invokeExternal(m)).result
-    else ConstantAnalysis.Instance(project, Map()).invokeExternal(m)
+  // global: the analysis with a global heap, in rounds (the default); otherwise with a flow-sensitive heap
+  def runAbstract(m: Method, global: Boolean = true): ConstantAnalysis.Value = withLargeStack:
+    ConstantAnalysis.analyze(project, globalHeap = global)(_.invokeExternal(m)).result
 
-  def suffix(global: Boolean): String = if global then " with a global heap" else ""
+  def suffix(global: Boolean): String = if global then "" else " with a flow-sensitive heap"
 
   // whether the concrete value is described by the abstract value
   def isSound(c: ConcreteInterpreter.Value, a: ConstantAnalysis.Value): Boolean =
@@ -72,10 +70,11 @@ class ConstantAnalysisProgramsTest extends AnyFunSuite:
       var result: Option[Either[Throwable, String]] = None
       val thread = Thread(null, () => result = Some(
         try
-          val interp = ConstantAnalysis.Instance(project, Map())
           given Site = Site.External
-          interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(0)), ClassType.String))
-          Right(interp.invokeExternal(mainMethod(program)).toString)
+          Right(ConstantAnalysis.analyze(project): interp =>
+            interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(0)), ClassType.String))
+            interp.invokeExternal(mainMethod(program))
+          .result.toString)
         catch
           // exceptions and failures of the analyzed program are results of the analysis
           case e: SturdyThrowable => Right(e.toString)
