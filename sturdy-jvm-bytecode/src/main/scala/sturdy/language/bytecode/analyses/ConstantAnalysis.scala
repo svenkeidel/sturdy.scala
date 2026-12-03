@@ -351,6 +351,11 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = false) extends GenericInstance:
     override protected def globalStore: Boolean = globalHeap
 
+    // the operand frame that remains after a jump, return or exception is meaningless (its handler restores the state
+    // carried by the exception); it is cleared, such that it does not mix with the operand frames of alternative
+    // computations or of other iterations of fixpoint nodes, which may have a different height
+    override protected def leaveThrownState(): Unit = stack.clearCurrentOperandFrame()
+
     override val fixpoint: fix.Fixpoint[FixIn, FixOut] =
       fix.log(new Logger[FixIn, FixOut]:
         override def enter(dom: FixIn): Unit = ()

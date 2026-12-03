@@ -153,10 +153,23 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   protected def restoreExceptionState(state: Any): Unit = effectStack.setOutState(FixIn.Exception, state)
 
   protected def jump(target: Int): Nothing =
-    except.throws(JvmExcept.Jump(target, exceptionState()))
+    throwWithState(JvmExcept.Jump(target, _))
 
   protected def throwObject(exception: V, pc: Int): Nothing =
-    except.throws(JvmExcept.ThrowObject(exception, pc, exceptionState()))
+    throwWithState(JvmExcept.ThrowObject(exception, pc, _))
+
+  // Throws a jump, return or exception that carries the current state of the effects of FixIn.Exception, which its
+  // handler restores. Abstract interpreters leave the state that remains after the throw in a canonical form
+  // (leaveThrownState): it is joined with the states of alternative computations and with the outputs of other
+  // iterations of fixpoint nodes, although only the state carried by the exception is meaningful.
+  private def throwWithState(exc: Any => JvmExcept[V]): Nothing =
+    val state = exceptionState()
+    leaveThrownState()
+    except.throws(exc(state))
+
+  // Called after the state of a jump, return or exception has been captured. The concrete interpreter keeps the state
+  // (its jumps continue in the current state).
+  protected def leaveThrownState(): Unit = ()
 
   // evaluates body and handles the objects it throws (used by models of methods that catch exceptions, e.g.,
   // reflective invocations that wrap the exceptions of the invoked method). other control flow is propagated.
@@ -481,10 +494,10 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         val returnValue = stack.popOrAbort()
         stack.clearCurrentOperandFrame()
         stack.push(returnValue)
-        except.throws(JvmExcept.Return(returnValue, exceptionState()))
+        throwWithState(JvmExcept.Return(returnValue, _))
       case RETURN =>
         stack.clearCurrentOperandFrame()
-        except.throws(JvmExcept.Return(voidOps.value(), exceptionState()))
+        throwWithState(JvmExcept.Return(voidOps.value(), _))
 
       // Load and Store Statics opcode 178 - 179
       case GETSTATIC(declaringClass, name, fieldType) =>

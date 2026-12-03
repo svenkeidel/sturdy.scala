@@ -235,6 +235,25 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         println(s"${stackHeightMinusOneIndent}POP  $frame \n${stackHeightMinusOneIndent}  <- Initial($result):$out")
       addParentDependency(outCacheEntry)
       PopResult.Unstable(result, None)
+    // A recurrent result is bottom (the computation has no result yet), and so is its output state, which is the
+    // state in which the computation was cut off. Joining that state with the output of a completed computation
+    // would mix unrelated states (e.g., operand stacks of different heights).
+    case Some(outCacheEntry) if result.isRecurrent =>
+      outCacheEntry.stability = Stability.Unstable
+      if (storeIntermediateOutput) {
+        outCacheEntry.dependencies ++= deps
+        addParentDependency(outCacheEntry)
+      }
+      PopResult.Stable(outCacheEntry)
+    case Some(outCacheEntry) if outCacheEntry.result.isRecurrent =>
+      outCacheEntry.stability = Stability.Unstable
+      outCacheEntry.result = result
+      outCacheEntry.out = out
+      if (storeIntermediateOutput) {
+        outCacheEntry.dependencies ++= deps
+        addParentDependency(outCacheEntry)
+      }
+      PopResult.Unstable(result, Some(out))
     case Some(outCacheEntry@OutCacheEntry(previousResult, previousOut)) =>
       LinearStateOperationCounter.wideningCounter += 1
       val joined = (if (widen) state.widenOut[TrySturdy[Codom]](frame._1) else state.joinOut[TrySturdy[Codom]](frame._1))((previousResult,previousOut), (result,out))
