@@ -143,7 +143,7 @@ object NjrTests:
     val cp = Seq(b.classesDir, b.libDir).map(_.getAbsolutePath).mkString(File.pathSeparator)
     val scratch = File(baseDir, s"scratch/${b.id}")
     scratch.mkdirs()
-    val process = ProcessBuilder(javaBin, "-Djava.awt.headless=true", "-cp", cp, b.mainClass)
+    val process = ProcessBuilder(javaBin, "-Xmx512m", "-Djava.awt.headless=true", "-cp", cp, b.mainClass)
       .directory(scratch)
       .redirectError(errFile)
       .redirectOutput(outFile)
