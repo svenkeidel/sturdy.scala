@@ -1,11 +1,11 @@
 code/**
-libjapron.*
-libjgmp.*
-libapron.*
-libboxD.*
-liboctD.*
-libpolkaMPQ.*
-libfenv.*
+/libjapron.*
+/libjgmp.*
+/libapron.*
+/libboxD.*
+/liboctD.*
+/libpolkaMPQ.*
+/libfenv.*
 
 # sbt
 dist/*
