@@ -632,6 +632,16 @@ public class LibraryModelTargets {
         return st.ttype == java.io.StreamTokenizer.TT_WORD ? 1 : 0;
     }
 
+    // a library method without a model may throw the exceptions that it declares
+    public static int libraryMethodThrowsDeclaredException() {
+        try {
+            new java.net.URI("a b");
+            return 0;
+        } catch (java.net.URISyntaxException e) {
+            return 1;
+        }
+    }
+
     // -------------------------------------------------------------------------------------------------------------
     // arrays
 

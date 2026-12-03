@@ -116,7 +116,8 @@ object NjrTests:
   // ------------------------------------------------------------------------------------------------------------
   // the JVM
 
-  case class JvmResult(exitCode: Option[Int], output: String):
+  // exception: the class of the exception that main throws (from the message of the JVM on stderr)
+  case class JvmResult(exitCode: Option[Int], output: String, exception: Option[String]):
     def completed: Boolean = exitCode.contains(0)
     def label: String = exitCode match
       case Some(0) => "returns"
@@ -129,9 +130,14 @@ object NjrTests:
   def runJvm(b: Benchmark): JvmResult =
     val outFile = File(jvmDir, s"${b.id}.out")
     val exitFile = File(jvmDir, s"${b.id}.exit")
-    if outFile.exists && exitFile.exists then
+    val errFile = File(jvmDir, s"${b.id}.err")
+    // the class of the uncaught exception of main, as reported by the JVM
+    def uncaught: Option[String] =
+      if !errFile.exists then None
+      else """Exception in thread "main" ([\w.$]+)""".r.findFirstMatchIn(Files.readString(errFile.toPath)).map(_.group(1))
+    if outFile.exists && exitFile.exists && errFile.exists then
       val code = Files.readString(exitFile.toPath).trim
-      return JvmResult(code.toIntOption, Files.readString(outFile.toPath))
+      return JvmResult(code.toIntOption, Files.readString(outFile.toPath), uncaught)
     jvmDir.mkdirs()
     val javaBin = Paths.get(System.getProperty("java.home"), "bin", "java").toString
     val cp = Seq(b.classesDir, b.libDir).map(_.getAbsolutePath).mkString(File.pathSeparator)
@@ -139,7 +145,7 @@ object NjrTests:
     scratch.mkdirs()
     val process = ProcessBuilder(javaBin, "-Djava.awt.headless=true", "-cp", cp, b.mainClass)
       .directory(scratch)
-      .redirectError(ProcessBuilder.Redirect.DISCARD)
+      .redirectError(errFile)
       .redirectOutput(outFile)
       .start()
     process.getOutputStream.close()
@@ -150,7 +156,7 @@ object NjrTests:
       process.waitFor(10, TimeUnit.SECONDS)
     val code = if finished then Some(process.exitValue()) else None
     Files.writeString(exitFile.toPath, code.map(_.toString).getOrElse("timeout"))
-    JvmResult(code, Files.readString(outFile.toPath))
+    JvmResult(code, Files.readString(outFile.toPath), uncaught)
 
   // ------------------------------------------------------------------------------------------------------------
   // timeouts
@@ -608,11 +614,12 @@ object NjrTests:
           case AnalysisResult.Completed(analysis, outcome, millis) =>
             val analyzed = analysis.states.values.asScala.map(_.size).sum
             val (interp, concrete) = runConcrete(proj, main, analysis)
-            // the outcome of main is only checked if the concrete interpreter agrees with the JVM on whether main
-            // throws: an exception of the concrete interpreter that the JVM does not throw (e.g., a failing static
-            // initializer of a library class that uses an unsupported part of the VM) is no outcome of the program
+            // the outcome of main is only checked if the concrete interpreter agrees with the JVM: an exception of the
+            // concrete interpreter that the JVM does not throw (e.g., a failing static initializer of a library class
+            // that uses an unsupported part of the VM) is no outcome of the program
             val deviates = concrete match
-              case ConcreteOutcome.Throws(_, _) => jvm.exists(_.completed)
+              case ConcreteOutcome.Throws(cls, _) =>
+                jvm.exists(j => j.completed || j.exception.exists(_ != cls.toJava))
               case _ => false
             val outcomeViolation = if deviates then None else outcomeSoundness(concrete, outcome).map: reason =>
               Violation(ViolationKind.Outcome, main.toJava, -1, "", false, interp.exists(_.callbacks > 0), reason) -> 1L

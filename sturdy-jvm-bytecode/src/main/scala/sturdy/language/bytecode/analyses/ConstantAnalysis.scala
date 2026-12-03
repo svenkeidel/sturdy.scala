@@ -182,7 +182,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         // methods of unknown objects are not analyzed, unless they are summarized library methods
         Option.when(ref.unknown)(() => libraryMethod(staticMethod) match
           case Some(mth) => invoke(topRef.copy(maybeNull = false), mth, args)
-          case None => topOf(staticMethod.descriptor.returnType)) ++
+          case None =>
+            // the method may throw the exceptions that its declaration declares
+            val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions)
+            joinAll((() => topOf(staticMethod.descriptor.returnType)) +: declared.map(c => () => throwClass(site)(c)))) ++
         Option.when(ref.mayBeNull)(() => npe(site)))
 
     override def makeNull(): RefValue = nullRef
@@ -273,6 +276,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   def isLibraryView(o: AbstractObject): Boolean = objectSite(o) match
     case Some(Site.LibraryView(_, _)) => true
     case _ => false
+
+  // the exceptions in the throws clause of a method (the analysis assumes that library methods without a model or
+  // summary only throw these)
+  def declaredExceptions(m: Method): Seq[ClassType] = m.exceptionTable.toSeq.flatMap(_.exceptions)
 
   // the declaration of a method in an interface, its superinterfaces or Object
   def declaredMethod(cf: ClassFile, m: StaticMethodDeclaration)(using project: Project[URL]): Option[Method] =
@@ -443,7 +450,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
           case None =>
             models.writeArrayArguments(mth, args)
-            Some(topOf(mth.returnType))
+            // the method may throw the exceptions that it declares (e.g., IOException)
+            Some(joinAll((() => topOf(mth.returnType)) +: declaredExceptions(mth).map(c => () => throwClass(site)(c))))
           case Some(summary) => Some(applySummary(mth, args, summary))
       else None
 
