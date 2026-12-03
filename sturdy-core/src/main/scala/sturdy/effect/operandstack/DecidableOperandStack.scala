@@ -92,7 +92,9 @@ class JoinableDecidableOperandStack[V](using Join[V], Widen[V]) extends Decidabl
         hasChanged |= v.hasChanged
         v.get
     }
-    MaybeChanged(joinedFrame, hasChanged)
+    if (!hasChanged && sturdy.util.Opts.keepIdentity && ops2.lengthCompare(ops1) <= 0 &&
+        joinedFrame.lazyZip(ops1).forall((v, v1) => v.asInstanceOf[AnyRef] eq v1.asInstanceOf[AnyRef])) MaybeChanged.Unchanged(ops1)
+    else MaybeChanged(joinedFrame, hasChanged)
   override def join: Join[List[V]] = combineFrames(_, _, summon[Join[V]].apply)
   override def widen: Widen[List[V]] = combineFrames(_, _, summon[Widen[V]].apply)
 

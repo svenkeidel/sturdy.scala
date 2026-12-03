@@ -96,12 +96,17 @@ trait Interpreter:
   def boolean(b: Bool): Value
 
   given CombineValue[W <: Widening](using Combine[I32, W], Combine[I64, W], Combine[F32, W], Combine[F64, W], Combine[RefValue, W]): Combine[Value, W] with
+    // with Opts.keepIdentity, an unchanged value is returned as it is
+    private inline def keep[A](v1: Value, inner1: A, c: MaybeChanged[A], inline wrap: A => Value): MaybeChanged[Value] =
+      if sturdy.util.Opts.keepIdentity && !c.hasChanged && (c.get.asInstanceOf[AnyRef] eq inner1.asInstanceOf[AnyRef]) then MaybeChanged.Unchanged(v1)
+      else c.map(wrap)
     override def apply(v1: Value, v2: Value): MaybeChanged[Value] = (v1, v2) match
-      case (Value.Int32(i1), Value.Int32(i2)) => Combine[I32, W](i1, i2).map(Value.Int32.apply)
-      case (Value.Int64(i1), Value.Int64(i2)) => Combine[I64, W](i1, i2).map(Value.Int64.apply)
-      case (Value.Float32(i1), Value.Float32(i2)) => Combine[F32, W](i1, i2).map(Value.Float32.apply)
-      case (Value.Float64(i1), Value.Float64(i2)) => Combine[F64, W](i1, i2).map(Value.Float64.apply)
-      case (Value.ReferenceValue(r1), Value.ReferenceValue(r2)) => Combine[RefValue, W](r1, r2).map(Value.ReferenceValue.apply)
+      case _ if sturdy.util.Opts.keepIdentity && (v1.asInstanceOf[AnyRef] eq v2.asInstanceOf[AnyRef]) => MaybeChanged.Unchanged(v1)
+      case (Value.Int32(i1), Value.Int32(i2)) => keep(v1, i1, Combine[I32, W](i1, i2), Value.Int32.apply)
+      case (Value.Int64(i1), Value.Int64(i2)) => keep(v1, i1, Combine[I64, W](i1, i2), Value.Int64.apply)
+      case (Value.Float32(i1), Value.Float32(i2)) => keep(v1, i1, Combine[F32, W](i1, i2), Value.Float32.apply)
+      case (Value.Float64(i1), Value.Float64(i2)) => keep(v1, i1, Combine[F64, W](i1, i2), Value.Float64.apply)
+      case (Value.ReferenceValue(r1), Value.ReferenceValue(r2)) => keep(v1, r1, Combine[RefValue, W](r1, r2), Value.ReferenceValue.apply)
       case (Value.Void, Value.Void) => MaybeChanged.Unchanged(Value.Void)
       case _ => MaybeChanged(Value.TopValue, v1)
 

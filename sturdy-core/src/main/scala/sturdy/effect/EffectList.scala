@@ -37,7 +37,12 @@ case class EffectList(effects: ArraySeq[Effect]) extends Effect:
           joinedState.get
       }
 
-      MaybeChanged(EffectListState(joinedStates), changed)
+      // joinedStates is a view: building the state computes `changed`
+      val joined = EffectListState(joinedStates)
+      // with Opts.keepIdentity, the first state is kept if the join returned the state of every effect as it is
+      if (sturdy.util.Opts.keepIdentity && !changed && joined.indices.forall(i => joined(i).asInstanceOf[AnyRef] eq states1(i).asInstanceOf[AnyRef]))
+        MaybeChanged.Unchanged(states1)
+      else MaybeChanged(joined, changed)
 
   override def stackWiden: StackWidening[State] =
     (stack: List[State], call: State) =>

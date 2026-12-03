@@ -11,7 +11,7 @@ import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.{AFallible, CFailureException, CollectedFailures}
 import sturdy.language.bytecode.abstractions.{Addr, ExceptionTarget, Site}
 import sturdy.language.bytecode.analyses.ConstantAnalysis
-import sturdy.language.bytecode.generic.JvmExcept
+import sturdy.language.bytecode.generic.{FixIn, JvmExcept}
 import sturdy.values.{Join, Topped, given}
 
 import java.io.File
@@ -196,6 +196,56 @@ object NjrTests:
   class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AValue] = Map(), globalHeap: Boolean = true)
     extends ConstantAnalysis.Instance(proj, initStore, globalHeap):
     val states: java.util.IdentityHashMap[Method, mutable.HashMap[Int, AbstractState]] = java.util.IdentityHashMap()
+
+    // With Opts.cacheAcrossRounds, the rounds share the fixpoint cache, so the final round does not evaluate the
+    // instructions of reused cache entries. The states are then recorded per computation of a fixpoint node (the
+    // states of the instructions it evaluates itself) and joined per cache entry; when the analysis removes a cache
+    // entry between rounds, its states are removed as well. The recorded states are the join of the states of the
+    // cache entries at the end (finishRecording), which are those that the final round would compute.
+    private type Log = java.util.IdentityHashMap[Method, mutable.HashMap[Int, AbstractState]]
+    private val logging = globalHeap && sturdy.util.Opts.cacheAcrossRounds
+    private val logs: mutable.HashMap[(FixIn, Any), Log] = mutable.HashMap()
+    private var current: Log = states
+
+    override def enterMethod_open(pc: Int, mth: Method)(using Fixed): Unit =
+      if !logging then super.enterMethod_open(pc, mth)
+      else
+        val dom = FixIn.Jump(pc, mth)
+        val key = (dom, effectStack.getInState(dom))
+        val saved = current
+        current = java.util.IdentityHashMap()
+        try super.enterMethod_open(pc, mth)
+        finally
+          val log = current
+          current = saved
+          logs.get(key) match
+            case None => logs(key) = log
+            case Some(old) => mergeLog(old, log)
+
+    override protected def cacheEntryRemoved(dom: FixIn, in: Any): Unit =
+      if logging then logs.remove((dom, in))
+
+    override def roundsFinished(): Unit = finishRecording()
+
+    private def finishRecording(): Unit =
+      if logging then
+        logs.valuesIterator.foreach(mergeLog(states, _))
+        logs.clear()
+
+    private def mergeLog(into: Log, log: Log): Unit =
+      log.forEach: (mth, pcs) =>
+        val target = into.computeIfAbsent(mth, _ => mutable.HashMap())
+        for (pc, s) <- pcs do recordState(target, pc, s.stack, s.locals, s.consistent)
+
+    private def recordState(pcs: mutable.HashMap[Int, AbstractState], pc: Int, operands: List[AValue], locals: ArraySeq[AValue], consistent: Boolean): Unit =
+      pcs.get(pc) match
+        case None => pcs += pc -> AbstractState(operands, locals, consistent)
+        case Some(s) =>
+          if !consistent || s.stack.size != operands.size || s.locals.size != locals.size then s.consistent = false
+          else
+            s.stack = joinValues(s.stack, operands).toList
+            s.locals = ArraySeq.from(joinValues(s.locals, locals))
+
     private val isApplication: java.util.IdentityHashMap[ClassFile, java.lang.Boolean] = java.util.IdentityHashMap()
 
     def isApplicationMethod(mth: Method): Boolean =
@@ -210,14 +260,8 @@ object NjrTests:
         case JOptionC.Some(vs) => vs
         case _ => List()
       val locals = Option(frame.getVars).getOrElse(ArraySeq.empty[AValue])
-      val pcs = states.computeIfAbsent(mth, _ => mutable.HashMap())
-      pcs.get(pc) match
-        case None => pcs += pc -> AbstractState(operands, locals, true)
-        case Some(s) =>
-          if s.stack.size != operands.size || s.locals.size != locals.size then s.consistent = false
-          else
-            s.stack = joinValues(s.stack, operands).toList
-            s.locals = ArraySeq.from(joinValues(s.locals, locals))
+      val pcs = current.computeIfAbsent(mth, _ => mutable.HashMap())
+      recordState(pcs, pc, operands, locals, true)
 
   // returned: the abstract result if main may return normally; thrown: the abstract objects that main may throw
   case class AbstractOutcome(returned: Option[AValue], thrown: Seq[AValue], failures: Set[String])

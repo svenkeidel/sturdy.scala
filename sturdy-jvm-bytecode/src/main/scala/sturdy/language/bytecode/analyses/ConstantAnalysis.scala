@@ -21,7 +21,7 @@ import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exc
 import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveMethod, selectMethodForInvocation}
 import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, ReflectionLookup, ThrowClass, given}
 import sturdy.language.bytecode.util.{ClassTypeValues, given}
-import sturdy.values.{Combine, Join, MaybeChanged, Topped, Widening, given}
+import sturdy.values.{Combine, Join, MaybeChanged, Topped, Widen, Widening, given}
 import sturdy.values.booleans.given
 import sturdy.values.convert.given
 import sturdy.values.floating.given
@@ -32,6 +32,8 @@ import sturdy.values.arrays.{ArrayOps, LiftedArrayOps}
 import sturdy.values.references.{PowersetAddr, given}
 
 import java.net.URL
+import scala.util.hashing.MurmurHash3
+import sturdy.util.Opts
 
 // Constant propagation analysis for JVM bytecode.
 //
@@ -62,13 +64,28 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   override type TypeRep = ReferenceType
   override type AType = ArrayType
 
+  // with Opts.cachedHashes, abstract objects and references compute their hash code once (the hash code of an object
+  // includes its map of fields), and equality compares the hash codes first
   case class AbstractObject(oid: AddrSet, cls: ClassFile, fields: Map[FieldIdent, AddrSet]):
+    private val cachedHash: Int = if Opts.cachedHashes then MurmurHash3.productHash(this) else 0
+    override def hashCode: Int = if Opts.cachedHashes then cachedHash else MurmurHash3.productHash(this)
+    override def equals(o: Any): Boolean = o match
+      case that: AbstractObject =>
+        (this eq that) || ((!Opts.cachedHashes || cachedHash == that.cachedHash) && cls == that.cls && oid == that.oid && fields == that.fields)
+      case _ => false
     override def toString: String = s"${cls.thisType.toJava}@${oid.addrs.mkString(",")}"
 
   case class AbstractArray(aid: AddrSet, elements: AddrSet, arrayType: ArrayType, length: I32):
     override def toString: String = s"${arrayType.toJava}[$length]@${aid.addrs.mkString(",")}"
 
   case class AbstractReference(objects: Set[AbstractObject], arrays: Set[AbstractArray], maybeNull: Boolean, unknown: Boolean):
+    private val cachedHash: Int = if Opts.cachedHashes then MurmurHash3.productHash(this) else 0
+    override def hashCode: Int = if Opts.cachedHashes then cachedHash else MurmurHash3.productHash(this)
+    override def equals(o: Any): Boolean = o match
+      case that: AbstractReference =>
+        (this eq that) || ((!Opts.cachedHashes || cachedHash == that.cachedHash) && maybeNull == that.maybeNull &&
+          unknown == that.unknown && objects == that.objects && arrays == that.arrays)
+      case _ => false
     def isDefinitelyNull: Boolean = maybeNull && objects.isEmpty && arrays.isEmpty && !unknown
     def isDefinitelyNonNull: Boolean = !maybeNull && !unknown
     def mayBeNull: Boolean = maybeNull || unknown
@@ -98,6 +115,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
   given combineRef[W <: Widening]: Combine[RefValue, W] with
     override def apply(v1: RefValue, v2: RefValue): MaybeChanged[RefValue] =
+      // with Opts.keepIdentity, a reference that is identical to or subsumed by the first one does not change it
+      if Opts.keepIdentity && ((v1 eq v2) || ((!v2.maybeNull || v1.maybeNull) && (!v2.unknown || v1.unknown) &&
+          v2.objects.subsetOf(v1.objects) && v2.arrays.subsetOf(v1.arrays))) then
+        return MaybeChanged.Unchanged(v1)
       val joined = AbstractReference(
         v1.objects ++ v2.objects,
         normalizeArrays(v1.arrays ++ v2.arrays),
@@ -334,8 +355,15 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   // `mk` creates the instance of a round from its initial heap, `run` runs the analysis in it. Exceptions and failures
   // of the analyzed program (e.g., a main method that always throws) end a round like a result; the one of the final
   // round is rethrown.
+  //
+  // With Opts.cacheAcrossRounds, all rounds run in the same instance, which keeps its fixpoint cache: after a round,
+  // the cache entries that read an address whose value changed in the round, or that are not stable, are removed
+  // (Instance.startNextRound), and the next round starts in the initial state of the effects (except the heap). A kept
+  // entry read the same values as the computation of its node in the final round, so it is the result of that
+  // computation.
   def inRounds[I <: Instance, R](mk: Map[abstractions.Addr, Value] => I, initialHeap: Map[abstractions.Addr, Value] = Map(),
                                  maxRounds: Int = 1000)(run: I => R): Rounds[I, R] =
+    if Opts.cacheAcrossRounds then return inRoundsWithCache(mk, initialHeap, maxRounds)(run)
     var heap = initialHeap
     var round = 0
     while true do
@@ -348,6 +376,39 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         case Left(e) => throw e
       if round >= maxRounds then throw IllegalStateException(s"the heap still grows after $maxRounds rounds")
       heap = grown
+    throw IllegalStateException("unreachable")
+
+  private def inRoundsWithCache[I <: Instance, R](mk: Map[abstractions.Addr, Value] => I, initialHeap: Map[abstractions.Addr, Value],
+                                                  maxRounds: Int)(run: I => R): Rounds[I, R] =
+    val interp = mk(initialHeap)
+    val initialState = interp.effectStack.getAllState
+    var heap = interp.store.getState
+    // with Opts.globalClassState, the global tables at the end of the previous round
+    var tables: Map[Any, Any] = null
+    var round = 0
+    while true do
+      round += 1
+      if round > 1 then interp.effectStack.setAllState(initialState)
+      interp.resetRound()
+      interp.roundStarted(round)
+      val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
+      val grown = interp.store.getState
+      val grownTables = interp.classStateSnapshot
+      if grown == heap && (tables == null && grownTables.isEmpty || grownTables == tables) then
+        interp.roundsFinished()
+        result match
+          case Right(r) => return Rounds(interp, r, round)
+          case Left(e) => throw e
+      if round >= maxRounds then throw IllegalStateException(s"the heap still grows after $maxRounds rounds")
+      def same(a: Any, b: Any) = (a.asInstanceOf[AnyRef] eq b.asInstanceOf[AnyRef]) || a == b
+      val changed = grown.iterator.collect { case (a, v) if !heap.get(a).exists(same(_, v)) => a: Any }.toSeq
+      val previousTables = if tables == null then Map[Any, Any]() else tables
+      val changedTables = (grownTables.keySet ++ previousTables.keySet).filter(k => !(grownTables.get(k), previousTables.get(k)).match
+        case (Some(a), Some(b)) => same(a, b)
+        case _ => false).toSeq
+      interp.startNextRound(changed ++ changedTables)
+      heap = grown
+      tables = grownTables
     throw IllegalStateException("unreachable")
 
   // Runs the constant analysis: with a global heap (the default) in rounds, returning the instance and result of the
@@ -369,6 +430,25 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     // computations or of other iterations of fixpoint nodes, which may have a different height
     override protected def leaveThrownState(): Unit = stack.clearCurrentOperandFrame()
 
+    // with Opts.cacheAcrossRounds: the reads of the heap by the computations of fixpoint nodes, and the iteration
+    // combinator that holds the fixpoint cache
+    private val readTracker: fix.ReadTracker = if globalHeap && Opts.cacheAcrossRounds then fix.ReadTracker() else null
+    private var iteration: fix.iter.Innermost[FixIn, FixOut, Unit] = null
+
+    // called at the start of each round of inRounds with Opts.cacheAcrossRounds
+    def roundStarted(round: Int): Unit = ()
+
+    // called after the final round of inRounds with Opts.cacheAcrossRounds
+    def roundsFinished(): Unit = ()
+
+    // removes the cache entries that read one of the addresses or are not stable (Opts.cacheAcrossRounds)
+    def startNextRound(changed: Seq[Any]): Unit =
+      val ids = readTracker.idsOf(changed)
+      iteration.invalidateReads(ids, (dom, in) => cacheEntryRemoved(dom, in))
+
+    // called for each cache entry that startNextRound removes
+    protected def cacheEntryRemoved(dom: FixIn, in: Any): Unit = ()
+
     override val fixpoint: fix.Fixpoint[FixIn, FixOut] =
       fix.log(new Logger[FixIn, FixOut]:
         override def enter(dom: FixIn): Unit = ()
@@ -380,7 +460,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
           fix.filter[FixIn, FixOut](_.isInstanceOf[FixIn.Jump],
             // the outputs of non-recursive fixpoint nodes (join points and method entries) are cached: otherwise the
             // analysis recomputes the rest of a method each time it reaches a join point in the same state
-            fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true))
+            { iteration = fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true, readTracker = readTracker)); iteration }
           )
         )
       ).fixpoint
@@ -408,11 +488,53 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case Site.StaticInitialization(ident) => PowersetAddr(Addr.Static(ident))
       case site => throw IllegalArgumentException(s"unexpected site for static field allocation: $site")
     override val store: AStoreThreaded[abstractions.Addr, Addr, Value] = new AStoreThreaded(initStore)
+    if readTracker != null then store.readListener = a => readTracker.read(a)
     override val frame = JoinableDecidableCallFrame(0, List())
     override val project: Project[URL] = proj
 
-    override val classInitializationState: JoinableDecidableSymbolTable[Unit, ClassType, InitializationResult] = JoinableDecidableSymbolTable[Unit, ClassType, InitializationResult]()
-    override val staticFieldTable: JoinableDecidableSymbolTable[Unit, FieldName, AddrSet] = JoinableDecidableSymbolTable[Unit, FieldName, AddrSet]()
+    override val classInitializationState: GlobalTable[ClassType, InitializationResult] = GlobalTable[ClassType, InitializationResult]("init")
+    override val staticFieldTable: GlobalTable[FieldName, AddrSet] = GlobalTable[FieldName, AddrSet]("static")
+
+    override protected def globalClassState: Boolean = globalHeap && Opts.globalClassState
+
+    // With Opts.globalClassState, the class initialization state and the static field table are global within a
+    // round, like the heap: writes join with the current entry, and the tables are not part of the states of the
+    // fixpoint. Each round starts with empty tables (resetRound), so that every round analyzes the static
+    // initializers again. With Opts.cacheAcrossRounds, the reads of the tables are recorded like the reads of the heap,
+    // and a reused cache entry repeats the writes of its computations to the tables (ReadTracker.replay).
+    class GlobalTable[S, E](prefix: String)(using Join[E], Widen[E], sturdy.values.Finite[S]) extends JoinableDecidableSymbolTable[Unit, S, E]:
+      private def global = globalClassState
+      override def get(key: Unit, symbol: S): JOptionC[E] =
+        if global && readTracker != null then readTracker.read((prefix, symbol))
+        super.get(key, symbol)
+      override def set(key: Unit, symbol: S, newEntry: E): JOptionC[Unit] =
+        if !global then super.set(key, symbol, newEntry)
+        else
+          if !tables.contains(key) then putNew(key)
+          val joined = tables(key).get(symbol) match
+            case Some(old) => Join(old, newEntry).get
+            case None => newEntry
+          if readTracker != null then readTracker.write((prefix, symbol), joined)
+          super.set(key, symbol, joined)
+      def replay(symbol: Any, value: Any): Unit = set((), symbol.asInstanceOf[S], value.asInstanceOf[E])
+      def reset(): Unit = tables = Map()
+      def snapshot: Map[Any, Any] = tables.get(()).toSeq.flatMap(_.iterator).map((s, e) => ((prefix, s): Any) -> (e: Any)).toMap
+
+    if readTracker != null && globalClassState then
+      readTracker.replay = (key, value) => key match
+        case ("init", s) => classInitializationState.replay(s, value)
+        case ("static", s) => staticFieldTable.replay(s, value)
+        case _ => throw IllegalStateException(s"unexpected write $key")
+
+    // the global tables (Opts.globalClassState), empty otherwise
+    def classStateSnapshot: Map[Any, Any] =
+      if globalClassState then classInitializationState.snapshot ++ staticFieldTable.snapshot else Map()
+
+    // called by inRounds at the start of every round
+    def resetRound(): Unit =
+      if globalClassState then
+        classInitializationState.reset()
+        staticFieldTable.reset()
 
     given Project[URL] = project
 

@@ -5,7 +5,7 @@ import sturdy.effect.EffectStack
 import sturdy.language.bytecode.Interpreter
 import sturdy.language.bytecode.generic.{FixIn, JvmExcept}
 import sturdy.util.Lazy
-import sturdy.values.{Finite, Join, Widen}
+import sturdy.values.{Finite, Join, MaybeChanged, Widen}
 import sturdy.values.exceptions.{Exceptional, ExceptionalByTarget}
 
 // targets of abstract exceptions: exceptions with the same target are joined
@@ -29,11 +29,17 @@ trait Exceptions extends Interpreter:
 
   given JoinExceptionState(using lazyEffectStack: Lazy[EffectStack], joinValue: Join[Value]): Join[ExceptionState] =
     (state1, state2) =>
-      lazyEffectStack.value.joinOut[Value](FixIn.Exception)((state1.value, state1.effectState), (state2.value, state2.effectState)).map(ExceptionState.apply)
+      keep(state1, lazyEffectStack.value.joinOut[Value](FixIn.Exception)((state1.value, state1.effectState), (state2.value, state2.effectState)))
 
   given WidenExceptionState(using lazyEffectStack: Lazy[EffectStack], widenValue: Widen[Value]): Widen[ExceptionState] =
     (state1, state2) =>
-      lazyEffectStack.value.widenOut[Value](FixIn.Exception)((state1.value, state1.effectState), (state2.value, state2.effectState)).map(ExceptionState.apply)
+      keep(state1, lazyEffectStack.value.widenOut[Value](FixIn.Exception)((state1.value, state1.effectState), (state2.value, state2.effectState)))
+
+  // with Opts.keepIdentity, an unchanged exception state is returned as it is
+  private def keep(state1: ExceptionState, joined: MaybeChanged[(Value, Any)]): MaybeChanged[ExceptionState] =
+    if sturdy.util.Opts.keepIdentity && !joined.hasChanged && (joined.get._1.asInstanceOf[AnyRef] eq state1.value.asInstanceOf[AnyRef]) &&
+        (joined.get._2.asInstanceOf[AnyRef] eq state1.effectState.asInstanceOf[AnyRef]) then MaybeChanged.Unchanged(state1)
+    else joined.map(ExceptionState.apply)
 
   given Exceptional[JvmExcept[Value], ExcV, WithJoin] = ExceptionalByTarget[JvmExcept[Value], ExceptionTarget, ExceptionState](
     {

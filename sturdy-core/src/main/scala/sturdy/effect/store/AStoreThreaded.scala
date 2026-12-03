@@ -16,6 +16,9 @@ class AStoreThreaded[A, AA <: AbstractAddr[A], V](_init: Map[A, V])(using Join[V
   // a SharedMap: joins of stores skip the parts that the stores share
   private var store: Map[A, V] = SharedMap.from(_init)
 
+  // called with every address that is read (see sturdy.fix.ReadTracker), or null
+  var readListener: A => Unit = null
+
   override def read(xs: AA): JOptionA[V] =
     readPure(xs, store)._1
 
@@ -23,7 +26,8 @@ class AStoreThreaded[A, AA <: AbstractAddr[A], V](_init: Map[A, V])(using Join[V
     if (xs.isEmpty)
       (JOptionA.None(),state)
     else
-      (xs.reduce(x => JOptionA(state.get(x))),state)
+      val l = readListener
+      (xs.reduce(x => { if (l != null) l(x); JOptionA(state.get(x)) }),state)
 
   override def writePure(xs: AA, v: V, state: State): State =
     var store = state

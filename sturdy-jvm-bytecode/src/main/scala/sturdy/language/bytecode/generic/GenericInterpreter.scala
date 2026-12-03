@@ -129,9 +129,14 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // (see ConstantAnalysis.inRounds and the soundness proof in sturdy-fixpoint-lean).
   protected def globalStore: Boolean = false
 
+  // Whether the class initialization state and the static field table are global states, like a global store (see
+  // ConstantAnalysis, Opts.globalClassState): they are not part of the states of the effect stack.
+  protected def globalClassState: Boolean = false
+
   // the effects that belong to the state of the effect stack
   private def stateEffects(effects: Effect*): EffectList =
-    EffectList(effects.filterNot(e => globalStore && (e eq store))*)
+    EffectList(effects.filterNot(e => globalStore && (e eq store) ||
+      globalClassState && ((e eq staticFieldTable) || (e eq classInitializationState)))*)
 
   // needs to be lazy due to the initialization order, do not use the companion object here!
   // the initialization state of the classes belongs to the state, since it determines which static fields exist

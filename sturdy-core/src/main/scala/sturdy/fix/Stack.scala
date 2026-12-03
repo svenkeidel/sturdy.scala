@@ -15,8 +15,10 @@ object Stack:
                             : Stack[Dom, Codom, state.In, state.Out] = config match
     case StackConfig.StackedStatesMinimal =>
       StackedStatesMinimal(state)(new ContextualInStateWidening(contextual)(using state.stackWiden))
-    case StackConfig.StackedStates(readPriorOutput, storeNonrecursiveOutput, storeIntermediateOutput, observers) =>
-      StackedStates(state)(new ContextualInStateWidening(contextual)(using state.stackWiden), readPriorOutput, storeNonrecursiveOutput, storeIntermediateOutput, observers)
+    case StackConfig.StackedStates(readPriorOutput, storeNonrecursiveOutput, storeIntermediateOutput, observers, readTracker) =>
+      val s = StackedStates(state)(new ContextualInStateWidening(contextual)(using state.stackWiden), readPriorOutput, storeNonrecursiveOutput, storeIntermediateOutput, observers)
+      s.asInstanceOf[StackedStates[Dom, Codom, state.In, state.Out]].readTracker = readTracker
+      s
     case StackConfig.StackedCfgNodes(readPriorOutput, onlyWriteInCacheWhenRecurrent, observers) =>
       StackedFrames(state)(contextual, readPriorOutput, onlyWriteInCacheWhenRecurrent) // TODO pass observers
 
@@ -41,15 +43,21 @@ trait Stack[Dom, Codom, In, Out] extends HasFixpointCache[Dom, Codom]:
 
   def height: Int
   def hasRecurrentCalls: Boolean
+  /** Whether the result of the last popped frame does not depend on a frame that is still active (and may still
+   * iterate). By default, whether no recursion is active at all. */
+  def lastPopIndependent: Boolean = !hasRecurrentCalls
+  /** Removes the cache entries that are not stable or that read one of the given parts of the global state (see
+   * ReadTracker); calls onRemove with the node and in-state of each removed entry. Returns the number of removed entries. */
+  def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, In) => Unit): Int = 0
 
 enum StackConfig:
   case StackedStatesMinimal
-  case StackedStates(readPriorOutput: Boolean = true, storeNonrecursiveOutput: Boolean = false, storeIntermediateOutput: Boolean = true, observers: Iterable[Stack.FixEvent => Unit] = Seq())
+  case StackedStates(readPriorOutput: Boolean = true, storeNonrecursiveOutput: Boolean = false, storeIntermediateOutput: Boolean = true, observers: Iterable[Stack.FixEvent => Unit] = Seq(), readTracker: ReadTracker = null)
   case StackedCfgNodes(readPriorOutput: Boolean = true, onlyWriteInCacheWhenRecurrent: Boolean = true, observers: Iterable[Stack.FixEvent => Unit] = Seq())
 
   def withObservers[Fx](newObservers: Iterable[FixpointControlEvent[Nothing,Nothing,Nothing,Fx] => Unit]): StackConfig = this match
     case StackedStatesMinimal => StackedStatesMinimal
-    case ss: StackedStates => StackedStates(ss.readPriorOutput, ss.storeNonrecursiveOutput, ss.storeIntermediateOutput, observers = ss.observers ++ newObservers.map(_.asInstanceOf[Stack.FixEvent => Unit]))
+    case ss: StackedStates => StackedStates(ss.readPriorOutput, ss.storeNonrecursiveOutput, ss.storeIntermediateOutput, observers = ss.observers ++ newObservers.map(_.asInstanceOf[Stack.FixEvent => Unit]), ss.readTracker)
     case ss: StackedCfgNodes => StackedCfgNodes(ss.readPriorOutput, observers = ss.observers ++ newObservers.map(_.asInstanceOf[Stack.FixEvent => Unit]))
 
 

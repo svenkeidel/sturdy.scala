@@ -36,6 +36,10 @@ final class Innermost[Dom, Codom, Ctx]
 
   override def getCache: Map[Dom, TrySturdy[Codom]] = stack.getCache
 
+  /** See Stack.invalidateReads. */
+  def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, Any) => Unit): Int =
+    stack.invalidateReads(changed, onRemove)
+
   /** Runs `f` until a fixed point is reached as soon as something is looping. */
   override def apply(f: Dom => Codom): Dom => Codom =
     @tailrec
@@ -69,7 +73,7 @@ final class Innermost[Dom, Codom, Ctx]
         val out = state.getOutState(dom)
         stack.pop(dom, widenedIn.getOrElse(in), result, out) match
           case stack.PopResult.Stable(marker) =>
-            if (!stack.hasRecurrentCalls)
+            if (if (sturdy.util.Opts.perFrameStability) stack.lastPopIndependent else !stack.hasRecurrentCalls)
               marker.markPermanentlyStable()
             (result, false)
           case stack.PopResult.Unstable(newresult, newout) =>

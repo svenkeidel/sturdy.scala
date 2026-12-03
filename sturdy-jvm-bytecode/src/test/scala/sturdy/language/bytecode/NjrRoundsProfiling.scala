@@ -44,7 +44,10 @@ object NjrRoundsProfiling:
     var repeats = 0L; var entryComps = 0L; var entryRepeats = 0L
     val seen: mutable.HashSet[(Method, Int, Int)] = mutable.HashSet()
 
-  class A(proj: Project[URL], c: RoundCounters, heap: Map[abstractions.Addr, ConstantAnalysis.Value]) extends ConstantAnalysis.Instance(proj, heap, true):
+  // newRound: the counters of a new round (with Opts.cacheAcrossRounds, all rounds run in the same instance)
+  class A(proj: Project[URL], newRound: () => RoundCounters, heap: Map[abstractions.Addr, ConstantAnalysis.Value]) extends ConstantAnalysis.Instance(proj, heap, true):
+    var c: RoundCounters = newRound()
+    override def roundStarted(round: Int): Unit = if round > 1 then c = newRound()
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       c.evals += 1
       if mth != null then c.evalsPerMethod(mth) = c.evalsPerMethod.getOrElse(mth, 0L) + 1
@@ -89,7 +92,7 @@ object NjrRoundsProfiling:
     val start = System.nanoTime()
     def body(): String =
       ConstantAnalysis.inRounds[A, String] { heap =>
-        val c = RoundCounters(); rounds += c; A(proj, c, heap)
+        A(proj, () => { val c = RoundCounters(); rounds += c; c }, heap)
       } { a =>
         val c = rounds.last
         val rs = System.nanoTime()
@@ -108,6 +111,10 @@ object NjrRoundsProfiling:
       case Right(Some(o)) => o
       case Right(None) => "timeout"
       case Left(e) => s"error: ${e.getClass.getSimpleName}"
+    val trace = res match
+      case Left(e) =>
+        val w = java.io.StringWriter(); e.printStackTrace(java.io.PrintWriter(w)); "\n```\n" + w.toString.linesIterator.take(40).mkString("\n") + "\n```\n"
+      case _ => ""
     if rounds.nonEmpty && rounds.last.millis == 0 then rounds.last.millis = millis - rounds.init.map(_.millis).sum
     val sb = StringBuilder()
     sb.append(s"# ${b.id}: $outcome in $millis ms (load $loadMs ms), ${rounds.size} rounds\n\n")
@@ -130,6 +137,7 @@ object NjrRoundsProfiling:
     for ((m, pc), n) <- c.nodeComps.toSeq.sortBy(-_._2).take(20) do
       val arr = c.nodeComp.get((m, pc))
       sb.append(s"| ${describe(m)}:$pc | $n | ${c.nodeIn((m, pc)).size} | ${arr.map(_.map(_.size).mkString(" | ")).getOrElse("")} |\n")
+    sb.append(trace)
     sb.append("\nTop methods by evaluations:\n\n")
     for (m, n) <- c.evalsPerMethod.toSeq.sortBy(-_._2).take(15) do sb.append(s"- ${describe(m)}: $n (app=${!proj.isLibraryType(m.classFile.thisType)})\n")
     outDir.mkdirs()
