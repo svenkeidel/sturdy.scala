@@ -563,6 +563,15 @@ public class LibraryModelTargets {
         return list.get(0).value();
     }
 
+    // the elements of a list of different types: a checkcast only lets the arrays through
+    public static int heterogeneousListCast() {
+        List<Object> list = new ArrayList<>();
+        list.add(new Object[] { new Item(2) });
+        list.add(new Item(1));
+        Object[] a = (Object[]) list.get(0);
+        return a.length * 10 + ((Item) a[0]).value();
+    }
+
     // -------------------------------------------------------------------------------------------------------------
     // ThreadLocal
 

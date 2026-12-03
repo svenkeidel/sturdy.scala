@@ -218,7 +218,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     private def withArrays[A](ctx: ArrayOpContext, ref: RefValue)(onArray: AbstractArray => A)(onUnknown: => A)(using WithJoin[A]): A =
       joinAll(ref.arrays.toSeq.map(a => () => onArray(a)) ++
         Option.when(ref.unknown)(() => onUnknown) ++
-        Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation on object $ref")) ++
+        Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation on object $ref at $ctx")) ++
         Option.when(ref.mayBeNull)(() => throwClass(ctx)(ClassType.NullPointerException)))
 
     override def get(ctx: ArrayOpContext)(ref: RefValue, idx: I32): JOption[WithJoin, Value] =
@@ -385,7 +385,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       override def ifInstanceOf[A](v: RefValue, ty: ReferenceType)(ifTrue: => A)(ifFalse: => A): A =
         // the concrete class of a view is an unknown subtype of the class of the abstract object
         val decisions = v.objects.flatMap(o =>
-            if isSubtype(o.cls.thisType, ty) then Set(true) else if isLibraryView(o) then Set(true, false) else Set(false)) ++
+            if isSubtype(o.cls.thisType, ty) then Set(true) else if isLibraryView(o) && !ty.isArrayType then Set(true, false) else Set(false)) ++
           v.arrays.map(a => isSubtype(a.arrayType, ty)) ++
           (if v.unknown then Set(true, false) else Set())
         if decisions.isEmpty || decisions == Set(true) then ifTrue
@@ -393,6 +393,16 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         else (ifTrue, ifFalse) match
           case (t: Value, f: Value) => Join[Value](t, f).get.asInstanceOf[A]
           case (t, f) => throw UnsupportedOperationException(s"cannot join results $t and $f of an undecided instanceof check")
+
+    // after a successful checkcast, the value only points to the objects and arrays that are instances of the type
+    // (the concrete class of a view of a library model is an unknown class, so views are kept unless the type is an
+    // array type)
+    override protected def castValue(objectref: Value, referenceType: ReferenceType): Value = objectref match
+      case Value.ReferenceValue(r) =>
+        Value.ReferenceValue(r.copy(
+          objects = r.objects.filter(o => isSubtype(o.cls.thisType, referenceType) || (isLibraryView(o) && !referenceType.isArrayType)),
+          arrays = r.arrays.filter(a => isSubtype(a.arrayType, referenceType))))
+      case v => v
 
     given intSizeOps: SizeOps[I32, Bool] with
       override def is32Bit(v: I32): Bool = Topped.Actual(true)

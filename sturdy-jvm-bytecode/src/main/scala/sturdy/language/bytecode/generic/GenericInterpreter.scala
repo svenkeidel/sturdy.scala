@@ -599,6 +599,9 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
             throwClass(ClassType.ClassCastException)
           }
         }
+        // the value that passes the check is null or an instance of the type
+        stack.popOrAbort()
+        stack.push(castValue(objectref, referenceType))
 
       // instanceof opcode 193
       case INSTANCEOF(referenceType) =>
@@ -680,6 +683,9 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     case CharType => convert_i32_u16(v, Overflow.Allow)
     case ShortType => convert_i32_i16(v, Overflow.Allow)
     case _ => v
+
+  // the value after a successful checkcast to the type: abstract interpreters remove the objects that are no instances
+  protected def castValue(objectref: V, referenceType: ReferenceType): V = objectref
 
   private def isInstanceOf(objectref: V, referenceType: ReferenceType): V =
     typeOps.ifInstanceOf(objectref, referenceType)(i32ops.integerLit(1))(i32ops.integerLit(0))

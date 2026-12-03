@@ -362,6 +362,7 @@ initialize the public fields of library objects that the program reads.
   the program may override, or the supplier of `withInitial`).
 * `java.lang.ref.Reference`: the referent is stored at a synthetic field; `get` may also return `null`.
 * `System.arraycopy` and `Arrays.fill` write the copied values into the destination array.
+* library methods without a model or summary may throw the exceptions of their `throws` clause.
 * effects of library methods without a model: the contents of the collections that they get become unknown (they may
   add anything), the fields that library classes declare in the objects that the program allocated and passes to them
   become unknown (e.g., the constructor of a library superclass), and the elements of the arrays that they get become
@@ -378,13 +379,13 @@ methods create); collections that are reachable from the arguments of an unmodel
 objects keep their contents; methods of the program called by unmodeled library methods (e.g., the consumer of
 `forEach`, `toString` called by `println`) are not analyzed.
 
-`LibraryModelsTest` checks the models with the 86 targets of `programs/LibraryModelTargets.java` (one per model or
+`LibraryModelsTest` checks the models with the 88 targets of `programs/LibraryModelTargets.java` (one per model or
 exception case). Each target stores objects of the program in a library data structure, gets them back and calls a
 method of the program on them. The test checks, with the instrumented interpreters of the NJR-1 tests, that the analysis
 evaluated every instruction that the concrete interpreter executes (including `hashCode`, `compareTo`, ... called by
 the JDK) in an abstract state that describes the concrete state, and that the abstract result describes the concrete
-result; a second test per target checks the concrete interpreter against the JVM. All 172 tests pass. Without the new
-models and effects, 77 of the 86 soundness tests fail; the others return results that do not depend on the objects
+result; a second test per target checks the concrete interpreter against the JVM. All 176 tests pass. Without the new
+models and effects, 77 of the first 85 soundness tests fail; the others return results that do not depend on the objects
 (sizes, `null` checks, arrays of primitive values). The results are mostly `⊤`, because of the weak heap updates
 (fields of objects are joined with their default value): the tests check that the analysis knows which objects of the
 program the library returns, not the values of their fields.
@@ -605,19 +606,47 @@ is 60 s per run of each interpreter (`NJR_TIMEOUT`), benchmarks run in parallel 
 selects benchmarks. The results are written to `njr-tests/report-soundness.md`, `violations.tsv` (every violation, with
 the instruction, the concrete and the abstract value) and `progress.tsv` (one line per benchmark, as soon as it is done).
 
-**Results without the models of section 13** (242 of the 293 benchmarks, 60 s): the analysis completed on 98
-benchmarks, 32 of them were unsound; 139 analyses timed out and 5 crashed. The concrete interpreter stops early on many
-benchmarks (mostly unsupported native methods of reflection, `java.lang.ref`, files and threads), so the number of
-checked instructions varies between a few and several hundred thousand executions per benchmark. Almost all
-violations were caused by library methods that return objects of the program (collections and their iterators,
-`Object.clone`) or that change objects of the program (section 13).
+**Results** (60 s per run of each interpreter; the analysis without the models of section 13 was measured on 242 of
+the 293 benchmarks):
 
-**With the models** (preliminary, the benchmarks that were unsound before): Parse4SJM, DrunkardGame, Drunkard,
-design_pattern and Patterns are sound (300 s budget), ememu is no longer reported (the concrete interpreter throws an
-`ExceptionInInitializerError` that the JVM does not throw). `protobuf2` remains unsound: it calls `Method.invoke` on
-`Method` objects that the reflection model does not know. Since the analysis now analyzes the methods of the program
-that it skipped before, more analyses exceed the time budget (Chess, STTRJ, appliedxml, bytecast and blocks also at
-300 s).
+| outcome | without the models (242) | with the models (293) |
+|---|---|---|
+| sound | 62 | 76 |
+| sound, violations only under callbacks | 4 | 8 |
+| unsound | 32 | 4 |
+| analysis timeout | 139 | 205 |
+| analysis error | 5 | 0 |
+
+On the 242 benchmarks of both runs: of the 32 unsound benchmarks, 9 are sound with the models, 3 remain unsound and
+20 now exceed the time budget; no benchmark that was sound became unsound, and 9 sound ones now exceed the time
+budget. The models make the analysis analyze the methods of the program that it skipped before (calls on objects
+returned by collections), which is the main reason for the additional timeouts. With 300 s, the analyses of 5
+benchmarks that were unsound before (Parse4SJM, DrunkardGame, Drunkard, design_pattern, Patterns) complete and are
+sound. In the 84 sound benchmarks, the concrete interpreter checked 23.9 million executions of 33 911 instructions of
+the application; it stops early on many benchmarks (mostly unsupported native methods of `java.lang.ref`, files,
+threads and AWT).
+
+Almost all violations without the models were caused by library methods that return objects of the program
+(collections and their iterators, `Object.clone`) or that change objects of the program (section 13). The other
+fixes found by the benchmarks:
+
+* library methods without a model or summary, and methods called on unknown objects, may throw the exceptions of
+  their `throws` clause (`jbox2dtest` catches the `ClassNotFoundException` of `UIManager.setLookAndFeel`);
+* `checkcast` now narrows the abstract value to the objects and arrays that pass the check. Before, the value of a
+  field of type `Object` that holds a `String` or an array reached `aaload` after `checkcast [L...;` and the analysis
+  crashed (`IllegalStateException: array operation on object`, 2 benchmarks without the models, 4 with them).
+* the harness skips the outcome check when the concrete interpreter throws a different exception than the JVM (it
+  reads the uncaught exception from the JVM's stderr), e.g., an `ExceptionInInitializerError` of a static initializer
+  of `java.awt` that uses an unsupported part of the VM.
+
+The 4 remaining unsound benchmarks violate soundness assumptions of the analysis:
+
+* `nuigroup`: a static initializer of an AWT class fails on the JVM as well (`HeadlessException`); the analysis
+  assumes that the static initializers of library classes succeed.
+* `pegmachine`: the parser of the program extends `java_cup.runtime.lr_parser` (a library), whose `parse` calls the
+  actions of the program, which set a static field; callbacks of unmodeled library methods are not analyzed.
+* `TrieProto`: the protobuf runtime (a library) creates the objects of the program (generated message classes).
+* `protobuf2`: `Method.invoke` on `java.lang.reflect.Method` objects that the reflection model does not know.
 
 ## Limitations and next steps
 
