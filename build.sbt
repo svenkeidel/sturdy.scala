@@ -55,7 +55,7 @@ lazy val sturdy_core = (project in file("sturdy-core"))
   )
 
 val copyApronBinaries = taskKey[Unit]("Copies the platform-dependent Apron binaries to the project root, so that sbt loads them automatically")
-val buildFenv = taskKey[Option[File]]("Compiles the JNI library fenv, unless the Nix build of the numerical analysis libraries provides it")
+val buildFenv = taskKey[Option[File]]("Compiles the JNI library fenv, unless the Nix build or the prebuilt binaries of this platform provide it")
 
 // The operating system and architecture as used in the directory names of sturdy-apron/lib_extra, and the file
 // extension of native libraries
@@ -123,9 +123,9 @@ lazy val sturdy_apron: Project = (project in file("sturdy-apron"))
       val log = streams.value.log
       val root = (ThisBuild / baseDirectory).value
       val (os, _, ext) = nativePlatform
-      val nixFenv = nixNativeDir(root) / s"libfenv.$ext"
-      if (nixFenv.exists) {
-        Some(nixFenv)
+      val prebuiltFenv = Seq(nixNativeDir(root), apronNativeDir(root)).map(_ / s"libfenv.$ext").find(_.exists)
+      if (prebuiltFenv.isDefined) {
+        prebuiltFenv
       } else {
         val source = (Compile / sourceDirectory).value / "jni" / "fenv_FEnv.c"
         val target = fenvNativeDir(root) / s"libfenv.$ext"
