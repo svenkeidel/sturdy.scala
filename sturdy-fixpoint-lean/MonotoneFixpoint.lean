@@ -4,3 +4,7 @@ import MonotoneFixpoint.Combinators
 import MonotoneFixpoint.MonotoneState
 import MonotoneFixpoint.Algorithm
 import MonotoneFixpoint.Example
+import MonotoneFixpoint.Library
+import MonotoneFixpoint.Justified
+import MonotoneFixpoint.Iteration
+import MonotoneFixpoint.IterationExample
