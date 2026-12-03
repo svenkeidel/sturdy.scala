@@ -648,6 +648,48 @@ The 4 remaining unsound benchmarks violate soundness assumptions of the analysis
 * `TrieProto`: the protobuf runtime (a library) creates the objects of the program (generated message classes).
 * `protobuf2`: `Method.invoke` on `java.lang.reflect.Method` objects that the reflection model does not know.
 
+### Running time of the constant analysis
+
+With the models of section 13, the analysis of 205 of the 293 benchmarks exceeds the budget of 60 s. `NjrProfilingTest`
+(`NJR_TESTS` selects the benchmarks) analyzes benchmarks for `NJR_TIMEOUT` seconds, counts the evaluated instructions,
+the computations of fixpoint nodes and their distinct in-states, and records a CPU profile with Java Flight Recorder
+(`njr-tests/profile/`). Measured on 7 benchmarks that time out, from 5 to 208 classes (60 s each):
+
+| benchmark | classes | evaluated instructions | distinct instructions | node computations | distinct in-states (nodes) | average store size |
+|---|---|---|---|---|---|---|
+| pipeline_simulator | 5 | 49 066 | 2 285 | 8 153 | 3 895 (248) | 2 967 |
+| nurikabe | 24 | 72 590 | 2 668 | 8 921 | 2 869 (238) | 1 526 |
+| Delaunay | 33 | 77 989 | 2 590 | 9 173 | 4 207 (241) | 1 820 |
+| blocks | 51 | 119 637 | 2 449 | 13 792 | 10 262 (161) | 1 314 |
+| db_comparison | 65 | 48 442 | 3 422 | 5 460 | 4 859 (380) | 1 848 |
+| scripty | 208 | 92 411 | 2 108 | 22 757 | 6 912 (197) | 1 577 |
+| Chess | 77 | 96 054 | 1 798 | 13 314 | 6 337 (203) | 1 074 |
+
+The analysis evaluates only 800 to 2 000 instructions per second, and evaluates every instruction 14 to 53 times.
+Two causes multiply:
+
+1. **Every instruction costs time proportional to the size of the heap.** 60 % to 85 % of the CPU time is spent in
+   joins of stores (`sturdy.data.JoinMap`), which iterate over all entries of the second store, hash every key twice,
+   join every pair of values (also identical ones) and rebuild the map, even if nothing changes. The joins come from
+   (a) the join of the effects of alternative computations (28 % to 50 % of the time): every operation with several
+   outcomes (a field access or call on a possibly-null reference, a call with several receiver classes, `mayThrow`,
+   an undecided branch, the alternatives of the models) joins the complete effect states of its alternatives; and (b)
+   the states that exceptions, jumps and returns carry (20 % to 38 %): every jump, return and thrown exception
+   captures the complete state (operand stack, locals, store, static fields), and states with the same target are
+   joined (`JoinExceptionState`). Hashing accounts for about a third of the samples (`Statics.anyHash`,
+   `MurmurHash3.productHash`): the hash codes of addresses (`Addr`, `Site`, `FieldIdent`) and abstract objects are
+   recomputed deeply at every lookup, and the in-states of fixpoint nodes, which contain the whole store, are hashed
+   for every push (17 %).
+2. **The same code is analyzed many times.** `StackedStates` caches the result of a fixpoint node (method entry or
+   join point) per exact in-state, and the in-state of a node contains the whole heap, the pending exceptions and the
+   initialization state. In-states are only widened against the in-states of the same node on the stack (loops and
+   recursion), so a method that is called in different heaps is analyzed again for each of them, although the
+   analysis is configured as context-insensitive (`notContextSensitive` does not change the key of the cache). For
+   example, the 53 instructions of `AbstractDirectionalPiece.controls` in Chess are analyzed with 2 661 distinct
+   in-states in 60 s (59 238 evaluations). Inside loops, cached results of inner nodes are invalidated in every
+   iteration of the enclosing loop and recomputed (`IDEX.getWriteALUOp` in pipeline_simulator: 541 computations
+   with 21 distinct in-states).
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading, no annotations, generic signatures or module checks in the
