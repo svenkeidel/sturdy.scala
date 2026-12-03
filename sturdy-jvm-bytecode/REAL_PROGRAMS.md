@@ -805,6 +805,59 @@ seen before (in the parallel run, on the other benchmarks), and the results of w
 fixpoint depend on the order in which states are joined. The changes do not change the joins themselves, so they do
 not lose precision.
 
+### Running time with the global heap
+
+With the global heap and the joins of the previous section, 77 of the 293 benchmarks still exceed 60 s (214 complete
+in 1392 s in total, 2 crash). `NjrRoundsProfilingTest` runs only the analysis and records, per round, the evaluated
+instructions and the computations of fixpoint nodes with their in-states; `NjrProfilingTest` records CPU profiles of
+6 of the timeouts (rbn, `org.json.Test` of BaiduPicDown, KonohaScript, java_scheme, Sundial, hive_parse; 60 s each).
+62 of the 77 timeouts do not complete the first round. Four causes:
+
+1. **Joins of the states of pending jumps, returns and exceptions.** 50 % to 92 % of the CPU samples are in
+   `JoinedExcept.ExceptJoiner.retainBoth`, which joins the pending exceptions (by target) of two alternative
+   computations with `joinDeep`. Almost all of this time is spent in joins of references (`combineRef`), and most of
+   it in hashing abstract objects (`AbstractObject.hashCode`: 76 % of the samples of java_scheme, 35 % of org.json):
+   the union of two sets of objects hashes every inserted object deeply, including its map of fields (about 7
+   `FieldIdent`s with strings each). Counted with an instrumented `combineRef`: 75 % to 86 % of the joins of references do not change the first
+   value (equal or subsumed), but none of them is called with identical arguments (`eq`): `MaybeChanged(joined, v1)`
+   returns the new value `joined` also if it is equal to `v1`, so the identity of unchanged values is lost in every join,
+   and the shortcuts of the previous section (skipping identical values, shared subtrees, cached hash codes) never apply
+   to them. The sets of objects contain 3 to 80 objects on average (up to 2122).
+2. **Recomputation of the same in-state.** 51 % to 92 % of the computations of fixpoint nodes of the timeouts repeat an
+   in-state that was already computed for the node in the same round (on all 77 timeouts: 9.8 million computations of
+   1.6 million distinct pairs of node and in-state, a factor of 6; 3.3 for the analyses that complete in more than
+   5 s). `Innermost` marks the result of a node as stable only if no recursion is active anywhere on the stack
+   (`!stack.hasRecurrentCalls`); otherwise the result remains unstable and is invalidated and recomputed in every
+   iteration of the enclosing loop or recursion, even if it did not depend on it. Programs with recursive parsers and
+   interpreters (java_scheme, KonohaScript, hive_parse) are analyzed almost entirely inside of a recursion.
+3. **Distinct in-states.** The in-states of nodes no longer contain the heap, but they differ in the local variables
+   (on all timeouts, the locals account for 700 thousand of the 1.6 million distinct in-states, the class initialization state for 165
+   thousand, the static fields for 45 thousand and the operand stack for 12 thousand). A method is analyzed again for every
+   distinct value of its arguments (up to about 10 in-states per method entry), and join points in loops are computed
+   for every in-state of the loop head.
+4. **Rounds.** Every completed analysis needs 2 to 5 rounds, and every round starts with empty fixpoint caches. The
+   last round, which only confirms that the heap does not grow anymore, takes 38 % of the total time (37 % for the
+   analyses above 5 s); the first round 33 %.
+
+Suggested changes, in the order of the expected gain per effort:
+
+1. Keep the identity of unchanged values in joins: `combineRef`, `CombineValue` and `MaybeChanged(a, previous)`
+   return the first value if the join does not change it, and `combineRef` returns early if the second reference is
+   identical to or subsumed by the first.
+2. Cheap hash codes and equality of abstract objects: cache the hash code of `AbstractObject` (or intern abstract
+   objects), so that unions of sets of objects do not hash the maps of fields.
+3. In `ExceptJoiner`, take the pending exceptions of the other alternative without joining if one alternative did not
+   change the pending exceptions (they are still the snapshot taken before the alternatives).
+4. Decide the stability of a result per frame: a result is stable if its computation did not depend on a frame below it
+   that is still iterating (recurrent calls to such frames, or reads of unstable results that depend on them).
+5. Keep the fixpoint cache across rounds: record the addresses of the heap that the computation of a node reads and, at
+   the end of a round, invalidate only the results that read addresses whose values changed.
+6. Analyze each node with one growing in-state (the join of all in-states with which it was requested) instead of one
+   per distinct in-state.
+7. Remove the class initialization state and the static field table from the in-states (global like the heap).
+
+1 to 5 do not change the results of the analysis; 6 and 7 trade precision for speed.
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading, no annotations, generic signatures or module checks in the
