@@ -34,50 +34,69 @@ later grows. Concretely:
 3. the writes of all analyzed calls must be included in the global heap, and the global heap must be a fixpoint:
    the analysis of a call in the final heap must not write anything new.
 
-## Plan
+## What is proven
 
-### Theory (this project)
+All theorems are checked by Lean (`lake build`); there is no `sorry`, and the main theorems only use the axioms
+`propext` and `Quot.sound` (function extensionality).
 
-1. `Order.lean`: partial orders, join semilattices with top and bottom, complete lattices, pointwise orders on
-   functions and products, the least fixpoint of a monotone function (Knaster-Tarski).
-2. `Soundness.lean`: Proposition 5.1 of the paper — an abstract interpreter whose result is a post-fixpoint is sound
-   w.r.t. the least fixpoint of the collecting semantics.
-3. `Combinators.lean`: the soundness notions of Section 5 — sound atomic combinators, Theorem 5.2 (a fixpoint of a
-   sound combinator is a post-fixpoint), composition, Theorem 5.3 (extensive combinators) and Theorem 5.5
-   (interleaving combinators).
-4. `MonotoneState.lean`: the analysis domain `A → H → B × H` and the main lemma of the new algorithm. A cache
-   `q : A → Option B` (keyed by calls only) and a global heap `H` represent the analysis result
-   `embed q H a h = (q a, H)` if `a` is cached and `h ⊑ H`, and `⊤` otherwise. **Theorem `embed_postfixpoint`**:
-   if every cached call, analyzed in the global heap `H` with recursive calls answered by `embed q H`, yields a result
-   below its cache entry and writes nothing beyond `H`, then `embed q H` is a post-fixpoint of the abstract
-   interpreter, hence sound by Proposition 5.1. **Theorem `round_sound`** (modular version): the condition is
-   established by any fixpoint algorithm that is sound in the sense of the paper (Theorem 5.2) for the abstract
-   interpreter specialized to the heap `H`, if the heap did not grow in the round (no output heap exceeds `H`). The
-   algorithm iterates rounds until the heap is stable; inside a round, any sound combinator-based algorithm (e.g.,
-   `φ_innermost`, proven sound in Theorem 5.7) can be used.
-5. `Algorithm.lean`: an executable fixpoint algorithm. The abstract interpreter is given as a program that requests
-   recursive calls (a free monad over the call effect), the algorithm keeps a cache keyed by calls, the set of
-   discovered calls and one global heap, and re-analyzes all discovered calls (reading the current global heap, joining
-   or widening results into the cache and output heaps into the global heap) until a pass changes nothing. **Theorem
-   `solve_sound`**: if the algorithm returns a cache and a heap, they represent a post-fixpoint of the abstract
-   interpreter (with `embed`), and the initial call and heap are covered.
-6. `Example.lean`: the algorithm on a small language with a global counter.
+| file | content |
+|---|---|
+| `Order.lean` | partial orders, lattices (join semilattices with top and bottom), complete lattices, pointwise orders on functions and products, Knaster-Tarski (`lfp_fixpoint`) |
+| `Soundness.lean` | Proposition 5.1 (`postfixpoint_sound`): a post-fixpoint `evalA p̂ ⊑ p̂` of a sound abstract interpreter over-approximates the collecting semantics `lfp eval` |
+| `Combinators.lean` | sound combinators (Section 5), Theorem 5.2 (`fix_postfixpoint`), composition (`sound_comp`; the formal proof needs the inner combinator to be monotone), Theorem 5.3 (`extensive_sound`), Theorem 5.5 (`interleaving_sound`), Corollary 5.6 for `φ_alternative` and `φ_filter` |
+| `MonotoneState.lean` | the analysis domain `A → H → B × H`; `embed q Hg` (a cache keyed by calls and a global heap); **`embed_postfixpoint`** and `embed_sound`; rounds with a fixed global heap: `specialize`, **`round_postfixpoint`**, **`round_sound`** |
+| `Algorithm.lean` | abstract interpreters as programs that request recursive calls (`Prog`), an executable fixpoint algorithm with a cache keyed by calls and a global heap (`solve`), **`solve_sound`** and `solve_sound_collecting` |
+| `Example.lean` | a small language with a global counter, its monotonicity proofs, and a run of the algorithm (`#eval`, checked with `#guard_msgs`) |
 
-Termination is not formalized; as in the paper (Theorem 2.1), it follows from finite-height domains or widening
-operators. The algorithm takes fuel and the theorems are about its results.
+### The main theorems
 
-### Implementation (sturdy.scala)
+The analysis computes a function `p̂ : A → H → B × H` from calls and input heaps to results and output heaps. The
+abstract interpreter `eval : (A → H → B × H) → (A → H → B × H)` must be monotone, and monotone in the input heap.
 
-1. sturdy-core: a store effect whose state is global and monotone: writes join into one mutable store and record
-   whether it grew; its state is excluded from the in-states and out-states of fixpoint nodes, from the states of
-   jumps and exceptions, and from the joins of alternative computations (its writes are already joined).
-2. the JVM constant analysis (optional, configurable): the store of objects, arrays and static fields becomes the global
-   store. The analysis of `main` runs in rounds: every round starts with fresh fixpoint caches and the heap of the
-   previous round, and the analysis stops after the first round in which the heap did not grow (`round_sound`; the
-   rounds are the outer loop, the existing `φ_innermost` iteration the inner algorithm).
-3. evaluation: the soundness tests (instruction tests, library model tests, NJR-1 soundness tests) and the precision
-   tests must pass; the running time on NJR-1 is compared with `NjrProfilingTest`.
+* **`embed_postfixpoint`.** A cache `q : A → Option B` that is keyed by calls only and a global heap `Hg` represent
+  `embed q Hg a h = (q a, Hg)` if `a` is cached and `h ⊑ Hg`, and `⊤` otherwise. If every cached call `a`, analyzed
+  in the global heap with recursive calls answered by `embed q Hg`, yields a result below `(q a, Hg)` — below its cache
+  entry, and writing nothing beyond the global heap — then `embed q Hg` is a post-fixpoint of `eval`, and hence sound
+  by Proposition 5.1. Answering calls in smaller heaps and reading the global heap instead of the heap of the call are
+  justified by the monotonicity of `eval` in the input heap.
+* **`round_sound`.** A round of the analysis with the global heap fixed to `Hg` computes a fixpoint of the abstract
+  interpreter specialized to `Hg` (`specialize eval Hg r a = eval (lift Hg r) a Hg`, where recursive calls in heaps
+  that are not below `Hg` are answered with `⊤`). If the round is computed by a fixpoint algorithm `fix_φ` with a
+  sound combinator `φ` in the sense of the paper (Theorem 5.2), then `lift Hg r` is a post-fixpoint of `eval`. The
+  inner algorithm is arbitrary, e.g., `φ_innermost` (Theorem 5.7 of the paper).
+* **`solve_sound`.** The executable algorithm keeps a cache keyed by calls, the list of discovered calls and a global
+  heap, and analyzes all discovered calls in passes: calls are analyzed in the current global heap, recursive calls are
+  answered from the cache, recursive calls in heaps beyond the global heap grow it, results are joined (or widened)
+  into the cache and output heaps into the global heap, until a pass changes nothing. If it returns a state, the state
+  represents a post-fixpoint (`embed`), the initial call is cached and the initial heap is below the global heap.
 
-Precision: the heap becomes flow-insensitive — a read sees all values written anywhere in the program, also later.
-Since all heap updates of the analysis are weak and fields of new objects are already joined with their default
-values, the loss is limited to reads that precede writes.
+Termination is not formalized; as in the paper (Theorem 2.1), it follows from domains of finite height or widening
+operators (the algorithm is parametric in the upper bound operators, `Config`). The algorithm takes fuel, and the
+theorems are about the results it returns.
+
+### Why the conditions matter
+
+The theorems make precise what goes wrong with a naive global heap: (1) a cached result may only answer calls in
+heaps below the heap it was computed in, (2) results computed before the heap grew are not valid for the grown heap,
+which is why the algorithm repeats passes (rounds) until nothing changes, and (3) the analysis of every call in the
+final heap must not write anything new: otherwise reads that happened earlier in the round missed these writes.
+
+## Implementation in sturdy.scala
+
+`sturdy-jvm-bytecode` implements the rounds of `round_sound` for the constant analysis:
+
+* `GenericInterpreter.globalStore`: with a global store, the store is not part of the states of the effect stack —
+  not of the in- and out-states of fixpoint nodes, not of the states of jumps, returns and exceptions, and not of the
+  joins of alternative computations. All heap updates of the constant analysis are weak, so the writes of all
+  alternatives accumulate in the store, which only grows (the global heap `Hg`).
+* `ConstantAnalysis.inRounds`: every round analyzes the program with fresh fixpoint caches and the heap of the
+  previous round as global heap, until a round does not grow the heap. In the final round, every read sees the final
+  heap and nothing new is written, so the round is a fixpoint computation for the abstract interpreter specialized to
+  the final heap, computed by the existing fixpoint algorithm (`φ_innermost` with stack widening); its result is sound
+  by `round_sound`.
+* `ConstantAnalysis.Instance(..., globalHeap = true)` enables it; the default is the flow-sensitive heap.
+
+The heap becomes flow-insensitive: a read sees all values written anywhere in the program, also later. Since all heap
+updates of the analysis are weak and the fields of new objects are joined with their default values, the loss is
+limited to reads that precede writes (e.g., `++count` on a new object). See `sturdy-jvm-bytecode/REAL_PROGRAMS.md`
+for the evaluation.
