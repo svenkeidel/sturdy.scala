@@ -742,6 +742,69 @@ tests use the flow-sensitive heap (they inspect the state after a single instruc
 object reads the default value 0 before the write, but the global heap also contains the written value).
 The WebAssembly tests could not be run in this environment (they need the native Apron binaries).
 
+### Joins proportional to the difference of the maps
+
+The profiles above show that most of the time goes into joins of maps (`sturdy.data.JoinMap`): with the global heap
+39 % to 89 % of the CPU samples, with the flow-sensitive heap 64 % to 85 %. The join iterated over all entries of the
+second map, joined every pair of values (also identical ones) and rebuilt the first map even if nothing changed. Two
+changes, measured separately:
+
+(a) `JoinMap`, `WidenFiniteKeyMap` and `CombineFiniteKeyMap` (`combineInto`) skip values that are identical (`eq`)
+and only update the first map where a value changed, so an unchanged map is returned as it is.
+
+(b) `sturdy.data.SharedMap`: an immutable map (a `Map`, usable wherever a `Map` is) with keys interned to integers and
+the entries in a little-endian Patricia trie over the integers. Since the shape of the trie only depends on the set of
+keys, maps that were derived from each other share all unchanged subtrees. The join skips shared subtrees and returns
+the first map itself if the second adds nothing; every node caches the hash code of its entries (computed like
+`MurmurHash3.mapHash`, so it agrees with the hash code of other maps with the same entries), and equality skips shared
+subtrees and compares hash codes first. The store (`AStoreThreaded`) and the tables of `JoinableDecidableSymbolTable`
+(the class initialization state of the constant analysis) are `SharedMap`s; `combineInto` uses the shared-subtree join
+when one of the maps is a `SharedMap`. `SharedMapTest` checks the operations, equality, hash codes and joins against
+`HashMap`.
+
+Running times on the 7 benchmarks of the profile (60 s budget; NjrProfilingTest; the global heap needs 2 to 4 rounds):
+
+| benchmark | global heap: baseline | (a) | (b) | flow-sensitive heap: baseline | (a) | (b) |
+|---|---|---|---|---|---|---|
+| pipeline_simulator | 3.1 s | 3.1 s | 2.2 s | timeout (36 k instr.) | timeout (86 k) | 18.5 s |
+| nurikabe | 6.4 s | 5.7 s | 4.3 s | timeout (68 k) | timeout (178 k) | 28.0 s |
+| Delaunay | 9.5 s | 8.0 s | 6.9 s | timeout (62 k) | timeout (139 k) | timeout (487 k) |
+| blocks | 16.3 s | 14.8 s | 14.6 s | timeout (104 k) | timeout (204 k) | 39.3 s |
+| db_comparison | 3.4 s | 3.5 s | 3.3 s | timeout (43 k) | timeout (109 k) | timeout (566 k) |
+| scripty | timeout (1.06 M instr.) | timeout (1.35 M) | timeout (1.77 M) | timeout (85 k) | timeout (197 k) | timeout (1.42 M) |
+| Chess | 10.6 s | 10.6 s | 8.1 s | timeout (87 k) | timeout (251 k) | 49.7 s |
+
+With the flow-sensitive heap, where every state contains the whole store, (a) evaluates 2 to 3 times and (b) 8 to 26
+times as many instructions per second as the baseline, and 4 of the 7 analyses complete (none did before). With the
+global heap, (b) is 1.0 to 1.4 times faster; the remaining time of the joins is spent in joining abstract references
+(`combineRef`: the union of sets of `AbstractObject`s, whose hash codes are recomputed deeply for every insertion) and
+in the joins of the states of pending exceptions, not in the maps themselves. Caching the hash codes of abstract
+values would be the next step.
+
+On all 293 benchmarks (global heap, 60 s, 3 workers), baseline vs. (a)+(b):
+
+| outcome | baseline | (a)+(b) |
+|---|---|---|
+| sound | 169 | 173 |
+| sound, violations only under callbacks | 22 | 22 |
+| unsound | 15 | 17 |
+| analysis timeout | 85 | 79 |
+| analysis error | 2 | 2 |
+
+6 benchmarks complete that timed out before (2 of them are unsound: JaC64 and thnaeff_Util; the baseline with a
+budget of 400 s reports the same violations, so these are violations of the soundness assumptions that become visible,
+not caused by the change). The 206 benchmarks that complete in both runs are analyzed 1.23 times faster (geometric
+mean; 1.14 for analyses below 1 s, 1.25 to 1.29 above 5 s; total 1389 s vs. 1117 s).
+
+Precision: the NJR test records a digest of all abstract states at the instructions of the application (operands
+and locals; `precision` in `NjrTests`, `NJR_DUMP_STATES` writes the states). The states of 201 of the 206 benchmarks
+are identical. Of the other 5, the baseline itself is not deterministic on one (two baseline runs give different
+digests), and the other 4 are identical to the baseline when they are run on their own. The differences come from the
+order of iteration: the trie iterates in the order of the interned integers, which depends on which keys the JVM has
+seen before (in the parallel run, on the other benchmarks), and the results of widening and of the iteration of the
+fixpoint depend on the order in which states are joined. The changes do not change the joins themselves, so they do
+not lose precision.
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading, no annotations, generic signatures or module checks in the

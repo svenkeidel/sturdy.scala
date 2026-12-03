@@ -13,7 +13,8 @@ import scala.reflect.ClassTag
 class AStoreThreaded[A, AA <: AbstractAddr[A], V](_init: Map[A, V])(using Join[V], Widen[V], Finite[A])
   extends StoreWithPureOps[AA, V, WithJoin]:
 
-  private var store: Map[A, V] = _init
+  // a SharedMap: joins of stores skip the parts that the stores share
+  private var store: Map[A, V] = SharedMap.from(_init)
 
   override def read(xs: AA): JOptionA[V] =
     readPure(xs, store)._1
@@ -52,7 +53,7 @@ class AStoreThreaded[A, AA <: AbstractAddr[A], V](_init: Map[A, V])(using Join[V
     store = storeNew
     res
 
-  override def setBottom: Unit = this.store = Map()
+  override def setBottom: Unit = this.store = SharedMap.empty
   override def join: Join[State] = implicitly
   override def widen: Widen[State] = implicitly
 

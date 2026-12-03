@@ -59,6 +59,8 @@ import scala.jdk.CollectionConverters.*
 //   NJR_JVM_TIMEOUT  time budget in seconds per run of the JVM (default 30)
 //   NJR_TESTS     file with the ids of the benchmarks to run (one per line); reports get the suffix -selection
 //   NJR_WORKERS   number of benchmarks that are run in parallel (default 1)
+//   NJR_GLOBAL_HEAP  false: the analysis uses the flow-sensitive heap instead of the global heap
+//   NJR_DUMP_STATES  directory to which the abstract states recorded for each benchmark are written
 object NjrTests:
   type CValue = ConcreteInterpreter.Value
   type AValue = ConstantAnalysis.Value
@@ -373,7 +375,8 @@ object NjrTests:
   // the precision of the abstract states that the analysis recorded at the instructions of the application: the
   // number of recorded values (operands and locals), the number of them that are ⊤ (numbers, or references that may
   // be unknown objects), and a digest of all states (equal digests: equally precise results)
-  def precision(analysis: RecordingAnalysis): String =
+  // NJR_DUMP_STATES=<dir>: writes the recorded states of each benchmark to <dir>/<benchmark>.txt
+  def precision(analysis: RecordingAnalysis, id: String = ""): String =
     val lines = mutable.ArrayBuffer[String]()
     var values = 0L
     var tops = 0L
@@ -386,7 +389,11 @@ object NjrTests:
       values += vs.size
       tops += vs.count(isTop)
       lines += s"${mth.toJava}:$pc ${vs.map(v => if v == null then "-" else showAbstract(v)).mkString(" ")}"
-    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(lines.sorted.mkString("\n").getBytes("UTF-8"))
+    val text = lines.sorted.mkString("\n")
+    for dir <- sys.env.get("NJR_DUMP_STATES") do
+      File(dir).mkdirs()
+      Files.writeString(File(dir, s"$id.txt").toPath, text)
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes("UTF-8"))
     s"$values values, $tops top, digest ${digest.take(6).map(b => f"$b%02x").mkString}"
 
   def showAbstract(a: AValue): String = a match
@@ -667,7 +674,7 @@ object NjrTests:
               interp.map(_.stdout.toString).getOrElse(""),
               interp.map(_.checkedExecutions).getOrElse(0L), interp.map(_.checkedInstructions.size).getOrElse(0),
               interp.map(_.checkedUnderCallback).getOrElse(0L), interp.map(_.callbacks).getOrElse(0),
-              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds, precision(analysis))
+              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds, precision(analysis, b.id))
           case r =>
             val detail = r match
               case AnalysisResult.Unsupported(reason) => reason

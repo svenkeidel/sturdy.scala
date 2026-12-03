@@ -81,7 +81,7 @@ trait DecidableSymbolTable[Key, Symbol, Entry] extends SymbolTable[Key, Symbol, 
     JOptionC.some(())
 
   override def putNew(key: Key): Unit =
-    tables += key -> Map()
+    tables += key -> SharedMap.empty
 
   def tableIsSound[cEntry](c: ConcreteSymbolTable[Key, Symbol, cEntry])(using Soundness[cEntry, Entry]): IsSound = boundary:
     c.tables.foreachEntry { (key, cTab) =>
