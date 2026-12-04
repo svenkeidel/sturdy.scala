@@ -99,7 +99,18 @@ object QualitasCallGraphs:
 
     override def roundStarted(r: Int): Unit = round = r
 
+    // diagnostics for timeouts: how often the analysis enters each method (over all rounds), and the stack of the
+    // methods it is analyzing (sampled by analyze)
+    val entries = mutable.HashMap[Method, Int]()
+    @volatile var methodStack: List[Method] = Nil
+
     override def enterMethod_open(pc: Int, mth: Method)(using Fixed): Unit =
+      entries(mth) = entries.getOrElse(mth, 0) + 1
+      methodStack = mth :: methodStack
+      try enterMethod_open0(pc, mth)
+      finally methodStack = methodStack.drop(1)
+
+    private def enterMethod_open0(pc: Int, mth: Method)(using Fixed): Unit =
       if !logging then super.enterMethod_open(pc, mth)
       else
         val dom = FixIn.Jump(pc, mth)
@@ -161,7 +172,10 @@ object QualitasCallGraphs:
     case Timeout(round: Int)
     case Crashed(reason: String)
 
+  val stackSamples = mutable.ArrayBuffer[String]()
+
   def analyze(proj: Project[URL], main: Method): (Status, Option[CallGraphAnalysis], Long) =
+    stackSamples.clear()
     val start = System.nanoTime()
     @volatile var last: CallGraphAnalysis = null
     def run(interp: CallGraphAnalysis): Unit =
@@ -194,7 +208,14 @@ object QualitasCallGraphs:
         case t: Throwable => Status.Crashed(s"$t ${t.getStackTrace.take(8).mkString(" <- ")}".take(1500))
     ), "callgraph", 1L << 30)
     thread.start()
-    thread.join(timeoutSeconds * 1000L)
+    // samples of the stack of analyzed methods (every 10 s)
+    val deadline = System.nanoTime() + timeoutSeconds * 1000000000L
+    while thread.isAlive && System.nanoTime() < deadline do
+      thread.join(math.max(1L, math.min(10000L, (deadline - System.nanoTime()) / 1000000)))
+      if thread.isAlive && last != null then
+        val st = last.methodStack
+        stackSamples += s"${(System.nanoTime() - start) / 1000000000}s round ${last.round} depth ${st.size}: " +
+          st.take(25).map(show).mkString(" <- ")
     if thread.isAlive then
       thread.interrupt()
       thread.join(60000)
@@ -231,6 +252,13 @@ object QualitasCallGraphs:
         val visited = interp.toSeq.flatMap(_.visited.toSeq.map((m, pcs) => (show(m), pcs.mkString(","))))
         val receivers = interp.toSeq.flatMap(_.receivers.toSeq.map { case ((m, pc), r) =>
           Seq(show(m), pc, r.declared, r.unknown, r.maybeNull, r.onlyNull, r.objects, r.views).mkString("\t") })
+        val entries = interp.toSeq.flatMap(_.entries.toSeq.sortBy(-_._2).take(300).map((m, n) => s"$n\t${show(m)}"))
+        val ew = PrintWriter(File(out, s"$p.entries.tsv"))
+        try
+          entries.foreach(ew.println)
+          ew.println("# stack samples")
+          stackSamples.foreach(ew.println)
+        finally ew.close()
         (status, millis, interp.map(_.outcome).getOrElse(""), edges, visited, receivers)
       println(s"[$p] $status after $millis ms: $outcome")
       val w = PrintWriter(File(out, s"$p.edges.tsv"))

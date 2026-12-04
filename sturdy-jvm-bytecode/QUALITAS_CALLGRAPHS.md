@@ -134,6 +134,61 @@ Summary statistics:
 * **commons-collections** dominates the pooled numbers (44 % of |A| and 24 % of |G|): its test runner calls
   the application directly. The macro average is the better summary across projects.
 
+## Where recall is lost: the false-negative boundary
+
+`boundary.py` and `diagnose.py` rank the causes of false negatives by their impact.
+
+* **Graph.** The ground truth restricted to the code the analysis analyzes: `compare_package` and the default
+  package. Library code is contracted with the calling-context tree. A callback from the library into the
+  application, made during the call at the application call site `(c, pc)`, becomes an edge `(c, pc, m)` "via the
+  library". `GroundTruth.java` writes this nearest application call site to `<project>.owners.tsv`. Traversing the
+  context-insensitive library methods instead connects almost everything through hubs such as `HashMap.get` or
+  `ClassLoader.loadClass`.
+* **Boundary.** A method is reached if it occurs in an analysis edge, and a false-negative (FN) method otherwise. A
+  ground-truth edge is at the FN boundary if its caller is reached and its callee is an FN method.
+* **Impact.** For each boundary edge, the transitive closure of FN methods behind it. Its size counts the FN
+  methods and the FN edges owned by them: the edges at their call sites, and the callbacks during their library
+  calls. The closures of all FN methods are computed at once with Purdom's algorithm: Tarjan's strongly connected
+  components in reverse topological order, with bitsets. Call sites are ranked greedily by their marginal gain.
+* **Diagnosis.** The harness records the instructions the analysis evaluates (`<p>.visited.tsv`) and what it knows
+  about the receivers at invoke instructions (`<p>.receivers.tsv`). With these, `diagnose.py` classifies each
+  boundary call site:
+  * the analysis calls other targets there;
+  * it calls a library method without the callbacks;
+  * the receiver is unknown or always null;
+  * the site is never reached. Then it follows the calls that never return normally down to the instruction where
+    the analysis gets stuck.
+* **Timeouts.** `<p>.entries.tsv` counts the method entries of the analysis and samples the stack of analyzed
+  methods every 10 s.
+
+Root causes behind the boundary sites (FN edges behind them; the closures overlap, so these are upper bounds; 1 %
+of pooled recall is 3,718 edges; total FN edges 250,717):
+
+| Root cause | FN edges behind | Projects (largest) |
+|---|---|---|
+| Fixpoint does not finish: recursion is unrolled | 81,725 | htmlunit 29.6k, hsqldb-2.7.4 13.0k, hsqldb-2.0.0 12.7k, antlr 11.5k, commons-collections 7.2k, javacc-8.1.0 5.1k |
+| XML parser callbacks (SAX/DOM through JAXP) | 53,298 | batik-1.19 19.5k, batik-1.7 19.2k, checkstyle 14.6k |
+| Service lookup (JAXP factories, `ServiceLoader`, JDBC `DriverManager`) | 22,763 | xerces 5.1k ×2, axion 5.1k, log4j 4.2k, lucene 3.3k |
+| Callbacks from JDK code (Swing/AWT, inherited collection methods, serialization) | 12,454 | freemind 9.2k, commons-collections 2.2k |
+| Reflective instantiation with unknown class names | 12,494 | freemind 12.5k |
+| Dependency jars outside `compare_package` not analyzed (ST4, JUnit, ...) | 1,210 | antlr 0.7k |
+| Symptoms with unclear root cause (other targets, unknown/null receivers) | ~70k | proguard (visitors), hsqldb, freemind |
+
+A further 24,174 FN edges lie between reached methods, so they are not behind the boundary.
+
+The timeouts are not a matter of budget. With 1,800 s instead of 600 s:
+* htmlunit and proguard-7.9.1 are still in round 1, with the same edges;
+* javacc-8.1.0 improves from recall 0.309 to 0.471.
+
+The stack samples show the same method repeated across the analyzed call stack, up to 350 frames deep. Examples:
+`AbstractJavaScriptConfiguration.process` (htmlunit), `ParserDQL.readTypeDefinition` (hsqldb) and
+`BaseTree.toStringTree` (antlr). Single methods are entered hundreds of thousands of times, e.g., `FieldInfos.<init>`
+739k times in lucene. Method entries are fixpoint nodes keyed by their input state, so a recursive call whose input
+state differs from the enclosing one, e.g., by a constant argument, is analyzed as a new node.
+
+The analysis of freemind without its `lib/` jars (a harness bug, fixed) had recall 0.011. With them, recall is 0.068
+and precision 0.782; the pooled numbers become P 0.792, R 0.326. The table above already uses the fixed run.
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.
@@ -153,19 +208,26 @@ sbt "project sturdy_jvm_bytecode" "export Test/fullClasspath" | tail -1 > cp.txt
 ```
 
 ```bash
-# analyze (one or more projects; output: <p>.edges.tsv, <p>.meta.tsv)
+# analyze (one or more projects; output: <p>.edges.tsv, <p>.meta.tsv, and the diagnostics <p>.visited.tsv,
+# <p>.receivers.tsv, <p>.entries.tsv)
 JDK8_HOME=/usr/lib/jvm/java-8-openjdk-amd64 JDK25_HOME=/usr/lib/jvm/java-25-openjdk-amd64 CG_TIMEOUT=600 \
   java -Xmx4g -Xss64m -cp "$(cat cp.txt)" sturdy.language.bytecode.QualitasCallGraphs out antlr-4.13.2
 ```
 
 ```bash
-# ground truth (one TSV per project)
+# ground truth (per project: the edges, and the application call sites that own the callbacks from the library)
 Q=sturdy-jvm-bytecode/src/test/resources/qualitas
-for p in $(ls $Q); do java sturdy-jvm-bytecode/src/test/callgraphs/GroundTruth.java $Q/$p/$p-callgraph.json.gz gt/$p.tsv; done
+for p in $(ls $Q); do
+  re=$(python3 -I -c "import json,sys;print(json.load(open(sys.argv[1]))['compare_package'])" $Q/$p/$p.conf)
+  java sturdy-jvm-bytecode/src/test/callgraphs/GroundTruth.java $Q/$p/Dynamic/$p-callgraph.json.gz gt/$p.tsv "$re" gt/$p.owners.tsv
+done
 ```
 
 ```bash
 # precision/recall (results.json plus <p>.tp/fp/fn.tsv in out/) and the FP/FN reasons
 python3 -I sturdy-jvm-bytecode/src/test/callgraphs/evaluate.py sturdy-jvm-bytecode/src/test/resources/qualitas gt out out/results.json
+# the FN boundary with the closures (boundary.py) and the diagnosis of its call sites (needs javap)
+python3 -I sturdy-jvm-bytecode/src/test/callgraphs/boundary.py sturdy-jvm-bytecode/src/test/resources/qualitas gt out out/boundary.json
+python3 -I sturdy-jvm-bytecode/src/test/callgraphs/diagnose.py sturdy-jvm-bytecode/src/test/resources/qualitas gt out out/diagnosis.json
 python3 -I sturdy-jvm-bytecode/src/test/callgraphs/breakdown.py out out/breakdown.json $(ls sturdy-jvm-bytecode/src/test/resources/qualitas)
 ```
