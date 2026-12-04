@@ -3,7 +3,7 @@ package sturdy.util
 // Switches for the performance changes of the fixpoint algorithm and the constant analysis of JVM bytecode (see
 // sturdy-jvm-bytecode/REAL_PROGRAMS.md, "Running time with the global heap"). They are read once from the environment
 // variable STURDY_OPTS (or the system property sturdy.opts): a comma-separated list of numbers and ranges, e.g.
-// "1,2,3" or "1-5,7". Without the variable, the default changes 1-5 and 7 are enabled; an empty value
+// "1,2,3" or "1-5,7". Without the variable, the default changes 1-5, 7 and 8 are enabled; an empty value
 // (STURDY_OPTS=) disables all of them. Changes 4 and 5 are proven sound in sturdy-fixpoint-lean (Iteration.lean,
 // Rounds.lean); change 7 is not covered by the proofs (see the README there), and change 6 is unsound.
 //   1  joins keep the identity of unchanged values
@@ -16,7 +16,7 @@ package sturdy.util
 //   8  a recursive call of a method whose in-state the active frame of the method does not cover restarts that frame
 //      with the joined in-state instead of unfolding the recursion (proven sound in Iteration.lean, `Restart`)
 object Opts:
-  val default: Set[Int] = Set(1, 2, 3, 4, 5, 7)
+  val default: Set[Int] = Set(1, 2, 3, 4, 5, 7, 8)
 
   val enabled: Set[Int] =
     sys.env.get("STURDY_OPTS").orElse(sys.props.get("sturdy.opts")).map(parse).getOrElse(default)
