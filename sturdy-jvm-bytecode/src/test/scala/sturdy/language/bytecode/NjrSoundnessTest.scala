@@ -211,13 +211,15 @@ object NjrTests:
       if !logging then super.enterMethod_open(pc, mth)
       else
         val dom = FixIn.Jump(pc, mth)
-        val key = (dom, effectStack.getInState(dom))
+        val in = effectStack.getInState(dom)
         val saved = current
         current = java.util.IdentityHashMap()
         try super.enterMethod_open(pc, mth)
         finally
           val log = current
           current = saved
+          // the key of the cache entry of the computation (with Opts.joinedInStates, the summary of the in-states)
+          val key = (dom, cacheInState(dom, in))
           logs.get(key) match
             case None => logs(key) = log
             case Some(old) => mergeLog(old, log)

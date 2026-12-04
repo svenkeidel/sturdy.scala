@@ -40,6 +40,9 @@ final class Innermost[Dom, Codom, Ctx]
   def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, Any) => Unit): Int =
     stack.invalidateReads(changed, onRemove)
 
+  /** See Stack.cacheInState. */
+  def cacheInState(dom: Dom, in: Any): Any = stack.cacheInState(dom, in.asInstanceOf[state.In])
+
   /** Runs `f` until a fixed point is reached as soon as something is looping. */
   override def apply(f: Dom => Codom): Dom => Codom =
     @tailrec

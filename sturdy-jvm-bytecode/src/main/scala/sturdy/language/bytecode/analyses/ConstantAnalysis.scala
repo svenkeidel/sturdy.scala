@@ -446,6 +446,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val ids = readTracker.idsOf(changed)
       iteration.invalidateReads(ids, (dom, in) => cacheEntryRemoved(dom, in))
 
+    // the in-state under which the fixpoint cache stores the result of the node (see fix.Stack.cacheInState)
+    protected def cacheInState(dom: FixIn, in: Any): Any =
+      if iteration == null then in else iteration.cacheInState(dom, in)
+
     // called for each cache entry that startNextRound removes
     protected def cacheEntryRemoved(dom: FixIn, in: Any): Unit = ()
 
