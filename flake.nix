@@ -34,14 +34,7 @@
         apron = pkgs.apron;
         elina = pkgs.elina;
         fenv = pkgs.fenv;
-        numerical-analysis-libraries = pkgs.buildEnv {
-          name = "numerical-analysis-libraries";
-          paths = [
-            apron
-#            elina doesn't build on mac
-            fenv
-          ];
-        };
+        numerical-analysis-libraries = import sturdy-apron/libraries.nix { inherit pkgs; };
         sturdy = sbt.lib.mkSbtDerivation {
           pkgs = pkgs;
           pname = "sturdy";

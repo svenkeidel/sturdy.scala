@@ -1,4 +1,8 @@
 code/**
+# native Apron libraries, copied by sbt (see project/Apron.scala)
+/lib*.so
+/lib*.dylib
+/*.dll
 libjapron.*
 libjgmp.*
 
@@ -89,6 +93,7 @@ $RECYCLE.BIN/
 
 # Numerical Analysis Libraries
 /result
+/sturdy-apron/result
 
 # unix-arm apron, excluded for now because including it causes the CI runtime to explode
 sturdy-apron/lib_extra/unix-amd64/
