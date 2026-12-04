@@ -42,7 +42,8 @@ object QualitasCallGraphs:
     def str(key: String) = s""""$key"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"""".r.findFirstMatchIn(text).map(_.group(1).replace("\\\\", "\\"))
       .getOrElse(sys.error(s"$key missing in $project.conf"))
     val java = """"java"\s*:\s*(\d+)""".r.findFirstMatchIn(text).map(_.group(1).toInt).getOrElse(8)
-    val cp = """"path"\s*:\s*"([^"]*)"""".r.findAllMatchIn(text).map(_.group(1).split('/').last).toSeq
+    // the paths are absolute in the container of the ground truth, where the repository is at /repo
+    val cp = """"path"\s*:\s*"([^"]*)"""".r.findAllMatchIn(text).map(_.group(1).stripPrefix("/repo/")).toSeq
     Conf(str("name"), str("main"), str("compare_package").r, java, cp)
 
   def jdkHome(java: Int): File =
@@ -71,7 +72,8 @@ object QualitasCallGraphs:
     val jdk = jdkClassFiles(conf.java)
     val jdkTypes = jdk.iterator.map(_._1.thisType).toSet
     val repo = File(root, s"${conf.name}/repo")
-    val jars = (("entrypoint.jar") +: conf.cp).distinct.map(File(repo, _)).filter(_.exists)
+    val jars = (("entrypoint.jar") +: conf.cp).distinct.map(File(repo, _))
+    jars.filterNot(_.exists).foreach(j => sys.error(s"missing jar $j"))
     val seen = mutable.HashSet[ClassType]()
     val classes = jars.flatMap(j => JavaClassFileReader().ClassFiles(j)).filter: (cf, _) =>
       !jdkTypes.contains(cf.thisType) && seen.add(cf.thisType)

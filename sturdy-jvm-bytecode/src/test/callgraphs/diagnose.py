@@ -34,9 +34,9 @@ NOFALL = {'goto', 'goto_w', 'return', 'ireturn', 'lreturn', 'freturn', 'dreturn'
 def jar_index(qualitas, project):
     idx = {}
     repo = os.path.join(qualitas, project, 'repo')
-    for j in sorted(os.listdir(repo)):
-        if not j.endswith('.jar'):
-            continue
+    conf = json.load(open(os.path.join(qualitas, project, project + '.conf')))
+    # the class path in the order of QualitasCallGraphs (the first occurrence of a class wins)
+    for j in ['entrypoint.jar'] + [e['path'][len('/repo/'):] for e in conf['cp']]:
         with zipfile.ZipFile(os.path.join(repo, j)) as z:
             for n in z.namelist():
                 if n.endswith('.class'):
@@ -148,6 +148,8 @@ def main():
                 recv[(c, int(pc))] = {'declared': decl, 'unknown': unk == 'true', 'maybeNull': mn == 'true',
                                       'onlyNull': on == 'true', 'objects': int(objs), 'views': views == 'true'}
         idx = jar_index(qualitas, p)
+        with open(os.path.join(adir, p + '.meta.tsv')) as f:
+            timed_out = 'Timeout' in f.readline()
         code_cache = {}
 
         def code_of(m):
@@ -161,6 +163,77 @@ def main():
         site_edges = defaultdict(set)
         for ac, apc, am in raw_a:
             site_edges[(ac, apc)].add(am)
+
+        RETURNS = {'return', 'ireturn', 'lreturn', 'freturn', 'dreturn', 'areturn'}
+
+        # why the invoke at (c, s) does not continue: follow the callees that never return normally to the
+        # instruction where the analysis gets stuck
+        def chain(c, s, depth=0, seen=None):
+            seen = seen or set()
+            rv = recv.get((c, s))
+            targets = sorted(t for t in site_edges.get((c, s), ()) if t not in seen)
+            code_c = code_of(c)
+            step = {'method': c, 'pc': s, 'inst': (code_text(code_c, s) or '')[:120] if code_c else None,
+                    'targets': targets[:3]}
+            if rv is not None and rv['onlyNull'] and not rv['unknown'] and rv['objects'] == 0:
+                step['why'] = 'receiver always null'
+                return [step]
+            if not targets:
+                step['why'] = 'no target (receiver unknown: %s)' % (rv['unknown'] if rv else '-')
+                return [step]
+            app_targets = [t for t in targets if is_app_m(t)]
+            if not app_targets:
+                step['why'] = 'library method that never returns: ' + targets[0]
+                return [step]
+            for t in app_targets:
+                code_t = code_of(t)
+                vt = visited.get(t, set())
+                if not code_t or not vt:
+                    step['why'] = 'callee not evaluated: ' + t
+                    return [step]
+                if any(op in RETURNS and pc in vt for pc, op, _ in code_t):
+                    continue
+                # the furthest visited instruction with an unvisited successor
+                succ = successors(code_t)
+                # (calls of methods that always throw, e.g., helpers that create and throw an exception, are no stop)
+                front = [pc for pc, op, _ in code_t if pc in vt and any(x not in vt for x in succ[pc])
+                         and not throws_by_design(t, pc)]
+                if not front:
+                    step['why'] = 'callee without stop: ' + t
+                    return [step]
+                # prefer calls that do not return (a branch that only takes one side is often their consequence)
+                stuck = [pc for pc in front if code_op(code_t, pc).startswith('invoke') and not returns(t, pc)]
+                f = min(stuck) if stuck else max(front)
+                op = code_op(code_t, f)
+                if op.startswith('invoke') and depth < 40:
+                    return [step] + chain(t, f, depth + 1, seen | {c})
+                step['why'] = '%s in %s @%d: %s' % ('branch' if BRANCH.match(op) else op, t, f, (code_text(code_t, f) or '')[:100])
+                step['callee'] = t
+                return [step]
+            step['why'] = 'callees return (in progress at the timeout?)' if timed_out else 'callees return'
+            return [step]
+
+        def returns(m, pc):
+            # whether some target of the invoke at (m, pc) returns normally in the analysis
+            for t in site_edges.get((m, pc), ()):
+                ct, vt = code_of(t), visited.get(t, set())
+                if not ct or not is_app_m(t) or any(op in RETURNS and q in vt for q, op, _ in ct):
+                    return True
+            return False
+
+        def throws_by_design(m, pc):
+            ts = site_edges.get((m, pc), ())
+            if not ts:
+                return False
+            for t in ts:
+                ct = code_of(t)
+                if not ct or any(op in RETURNS for _, op, _ in ct):
+                    return False
+            return True
+
+        def is_app_m(m):
+            k = ev.cls(m)
+            return bool(app.fullmatch(k)) or '.' not in k
 
         # the diagnosis of a boundary call site
         def diag(b):
@@ -206,6 +279,8 @@ def main():
             if op.startswith('invoke'):
                 d['cause'] = 'not visited, stop at invoke'
                 d['stop_receiver'] = recv.get((c, s))
+                d['chain'] = chain(c, s)
+                d['leaf'] = d['chain'][-1]['why'] if d['chain'] else None
             elif BRANCH.match(op):
                 d['cause'] = 'not visited, stop at branch'
             else:
