@@ -858,6 +858,84 @@ Suggested changes, in the order of the expected gain per effort:
 
 1 to 5 do not change the results of the analysis; 6 and 7 trade precision for speed.
 
+### Measurements of the suggested changes
+
+All seven changes are implemented behind switches (`sturdy.util.Opts`, read from the environment variable
+`STURDY_OPTS`, e.g. `STURDY_OPTS=1-5,7`; without it, none is enabled). `NjrSoundnessTest` was run on all 293
+benchmarks for the baseline and five combinations, with `NJR_TIMEOUT=60` and `NJR_WORKERS=3` on a machine with 4
+cores, one run after the other. The timeout is 60 s per analysis.
+
+| outcome | baseline | 1-3 | 1-5 | 1-6 | 1-5,7 | 1-7 |
+|---|---|---|---|---|---|---|
+| sound | 173 | 177 | 180 | 166 | 192 | 229 |
+| sound (violations under callbacks) | 23 | 23 | 23 | 15 | 25 | 28 |
+| unsound | 17 | 20 | 19 | 95 | 19 | 22 |
+| analysis timeout | 78 | 71 | 69 | 12 | 55 | 9 |
+| analysis error | 2 | 2 | 2 | 5 | 2 | 5 |
+| previously sound benchmarks that become unsound | | 0 | 0 | 43 | 0 | 3 |
+
+Running time and precision on the 212 benchmarks whose analysis completes in all six runs:
+
+| | baseline | 1-3 | 1-5 | 1-6 | 1-5,7 | 1-7 |
+|---|---|---|---|---|---|---|
+| total analysis time (s) | 1285 | 1025 | 635 | 200 | 369 | 176 |
+| speedup, geometric mean | 1.00 | 1.18 | 1.85 | 3.68 | 2.84 | 4.07 |
+| speedup, geometric mean of the 128 analyses ≥ 1 s | 1.00 | 1.25 | 2.11 | 6.08 | 3.81 | 6.85 |
+| mean number of rounds | 2.52 | 2.52 | 2.65 | 2.71 | 3.13 | 3.17 |
+| recorded states identical to the baseline | 212 | 211 | 197 | 30 | 186 | 45 |
+| share of ⊤ in the recorded values | 23.7 % | 23.7 % | 23.7 % | 24.7 % | 23.8 % | 24.1 % |
+
+Sum of the analysis times of all 293 benchmarks (a timeout counted as 60 s): baseline 6108 s, 1-3 5743 s, 1-5
+5207 s, 1-6 2233 s, 1-5,7 4513 s, 1-7 1931 s. Examples (ms, `-` = timeout):
+
+| benchmark | baseline | 1-3 | 1-5 | 1-6 | 1-5,7 | 1-7 |
+|---|---|---|---|---|---|---|
+| pipeline_simulator | 2145 | 1053 | 497 | 550 | 459 | 472 |
+| Chess | 4968 | 4026 | 3204 | 886 | 1327 | 560 |
+| BaiduPicDown (org.json) | - | - | - | 19757 | - | 15113 |
+| java_scheme | - | 47265 | - | 6309 | 17174 | 4398 |
+| KonohaScript | - | - | 40311 | 6418 | 51783 | 7339 |
+| hive_parse | - | - | - | - | - | - |
+
+Notes on the measurements:
+
+- The baseline was run twice; the first run shared the CPU with other work and was 1.36 times slower, so the tables use
+  the second. The two baseline runs differ in the recorded states of one benchmark (mumps2java), whose analysis is not
+  deterministic; 1-3 differs from the baseline only in this benchmark.
+- **1-3** do not change the results. All benchmarks that become unsound with them (and with 1-5 and 1-5,7) timed out
+  in the baseline; no benchmark that is sound in the baseline becomes unsound.
+- **1-5** changes the recorded states of 15 benchmarks slightly (6 with more ⊤ values, 1 with fewer, the others
+  differ in values that are not ⊤): with per-frame stability (4) and the cache kept across rounds (5), a result can be
+  reused that was computed with an earlier, smaller heap of the same round. The changes are not unsound on any
+  benchmark, but the analysis needs more rounds (2.65 instead of 2.52), and some analyses become slower (java_scheme
+  completes with 1-3 and times out with 1-5).
+- **1-6 is unsound**: 43 benchmarks that are sound in the baseline become unsound, all with instructions of static
+  initializers (and of methods they call) that the analysis does not reach. The cause is the join of the class
+  initialization state: `JoinableDecidableSymbolTable` joins the tables per key (a key missing on one side is taken
+  from the other side), and `get` answers definitely. The join of a state in which a class is not initialized and a
+  state in which it is initialized therefore says that it is initialized, and `ensureInitialization` skips the static
+  initializer. The baseline has the same problem at join points, but there it rarely matters. With 6, the in-state of
+  a method is the join of all its in-states, and with 5 these summaries are kept across rounds: from the second round
+  on, the summary of a method already contains the classes that the first call initialized, and the static initializer
+  is not evaluated anymore (traced on Chess: `chess.PieceType.<clinit>` is evaluated in round 1 and in no later round;
+  with 1-4,6, which does not keep the summaries across rounds, Chess is sound). A missing key of the class
+  initialization table must be joined to "maybe not initialized" (an option like `JOptionA.NoneSome`) for 6 to be
+  sound.
+- **1-7** avoids most of this, because with 7 the class initialization state is global and not part of the
+  in-states. 3 benchmarks that are sound in the baseline become unsound (AlgorithmTraining, PermCode and myastro,
+  instructions that the analysis does not reach, including a static initializer). With 7, a computation reads the
+  global tables when it runs, and a reused result is not invalidated if the class initialization state that it read
+  changes later in the same round; the results are only checked against the tables of the end of the round.
+- 6 adds 3 analysis errors (in benchmarks that time out or are unsound in the baseline): `NotImplementedError` in
+  two of them (code that the baseline does not reach in 60 s) and an array operation on an object that is not an
+  array (lib_scripty, an imprecision of the joined in-states).
+- 6 loses precision: the share of ⊤ values grows from 23.4 % to 24.7 % (1-6) and 24.1 % (1-7) on the benchmarks
+  that complete in both, and fewer states are recorded (5.29 million instead of 5.52 million with 1-6).
+
+In summary, 1-5,7 is the fastest combination without new unsoundness (2.8 times faster on the benchmarks that
+complete everywhere, 23 fewer timeouts). 6 is the largest single gain (the timeouts drop from 78 to 12), but it needs
+a sound join of the class initialization state first.
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading, no annotations, generic signatures or module checks in the
