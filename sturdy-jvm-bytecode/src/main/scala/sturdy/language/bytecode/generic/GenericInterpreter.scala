@@ -471,18 +471,24 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       // JUMPS opcode 167 - 171
       case GOTO(branchoffset) =>
         jump(pc + branchoffset)
-      case JSR(_) =>
-        throw UnsupportedOperationException("unsupported instruction: jsr")
-      /*
-      stack.push(i32ops.integerLit(pc))
-      except.throws(JvmExcept.Jump(pc + inst.branchoffset))
-      */
-      case RET(_) =>
-        throw UnsupportedOperationException("unsupported instruction: ret")
-      /*
-      val index = frame.getLocalOrElse(inst.lvIndex, fail(BytecodeFailure.UnboundLocal, s" ${inst.toString()} , ${inst.lvIndex.toString}"))
-      except.throws(JvmExcept.Ret(index))
-      */
+      // subroutines (javac up to Java 5 compiles finally blocks to jsr/ret): the return address is the pc of the
+      // instruction after the jsr, represented by an int. ret jumps to the return address; if the address is not a
+      // constant (the analysis joined the states of several jsr), ret jumps to the return sites of all jsr that call
+      // the subroutine of the ret. javac emits subroutines as contiguous code, so the subroutine of a ret starts at
+      // the largest jsr target before it (all return sites of the method if there is none).
+      case JSR(branchoffset) =>
+        stack.push(i32ops.integerLit(pc + 3))
+        jump(pc + branchoffset)
+      case inst@RET(lvIndex) =>
+        val address = frame.getLocalOrElse(lvIndex, fail(BytecodeFailure.UnboundLocal, s" ${inst.toString} , ${lvIndex.toString}"))
+        val body = mth.body.get
+        val jsrs = body.collectWithIndex {
+          case org.opalj.br.PCAndInstruction(jsrPC, j: JSRInstruction) => (jsrPC + j.branchoffset, j.indexOfNextInstruction(jsrPC)(using body))
+        }
+        val starts = jsrs.map(_._1).filter(_ <= pc)
+        val returnSites = (if starts.isEmpty then jsrs else jsrs.filter(_._1 == starts.max)).map(_._2).distinct.toList
+        if returnSites.isEmpty then throw IllegalStateException(s"ret without jsr in ${mth.toJava}")
+        handleSwitch(address, returnSites.init.map(r => (r, r)), returnSites.last)
 
       // each case is a separate branch that jumps to its target, such that abstract interpreters
       // jump to every target whose key may match the (abstract) index
@@ -685,12 +691,9 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         jump(pc + branchoffset)
 
       // jsr_wt opcode 201
-      case JSR_W(_) =>
-        throw UnsupportedOperationException("unsupported instruction: jsr_w")
-      /*
-      stack.push(i32ops.integerLit(pc))
-      except.throws(JvmExcept.Jump(pc + inst.branchoffset))
-      */
+      case JSR_W(branchoffset) =>
+        stack.push(i32ops.integerLit(pc + 5))
+        jump(pc + branchoffset)
 
       // breakpoint
       case inst if inst.opcode == 202 =>
@@ -1002,7 +1005,16 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // since Java 9, strings are represented by a byte array and a coder (compact strings, JEP 254):
   // LATIN1 (coder 0) stores one byte per character, UTF16 (coder 1) stores two bytes per character.
   // the byte order of UTF16 strings is determined by StringUTF16.isBigEndian, which we model to return true.
+  // up to Java 8, strings are represented by a char array without coder.
   def createStringObj(value: String)(using site: Site): V =
+    val stringCF = getClassFile(ClassType.String)
+    if stringCF.findField("coder").isEmpty then
+      val chars = arrayOps.makeArray(site)(arrayAlloc(site), defaultValue(CharType), ArrayType(CharType), i32ops.integerLit(value.length))
+      value.zipWithIndex.foreach: (c, index) =>
+        arrayOps.set(site)(chars, i32ops.integerLit(index), i32ops.integerLit(c.toInt))
+      val stringObj = createObject(ClassType.String)
+      objectOps.setField(site, stringCF)(stringObj, FieldIdent(ClassType.String, "value", ArrayType(CharType)), chars)
+      return stringObj
     val isLatin1 = value.forall(_ <= '\u00ff')
     val bytes: Seq[Int] =
       if isLatin1 then value.map(_.toByte.toInt)
@@ -1011,7 +1023,6 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     bytes.zipWithIndex.foreach: (b, index) =>
       arrayOps.set(site)(stringArray, i32ops.integerLit(index), i32ops.integerLit(b))
     val stringObj = createObject(ClassType.String)
-    val stringCF = getClassFile(ClassType.String)
     objectOps.setField(site, stringCF)(stringObj, FieldIdent.StringValue, stringArray)
     objectOps.setField(site, stringCF)(stringObj, FieldIdent.StringCoder, i32ops.integerLit(if isLatin1 then 0 else 1))
     stringObj

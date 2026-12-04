@@ -1,0 +1,214 @@
+package sturdy.language.bytecode
+
+import org.opalj.br.analyses.Project
+import org.opalj.br.analyses.Project.JavaClassFileReader
+import org.opalj.br.{ClassFile, ClassType, Method, MethodDescriptor}
+import sturdy.effect.SturdyThrowable
+import sturdy.effect.except.AbstractSturdyException
+import sturdy.language.bytecode.abstractions.Site
+import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.generic.FixIn
+import sturdy.values.Topped
+
+import java.io.{File, PrintWriter}
+import java.net.URL
+import java.nio.file.{Files, Paths}
+import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
+
+// Call graphs of the constant analysis for the projects of the Qualitas corpus in src/test/resources/qualitas
+// (see QUALITAS_CALLGRAPHS.md). For each project, Entrypoint.main is analyzed with an unknown argument array, and
+// every invocation of a method by the analysis (GenericInterpreter.invoke, including the static initializers it
+// runs and the library methods it resolves) is recorded as an edge (caller, pc of the call site, callee).
+//
+// The classes of the application package of the project (compare_package of the conf file) and the classes of the
+// default package (Entrypoint and the drivers of the benchmarks) are the application, the other classes of the class
+// path and the JDK of the conf file (java 8: rt.jar, otherwise the jmods of the java.* modules) are library code,
+// which the analysis does not analyze.
+//
+// Usage: Test/runMain sturdy.language.bytecode.QualitasCallGraphs <out-dir> <project>...
+// Environment: CG_TIMEOUT (seconds per project, default 600), JDK8_HOME, JDK25_HOME.
+object QualitasCallGraphs:
+  val root: File = File("./sturdy-jvm-bytecode/src/test/resources/qualitas")
+  val timeoutSeconds: Int = sys.env.get("CG_TIMEOUT").map(_.toInt).getOrElse(600)
+
+  case class Conf(name: String, main: String, appPackage: scala.util.matching.Regex, java: Int, cp: Seq[String])
+
+  // the conf files are flat JSON objects, the fields are extracted with regular expressions
+  def readConf(project: String): Conf =
+    val text = Files.readString(File(root, s"$project/$project.conf").toPath)
+    def str(key: String) = s""""$key"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"""".r.findFirstMatchIn(text).map(_.group(1).replace("\\\\", "\\"))
+      .getOrElse(sys.error(s"$key missing in $project.conf"))
+    val java = """"java"\s*:\s*(\d+)""".r.findFirstMatchIn(text).map(_.group(1).toInt).getOrElse(8)
+    val cp = """"path"\s*:\s*"([^"]*)"""".r.findAllMatchIn(text).map(_.group(1).split('/').last).toSeq
+    Conf(str("name"), str("main"), str("compare_package").r, java, cp)
+
+  def jdkHome(java: Int): File =
+    if java <= 8 then File(sys.env.getOrElse("JDK8_HOME", "/usr/lib/jvm/java-8-openjdk-amd64"))
+    else File(sys.env.getOrElse("JDK25_HOME", "/usr/lib/jvm/java-25-openjdk-amd64"))
+
+  private val jdkCache = mutable.HashMap[Int, Seq[(ClassFile, URL)]]()
+
+  def jdkClassFiles(java: Int): Seq[(ClassFile, URL)] = jdkCache.getOrElseUpdate(java, {
+    val home = jdkHome(java)
+    val files =
+      if java <= 8 then Seq("rt.jar", "jce.jar", "jsse.jar", "charsets.jar").map(j => File(home, s"jre/lib/$j")).filter(_.exists)
+      else Option(File(home, "jmods").listFiles()).toSeq.flatten.filter(f => f.getName.startsWith("java.") && f.getName.endsWith(".jmod")).sortBy(_.getName)
+    if files.isEmpty then sys.error(s"no class files of the JDK $java in $home")
+    files.flatMap(f => JavaClassFileReader().ClassFiles(f))
+  })
+
+  // the classes of the application package and the classes of the default package (Entrypoint and the drivers of
+  // the benchmarks, e.g., the *TestDirectRunner classes of commons-collections, and top-level classes such as javacc)
+  def isApplicationClass(conf: Conf, cf: ClassFile): Boolean =
+    val name = cf.thisType.toJava
+    conf.appPackage.matches(name) || (!name.contains('.') && name != "module-info")
+
+  // as on the JVM, classes of the JDK take precedence, then the jars in class path order
+  def loadProject(conf: Conf): Project[URL] =
+    val jdk = jdkClassFiles(conf.java)
+    val jdkTypes = jdk.iterator.map(_._1.thisType).toSet
+    val repo = File(root, s"${conf.name}/repo")
+    val jars = (("entrypoint.jar") +: conf.cp).distinct.map(File(repo, _)).filter(_.exists)
+    val seen = mutable.HashSet[ClassType]()
+    val classes = jars.flatMap(j => JavaClassFileReader().ClassFiles(j)).filter: (cf, _) =>
+      !jdkTypes.contains(cf.thisType) && seen.add(cf.thisType)
+    val (app, lib) = classes.partition((cf, _) => isApplicationClass(conf, cf))
+    Project(app, lib ++ jdk, true, Iterable.empty, (_, _) => ())
+
+  type Edge = (Method, Int, Method)
+
+  // records the invocations of the analysis. With Opts.cacheAcrossRounds, the final round does not recompute the
+  // reused cache entries, so the edges are recorded per computation of a fixpoint node and joined per cache entry;
+  // the edges of removed cache entries are removed (as the abstract states in NjrTests.RecordingAnalysis).
+  class CallGraphAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, ConstantAnalysis.Value] = Map())
+    extends ConstantAnalysis.Instance(proj, initStore, globalHeap = true):
+    private val logging = sturdy.util.Opts.cacheAcrossRounds
+    private val logs = mutable.HashMap[(FixIn, Any), mutable.HashSet[Edge]]()
+    val edges: mutable.HashSet[Edge] = mutable.HashSet()
+    // all edges recorded in any round (the call graph of an analysis that does not complete)
+    val allEdges: mutable.HashSet[Edge] = mutable.HashSet()
+    private var current: mutable.HashSet[Edge] = edges
+    var round = 0
+    // how the analysis of main ended (in the last round)
+    var outcome = ""
+
+    override def roundStarted(r: Int): Unit = round = r
+
+    override def enterMethod_open(pc: Int, mth: Method)(using Fixed): Unit =
+      if !logging then super.enterMethod_open(pc, mth)
+      else
+        val dom = FixIn.Jump(pc, mth)
+        val key = (dom, effectStack.getInState(dom))
+        val saved = current
+        current = mutable.HashSet()
+        try super.enterMethod_open(pc, mth)
+        finally
+          val log = current
+          current = saved
+          logs.getOrElseUpdate(key, mutable.HashSet()) ++= log
+
+    override protected def cacheEntryRemoved(dom: FixIn, in: Any): Unit =
+      if logging then logs.remove((dom, in))
+
+    override def roundsFinished(): Unit =
+      logs.valuesIterator.foreach(edges ++= _)
+
+    override def invoke(mth: Method, args: Seq[ConstantAnalysis.Value])(using site: Site)(using Fixed): ConstantAnalysis.Value =
+      site match
+        case Site.Instruction(caller, pc) if caller != null =>
+          val e = (caller, pc, mth)
+          current += e
+          allEdges += e
+        case _ => ()
+      super.invoke(mth, args)
+
+  enum Status:
+    case Completed(rounds: Int)
+    case Timeout(round: Int)
+    case Crashed(reason: String)
+
+  def analyze(proj: Project[URL], main: Method): (Status, Option[CallGraphAnalysis], Long) =
+    val start = System.nanoTime()
+    @volatile var last: CallGraphAnalysis = null
+    def run(interp: CallGraphAnalysis): Unit =
+      given Site = Site.External
+      // an argument array of unknown length with unknown (non-null) strings
+      val args = interp.createArray(ConstantAnalysis.Value.Int32(Topped.Top), ClassType.String)
+      args match
+        case ConstantAnalysis.Value.ReferenceValue(r) => r.arrays.foreach(a =>
+          interp.store.write(a.elements, ConstantAnalysis.Value.ReferenceValue(ConstantAnalysis.topRef.copy(maybeNull = false))))
+        case _ => ()
+      interp.stack.push(args)
+      val failures = interp.failure.asInstanceOf[sturdy.effect.failure.CollectedFailures[?]]
+      val r = failures.fallible:
+        try Some(interp.invokeExternal(main)) catch case AbstractSturdyException => None
+      val thrown = interp.except.getState.toOption.toSeq.flatMap(_.collect:
+        case (abstractions.ExceptionTarget.Throw(_), state) => state.value)
+      interp.outcome = (r match
+        case sturdy.effect.failure.AFallible.Unfailing(r) => s"returns ${r.isDefined}"
+        case sturdy.effect.failure.AFallible.MaybeFailing(r, msgs) => s"returns ${r.isDefined}, may fail: ${msgs.set.map(_._2).take(5).mkString("; ")}"
+        case sturdy.effect.failure.AFallible.Failing(msgs) => s"fails: ${msgs.set.map(_._2).take(5).mkString("; ")}"
+        case sturdy.effect.failure.AFallible.Diverging(recur) => s"diverges") +
+        (if thrown.nonEmpty then s", throws ${thrown.mkString(", ").take(300)}" else "")
+    @volatile var result: Option[Status] = None
+    val thread = Thread(null, () => result = Some(
+      try
+        val rounds = ConstantAnalysis.inRounds(heap => { last = CallGraphAnalysis(proj, heap); last })(run)
+        Status.Completed(rounds.rounds)
+      catch
+        case _: InterruptedException => Status.Timeout(Option(last).map(_.round).getOrElse(0))
+        case t: Throwable => Status.Crashed(s"$t ${t.getStackTrace.take(8).mkString(" <- ")}".take(1500))
+    ), "callgraph", 1L << 30)
+    thread.start()
+    thread.join(timeoutSeconds * 1000L)
+    if thread.isAlive then
+      thread.interrupt()
+      thread.join(60000)
+    val millis = (System.nanoTime() - start) / 1000000
+    val status = result match
+      case Some(Status.Crashed(r)) if thread.isInterrupted || millis >= timeoutSeconds * 1000L => Status.Timeout(Option(last).map(_.round).getOrElse(0))
+      case Some(s) => s
+      case None => Status.Timeout(Option(last).map(_.round).getOrElse(0))
+    (status, Option(last), millis)
+
+  // the method in the notation of the ground truths: "pkg.Class: ret name(param,...)"
+  def show(m: Method): String =
+    s"${m.classFile.thisType.toJava}: ${m.returnType.toJava} ${m.name}(${m.parameterTypes.map(_.toJava).mkString(",")})"
+
+  def main(argv: Array[String]): Unit =
+    val out = File(argv.head)
+    out.mkdirs()
+    val projects = if argv.length > 1 then argv.tail.toSeq else root.listFiles().filter(_.isDirectory).map(_.getName).sorted.toSeq
+    for p <- projects do
+      val conf = readConf(p)
+      println(s"[$p] loading (java ${conf.java})")
+      val t0 = System.nanoTime()
+      val proj = loadProject(conf)
+      val appClasses = proj.allProjectClassFiles.size
+      println(s"[$p] ${appClasses} application classes, ${proj.allLibraryClassFiles.size} library classes, loaded in ${(System.nanoTime() - t0) / 1000000} ms")
+      val main = proj.classFile(ClassType(conf.main.replace('.', '/'))).flatMap(_.findMethod("main", MethodDescriptor("([Ljava/lang/String;)V")))
+        .getOrElse(sys.error(s"no main method in ${conf.main}"))
+      // only the edges and the outcome outlive the analysis (its state may fill the heap)
+      val (status, millis, outcome, edges) =
+        val (status, interp, millis) = analyze(proj, main)
+        val edges = interp.map(i => status match
+          case Status.Completed(_) => i.edges
+          case _ => i.allEdges).getOrElse(mutable.HashSet()).toArray
+        (status, millis, interp.map(_.outcome).getOrElse(""), edges)
+      println(s"[$p] $status after $millis ms: $outcome")
+      val w = PrintWriter(File(out, s"$p.edges.tsv"))
+      try
+        // the fourth column marks abstract callees (calls on the views of library models resolve to the method of the
+        // interface, see ConstantAnalysis.AbstractObjectOps.invokeMethod)
+        for (caller, pc, callee, abs) <- edges.toSeq.map(e => (show(e._1), e._2, show(e._3), e._3.isAbstract)).distinct.sorted do
+          w.println(s"$caller\t$pc\t$callee\t${if abs then "abstract" else ""}")
+      finally w.close()
+      val pw = PrintWriter(File(out, s"$p.meta.tsv"))
+      try
+        pw.println(s"status\t$status")
+        pw.println(s"millis\t$millis")
+        pw.println(s"outcome\t$outcome")
+        pw.println(s"edges\t${edges.length}")
+      finally pw.close()
+      println(s"[$p] ${edges.length} edges")
