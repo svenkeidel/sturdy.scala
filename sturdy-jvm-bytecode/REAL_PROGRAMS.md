@@ -943,6 +943,27 @@ a sound join of the class initialization state first.
 the global tables are reset at the start of every round, so a read early in the final round may see a table that later
 writes of the same round grow.
 
+With the default, the constant analysis tests (`ConstantAnalysisTest`, `ConstantAnalysisProgramsTest`,
+`LibrarySummariesTest`, `ReflectionAnalysisTest`, `InstructionSoundnessTest`, `LibraryModelsTest`: 1012 tests) all
+pass. On the OpenJDK tests (`OpenJdkAbstractTest`, 983 runs, 30 s each), the default and the baseline
+(`STURDY_OPTS=`) give the same results except that two runs that time out in the baseline pass with the default
+(`Character/Supplementary`, `sealedClasses/SealedUnnamedModuleIntfTest`):
+
+| outcome | baseline | 1-5,7 (default) |
+|---|---|---|
+| pass | 768 | 774 |
+| fail (unsound) | 3 | 3 |
+| unsupported | 13 | 9 |
+| error | 2 | 2 |
+| timeout | 11 | 9 |
+| jvm-fail | 186 | 186 |
+
+The 3 unsound runs are the three runs of `reflect/StaticFieldsOnInterface` in both configurations (so they are not
+caused by the changes). The 4 runs that are *unsupported* only in the baseline are `instrument/Redefine*` tests whose
+class files OPAL rejected as defined twice; they come from a test selection that ran at the same time in the same
+directory, not from the configuration. The total running time of the suite was 66 min with the default and 60 min for
+the baseline, which shared the machine with other runs.
+
 ## Limitations and next steps
 
 * Concrete interpreter: no threads, no class loading, no annotations, generic signatures or module checks in the
