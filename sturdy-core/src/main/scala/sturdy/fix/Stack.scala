@@ -37,6 +37,8 @@ trait Stack[Dom, Codom, In, Out] extends HasFixpointCache[Dom, Codom]:
   enum PopResult:
     case Stable(maker: StableMaker)
     case Unstable(codom: TrySturdy[Codom], widenedOut: Option[Out])
+    /** The frame is analyzed again with the given (larger) in-state (`StackedStates.restartable`). */
+    case Restart(in: In)
 
   def push(dom: Dom, in: In, currentOut: Out, iterate: Boolean): PushResult
   def pop(dom: Dom, in: In, codom: TrySturdy[Codom], out: Out): PopResult

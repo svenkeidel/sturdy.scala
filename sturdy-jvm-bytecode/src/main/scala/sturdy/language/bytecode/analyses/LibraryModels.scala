@@ -5,6 +5,7 @@ import org.opalj.br.analyses.Project
 import sturdy.data.MayJoin.WithJoin
 import sturdy.effect.failure.Failure
 import sturdy.language.bytecode.abstractions.{Addr, AddrSet, FieldIdent, InvokeType, Site, StaticMethodDeclaration, ViewKind}
+import sturdy.language.bytecode.ServiceProviders
 import sturdy.language.bytecode.util.ClassTypeValues
 import sturdy.values.Topped
 import sturdy.values.references.PowersetAddr
@@ -387,6 +388,277 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
       case _ => None
 
   // -------------------------------------------------------------------------------------------------------------
+  // library methods that call methods of the program any number of times and in any order (e.g., the handlers of
+  // a parser, the drivers of the driver manager): the calls are repeated until the heap no longer changes, so every
+  // call sees the effects of the others (with a flow-sensitive heap; with a global heap, the rounds do the same).
+  // Each call may happen or not: its exceptions propagate, and the calls after it still happen. The heap only grows
+  // (weak updates) and has a finite height, so the repetition terminates.
+
+  private def untilStable[A](calls: => A): Seq[A] =
+    val results = scala.collection.mutable.ArrayBuffer[A]()
+    var before = store.getState
+    var changed = true
+    while changed do
+      results += calls
+      val after = store.getState
+      changed = after != before
+      before = after
+    results.toSeq
+
+  // the call happens or not
+  private def maybe(call: => Unit)(using Site): Unit =
+    alternatives(Seq(() => { call; void }, () => void))
+
+  private def readStatic(addr: AddrSet): Option[Value] = store.read(addr) match
+    case sturdy.data.JOptionA.Some(x) => Some(x)
+    case sturdy.data.JOptionA.NoneSome(x) => Some(x)
+    case sturdy.data.JOptionA.None() => None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.ServiceLoader: a service loader is a collection (Site.LibraryView(Owned)) whose elements are the
+  // providers of the service: an instance of each provider class that the program declares in META-INF/services
+  // (ServiceProviders), allocated at Site.ServiceProvider(class) and initialized with its constructor without
+  // parameters (each constructor call may happen or not, its exceptions propagate out of load), and, if the service
+  // is a library type (e.g., a provider interface of the JDK), unknown objects (the providers of the JDK's modules).
+  // The concrete ServiceLoader instantiates the providers lazily, while iterating, and wraps the exceptions of the
+  // constructors in ServiceConfigurationError: the model instantiates them at load and next may throw
+  // ServiceConfigurationError. If the service class is unknown, the providers are unknown.
+
+  private val ServiceLoaderType = ClassType("java/util/ServiceLoader")
+  private val ServiceConfigurationError = ClassType("java/util/ServiceConfigurationError")
+
+  private def serviceLoader(serviceClass: Value)(using site: Site, fixed: Fixed): Value =
+    nonNull(serviceClass): c =>
+      val r = c.asRef
+      val services = if r.unknown || r.arrays.nonEmpty then None
+        else Some(r.objects.toSeq.map(classObjectType)).filter(_.forall(_.isDefined)).map(_.flatten)
+      val loader = owned(ServiceLoaderType)
+      val providers: Seq[() => Value] = services match
+        case None => Seq(() => unknownObject)
+        case Some(ts) => ts.flatMap:
+          case ct: ClassType =>
+            ServiceProviders.of(project).getOrElse(ct, Seq()).filter(p => project.classFile(p).isDefined).map(p => () => provider(p)) ++
+              Option.when(project.isLibraryType(ct))(() => unknownObject)
+          case _ => Seq()
+      providers.foreach(p => write(loader, Slot.Elements, p()))
+      loader
+
+  // an instance of the provider class, initialized with its constructor
+  private def provider(cls: ClassType)(using site: Site, fixed: Fixed): Value =
+    val obj = interp.createObject(cls)(using Site.ServiceProvider(cls))
+    project.classFile(cls).flatMap(_.findMethod("<init>", MethodDescriptor.NoArgsAndReturnVoid)) match
+      case Some(init) =>
+        alternatives(Seq(
+          () => { interp.ensureInitialization(init)(cls); callBack(obj, cls, "<init>", "()V", Seq(), InvokeType.Special(false)); void },
+          () => void))
+      case None => ()
+    obj
+
+  private def serviceLoaderModel(o: AbstractObject, name: String, desc: String, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val self = Value.ReferenceValue(objectRef(o))
+    (name, desc) match
+      case ("iterator", "()Ljava/util/Iterator;") => Some(mayThrow(view(ViewKind.Elements, self, IteratorType), ServiceConfigurationError))
+      case ("forEach", "(Ljava/util/function/Consumer;)V") =>
+        Some(nonNull(args.head): consumer =>
+          read(self, Slot.Elements).foreach(e => alternatives(Seq(
+            () => { callBack(consumer, ClassType("java/util/function/Consumer"), "accept", "(Ljava/lang/Object;)V", Seq(e), InvokeType.Interface); void },
+            () => void)))
+          mayThrow(void, ServiceConfigurationError))
+      case ("reload", "()V") => Some(void)
+      case _ => None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.sql.DriverManager: the registered drivers are stored at a synthetic static location. Drivers are registered
+  // with registerDriver (usually by the static initializer of the driver class, e.g., after Class.forName) and, when
+  // the driver manager initializes its drivers, are the providers of java.sql.Driver in META-INF/services (the
+  // service loader model). getConnection calls connect of the registered drivers, each of which may happen or not
+  // (an earlier driver may connect), and returns a connection that a driver returns (not null) or throws
+  // SQLException (no driver connects; the SQLExceptions of connect are caught, its other exceptions propagate).
+  // getDriver calls acceptsURL and returns a registered driver. Deregistering keeps the driver (a weak update).
+  // Unknown drivers (e.g., unknown objects, drivers of the JDK) connect with unknown connections.
+
+  private val DriverManagerType = ClassType("java/sql/DriverManager")
+  private val DriverType = ClassType("java/sql/Driver")
+  private val SQLException = ClassType("java/sql/SQLException")
+  private val Drivers: AddrSet = PowersetAddr(Set(Addr.Static(FieldIdent(DriverManagerType, "$drivers", ClassType.Object))))
+
+  private def registeredDrivers()(using site: Site, fixed: Fixed): Option[Value] =
+    ServiceProviders.of(project).getOrElse(DriverType, Seq()).filter(p => project.classFile(p).isDefined)
+      .foreach(p => store.write(Drivers, provider(p)))
+    readStatic(Drivers)
+
+  // calls the method on the registered drivers (until the heap is stable, each call may happen or not); the results
+  // of the calls
+  private def callDrivers(name: String, descriptor: String, args: Seq[Value])(using site: Site, fixed: Fixed): Seq[Value] =
+    registeredDrivers().toSeq.flatMap: drivers =>
+      val r = drivers.asRef
+      val programDrivers = r.objects.filter(isProgramObject)
+      val results = scala.collection.mutable.ArrayBuffer[Value]()
+      if programDrivers.nonEmpty then untilStable:
+        programDrivers.foreach: d =>
+          maybe(results += callResult(Value.ReferenceValue(objectRef(d)), DriverType, name, descriptor, args, InvokeType.Interface))
+      results.toSeq ++
+        Option.when(r.unknown || r.objects.exists(o => !isProgramObject(o)))(topOf(MethodDescriptor(descriptor).returnType))
+
+  private def driverManagerModel(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val desc = mth.descriptor.toJVMDescriptor
+    def connection(url: Value, info: Value): Value =
+      if url.asRef.isDefinitelyNull then throwClass(SQLException)
+      else
+        val connections = callDrivers("connect", "(Ljava/lang/String;Ljava/util/Properties;)Ljava/sql/Connection;", Seq(url, info))
+          .map(c => () => c match
+            case Value.ReferenceValue(r) if r.objects.nonEmpty || r.arrays.nonEmpty || r.unknown => Value.ReferenceValue(r.copy(maybeNull = false))
+            // the driver does not connect
+            case _ => throwClass(SQLException))
+        alternatives(connections :+ (() => throwClass(SQLException)))
+    (mth.name, desc) match
+      case ("registerDriver", "(Ljava/sql/Driver;)V" | "(Ljava/sql/Driver;Ljava/sql/DriverAction;)V") =>
+        Some(nonNull(args.head): d =>
+          store.write(Drivers, d)
+          void)
+      case ("deregisterDriver", "(Ljava/sql/Driver;)V") => Some(void)
+      case ("getConnection", "(Ljava/lang/String;)Ljava/sql/Connection;") =>
+        Some(connection(args.head, Value.ReferenceValue(topRef.copy(maybeNull = false))))
+      case ("getConnection", "(Ljava/lang/String;Ljava/util/Properties;)Ljava/sql/Connection;") =>
+        Some(connection(args.head, args(1)))
+      case ("getConnection", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/sql/Connection;") =>
+        Some(connection(args.head, Value.ReferenceValue(topRef.copy(maybeNull = false))))
+      case ("getDriver", "(Ljava/lang/String;)Ljava/sql/Driver;") =>
+        callDrivers("acceptsURL", "(Ljava/lang/String;)Z", Seq(args.head))
+        Some(alternatives(registeredDrivers().map(d => () => Value.ReferenceValue(d.asRef.copy(maybeNull = false))).toSeq :+ (() => throwClass(SQLException))))
+      case ("getDrivers", "()Ljava/util/Enumeration;") =>
+        val list = owned(ListType)
+        registeredDrivers().foreach(write(list, Slot.Elements, _))
+        Some(view(ViewKind.Elements, list, EnumerationType))
+      case _ => None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // XML parsers (SAX and DOM, java.xml): the parsers call the handlers of the program (content, error, DTD, lexical
+  // and declaration handlers, entity resolvers) while they parse. The parsers are library objects that the factories
+  // create (SAXParserFactory.newInstance, ...), which are unknown objects, so the handlers that the program registers
+  // (XMLReader.setContentHandler, setProperty with the lexical handler, DocumentBuilder.setErrorHandler,
+  // SAXParser.parse with a DefaultHandler, ...) are stored at a single synthetic static location, regardless of the
+  // parser. The parse methods call every handler method of every registered handler that implements its interface,
+  // with unknown arguments, in any order and any number of times: the calls are repeated until the heap no longer
+  // changes (the parser may call the methods repeatedly). Exceptions of the handlers propagate out of parse
+  // (e.g., ErrorHandler.fatalError rethrows the SAXParseException); parse also may throw the exceptions that it
+  // declares (SAXException, IOException) and IllegalArgumentException (for null inputs).
+
+  private val XMLReaderType = ClassType("org/xml/sax/XMLReader")
+  private val SAX1ParserType = ClassType("org/xml/sax/Parser")
+  private val DocumentBuilderType = ClassType("javax/xml/parsers/DocumentBuilder")
+  private val SAXParserType = ClassType("javax/xml/parsers/SAXParser")
+  private val xmlParserTypes = Seq(XMLReaderType, SAX1ParserType, DocumentBuilderType, SAXParserType)
+  private val XmlHandlers: AddrSet = PowersetAddr(Set(Addr.Static(FieldIdent(XMLReaderType, "$handlers", ClassType.Object))))
+  private val SAXException = ClassType("org/xml/sax/SAXException")
+
+  // the modeled method that a call on an unknown object (e.g., the parser of a factory) resolves to
+  def xmlParserMethod(declaringClass: ClassType, name: String, descriptor: MethodDescriptor): Option[Method] =
+    if !xmlParserTypes.exists(isSubtype(declaringClass, _)) || !(registrations + "setProperty" + "parse").contains(name) then None
+    else project.classFile(declaringClass).flatMap: cf =>
+      (project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project).flatMap(_.findMethod(name, descriptor)) ++
+        declaredMethod(cf, StaticMethodDeclaration(declaringClass, name, descriptor)).iterator).nextOption()
+    .filter(isXmlParser)
+
+  private def isXmlParser(mth: Method): Boolean =
+    !mth.isStatic && project.isLibraryType(mth.classFile.thisType) && xmlParserTypes.exists(isSubtype(mth.classFile.thisType, _))
+
+  private val registrations = Set("setContentHandler", "setErrorHandler", "setDTDHandler", "setEntityResolver", "setDocumentHandler")
+
+  // the methods of the handler interfaces; true if the reference arguments may be null (public and system ids)
+  private val handlerMethods: Seq[(ClassType, String, String, Boolean)] =
+    val content = ClassType("org/xml/sax/ContentHandler")
+    val error = ClassType("org/xml/sax/ErrorHandler")
+    val dtd = ClassType("org/xml/sax/DTDHandler")
+    val resolver = ClassType("org/xml/sax/EntityResolver")
+    val resolver2 = ClassType("org/xml/sax/ext/EntityResolver2")
+    val lexical = ClassType("org/xml/sax/ext/LexicalHandler")
+    val decl = ClassType("org/xml/sax/ext/DeclHandler")
+    val document = ClassType("org/xml/sax/DocumentHandler")
+    val str = "Ljava/lang/String;"
+    Seq(
+      (content, "setDocumentLocator", "(Lorg/xml/sax/Locator;)V", false),
+      (content, "startDocument", "()V", false),
+      (content, "endDocument", "()V", false),
+      (content, "startPrefixMapping", s"($str$str)V", false),
+      (content, "endPrefixMapping", s"($str)V", false),
+      (content, "startElement", s"($str$str${str}Lorg/xml/sax/Attributes;)V", false),
+      (content, "endElement", s"($str$str$str)V", false),
+      (content, "characters", "([CII)V", false),
+      (content, "ignorableWhitespace", "([CII)V", false),
+      (content, "processingInstruction", s"($str$str)V", false),
+      (content, "skippedEntity", s"($str)V", false),
+      (content, "declaration", s"($str$str$str)V", true),
+      (error, "warning", "(Lorg/xml/sax/SAXParseException;)V", false),
+      (error, "error", "(Lorg/xml/sax/SAXParseException;)V", false),
+      (error, "fatalError", "(Lorg/xml/sax/SAXParseException;)V", false),
+      (dtd, "notationDecl", s"($str$str$str)V", true),
+      (dtd, "unparsedEntityDecl", s"($str$str$str$str)V", true),
+      (resolver, "resolveEntity", s"($str$str)Lorg/xml/sax/InputSource;", true),
+      (resolver2, "getExternalSubset", s"($str$str)Lorg/xml/sax/InputSource;", true),
+      (resolver2, "resolveEntity", s"($str$str$str$str)Lorg/xml/sax/InputSource;", true),
+      (lexical, "startDTD", s"($str$str$str)V", true),
+      (lexical, "endDTD", "()V", false),
+      (lexical, "startEntity", s"($str)V", false),
+      (lexical, "endEntity", s"($str)V", false),
+      (lexical, "startCDATA", "()V", false),
+      (lexical, "endCDATA", "()V", false),
+      (lexical, "comment", "([CII)V", false),
+      (decl, "elementDecl", s"($str$str)V", false),
+      (decl, "attributeDecl", s"($str$str$str$str$str)V", true),
+      (decl, "internalEntityDecl", s"($str$str)V", false),
+      (decl, "externalEntityDecl", s"($str$str$str)V", true),
+      (document, "setDocumentLocator", "(Lorg/xml/sax/Locator;)V", false),
+      (document, "startDocument", "()V", false),
+      (document, "endDocument", "()V", false),
+      (document, "startElement", s"(${str}Lorg/xml/sax/AttributeList;)V", false),
+      (document, "endElement", s"($str)V", false),
+      (document, "characters", "([CII)V", false),
+      (document, "ignorableWhitespace", "([CII)V", false),
+      (document, "processingInstruction", s"($str$str)V", false))
+
+  private def registerHandler(handler: Value): Unit = handler match
+    case Value.ReferenceValue(r) if r.objects.exists(isProgramObject) =>
+      store.write(XmlHandlers, Value.ReferenceValue(AbstractReference(r.objects.filter(isProgramObject), Set(), false, false)))
+    case _ => ()
+
+  // calls the handler methods until the heap no longer changes
+  private def callHandlers()(using site: Site, fixed: Fixed): Unit = untilStable:
+    readStatic(XmlHandlers).foreach: handlers =>
+      val objects = handlers.asRef.objects
+      handlerMethods.foreach: (iface, name, desc, nullable) =>
+        val receivers = objects.filter(o => isSubtype(o.cls.thisType, iface))
+        if receivers.nonEmpty then
+          val params = MethodDescriptor(desc).parameterTypes.map: t =>
+            val v = topOf(t)
+            if t.isReferenceType && !nullable then Value.ReferenceValue(v.asRef.copy(maybeNull = false)) else v
+          // each call may happen or not; the exceptions of a call propagate out of parse, the others still happen
+          maybe(callBack(Value.ReferenceValue(AbstractReference(receivers, Set(), false, false)), iface, name, desc, params, InvokeType.Interface))
+
+  private def xmlModel(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val desc = mth.descriptor
+    val params = desc.parameterTypes
+    def parse(result: Value): Value =
+      callHandlers()
+      mayThrow(result, SAXException, ClassType("java/io/IOException"), IllegalArgumentException)
+    mth.name match
+      case name if registrations.contains(name) && params.size == 1 && desc.returnType == VoidType =>
+        registerHandler(args(1))
+        Some(void)
+      // lexical and declaration handlers are properties of XMLReader
+      case "setProperty" if isSubtype(mth.classFile.thisType, XMLReaderType) && params.size == 2 =>
+        registerHandler(args(2))
+        Some(mayThrow(void, ClassType("org/xml/sax/SAXNotRecognizedException"), ClassType("org/xml/sax/SAXNotSupportedException")))
+      case "parse" if isSubtype(mth.classFile.thisType, SAXParserType) =>
+        // SAXParser.parse(input, handler[, systemId]): the handler is a DefaultHandler or HandlerBase
+        if params.size >= 2 then registerHandler(args(2))
+        Some(parse(void))
+      case "parse" =>
+        // XMLReader.parse, Parser.parse: void; DocumentBuilder.parse: the document
+        Some(parse(if desc.returnType == VoidType then void else Value.ReferenceValue(topRef.copy(maybeNull = false))))
+      case _ => None
+
+  // -------------------------------------------------------------------------------------------------------------
   // java.lang.ref.Reference (soft, weak and phantom references): the referent is stored at a synthetic field. The
   // garbage collector may clear a reference at any time, so get may also return null. (The concrete interpreter has
   // no garbage collector and models the native methods refersTo0 and clear0 in ConcreteNatives.)
@@ -456,8 +728,10 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
     key match
       case "java/lang/Object.clone()Ljava/lang/Object;" => Some(cloneValue(args.head))
       case _ if key.startsWith("java/lang/ThreadLocal") => threadLocalModel(key, args)
+      case _ if isXmlParser(mth) => xmlModel(mth, args)
       case _ if !mth.isStatic && isSubtype(mth.classFile.thisType, ReferenceType) && project.isLibraryType(mth.classFile.thisType) =>
         referenceModel(mth.name, desc, args)
+      case _ if mth.isStatic && key.startsWith("java/sql/DriverManager.") => driverManagerModel(mth, args)
       case _ if mth.isStatic => staticModel(key, args)
       case _ => args.head match
         case Value.ReferenceValue(r) if r.objects.size == 1 && r.arrays.isEmpty && !r.unknown && isContainer(r.objects.head) =>
@@ -465,6 +739,7 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
           val t = o.cls.thisType
           val model =
             if mth.isConstructor then constructorModel(o, desc, args.tail)
+            else if t == ServiceLoaderType then serviceLoaderModel(o, mth.name, desc, args.tail)
             else if isSubtype(t, EntryType) then entryModel(o, mth.name, desc, args.tail)
             else if isSubtype(t, IteratorType) || isSubtype(t, EnumerationType) then iteratorModel(o, mth.name, desc, args.tail)
             else if isSubtype(t, MapType) || isSubtype(t, DictionaryType) then mapModel(o, mth.name, desc, args.tail)
@@ -675,6 +950,10 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
       case "java/util/Collections.emptyList()Ljava/util/List;" => Some(owned(ListType))
       case "java/util/Collections.emptySet()Ljava/util/Set;" => Some(owned(SetType))
       case "java/util/Collections.emptyMap()Ljava/util/Map;" => Some(owned(MapType))
+      case "java/util/ServiceLoader.load(Ljava/lang/Class;)Ljava/util/ServiceLoader;" |
+           "java/util/ServiceLoader.load(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;" |
+           "java/util/ServiceLoader.loadInstalled(Ljava/lang/Class;)Ljava/util/ServiceLoader;" => Some(serviceLoader(args.head))
+      case "java/util/ServiceLoader.load(Ljava/lang/ModuleLayer;Ljava/lang/Class;)Ljava/util/ServiceLoader;" => Some(serviceLoader(args(1)))
       case "java/util/Collections.addAll(Ljava/util/Collection;[Ljava/lang/Object;)Z" =>
         // calls add for every element, which is analyzed with the model of add if the collection is known
         Some(nonNull(args(0))(c => nonNull(args(1)): a =>

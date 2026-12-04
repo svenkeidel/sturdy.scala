@@ -77,6 +77,8 @@ final class Topmost[Dom, Codom, Ctx]
             if (stack.height == 0 && !someComponentIsLooping)
               marker.markPermanentlyStable()
             result
+          case stack.PopResult.Restart(_) =>
+            throw IllegalStateException("restarts of frames are only supported by innermost")
           case stack.PopResult.Unstable(newresult, newout) =>
             newout.foreach(state.setOutState(dom, _))
             someComponentIsLooping = true

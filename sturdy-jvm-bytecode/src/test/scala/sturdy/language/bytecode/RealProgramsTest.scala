@@ -33,7 +33,9 @@ object RealPrograms:
   // a single project with the programs and the JDK, shared by all tests since loading the JDK is expensive
   lazy val project: Project[URL] = Project(
     JavaClassFileReader().ClassFiles(classesDir),
-    JavaClassFileReader().ClassFiles(bytecode.JavaBase),
+    // java.base, java.xml (the XML parsers of LibraryModelTargets) and java.sql (DriverManager)
+    JavaClassFileReader().ClassFiles(bytecode.JavaBase) ++
+      Seq("java.xml.jmod", "java.sql.jmod", "java.logging.jmod").flatMap(m => JavaClassFileReader().ClassFiles(java.io.File(bytecode.JavaBase.getParentFile, m))),
     true,
     Iterable.empty,
     (_, ex) => throw ex

@@ -340,6 +340,76 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
       interp.invoke(setProperty, Seq(props, makeStringObj(name), makeStringObj(value)))
     props
 
+  // the JAXP configuration of the JDK that runs the interpreter (see SecuritySupport.readConfig above)
+  private def jaxpConfig(stax: Boolean): java.util.Properties =
+    val conf = java.nio.file.Paths.get(System.getProperty("java.home"), "conf")
+    val jaxp = conf.resolve("jaxp.properties")
+    val file = if java.nio.file.Files.isRegularFile(jaxp) then Some(jaxp)
+      else Some(conf.resolve("stax.properties")).filter(f => stax && java.nio.file.Files.isRegularFile(f))
+    val props = java.util.Properties()
+    file.foreach(f => scala.util.Using.resource(java.nio.file.Files.newInputStream(f))(props.load))
+    props
+
+  private val ServiceLoaderClass = ClassType("java/util/ServiceLoader")
+  private val ArrayListClass = ClassType("java/util/ArrayList")
+
+  // the ServiceLoader.ProviderImpl of a provider class (see ServiceLoader.newLookupIterator above)
+  private def serviceProvider(loader: Value, service: Type, provider: ClassType)(using site: Site, fixed: Fixed): Value =
+    val unsupported = (why: String) => throw UnsupportedOperationException(s"service provider ${provider.toJava} of ${service.toJava}: $why")
+    val cf = project.classFile(provider).getOrElse(unsupported("not found"))
+    if !service.isReferenceType || !isSubtype(provider, service) then unsupported("not a subtype")
+    if !cf.isPublic || !cf.findMethod("<init>", MethodDescriptor.NoArgsAndReturnVoid).exists(_.isPublic) then unsupported("no public constructor")
+    val providerClass = classObject(provider)
+    val noTypes = newArray(ClassType.Class, Seq())
+    val ctor = interp.invoke(findMethod(ClassType.Class, "getConstructor", "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;"), Seq(providerClass, noTypes))
+    val implClass = ClassType("java/util/ServiceLoader$ProviderImpl")
+    val implFile = project.classFile(implClass).get
+    // JDK 21: ProviderImpl(service, type, ctor, acc), JDK 25: ProviderImpl(service, type, ctor)
+    val init = implFile.methods.find(m => m.isConstructor && m.parameterTypes.size >= 3 && m.parameterTypes(2) == ClassType("java/lang/reflect/Constructor")).get
+    val impl = createObject(implClass)
+    val serviceClass = readField(loader, FieldIdent(ServiceLoaderClass, "service", ClassType.Class))
+    interp.invoke(init, Seq(impl, serviceClass, providerClass, ctor) ++ Option.when(init.parameterTypes.size == 4)(nullValue))
+    impl
+
+  private val ResourceBundleClass = ClassType("java/util/ResourceBundle")
+
+  // a resource bundle of the JDK (see SecuritySupport.getResourceBundle above)
+  private def resourceBundle(name: String, locale: String)(using site: Site, fixed: Fixed): Value =
+    val bundleClass = ClassType(name.replace('.', '/'))
+    project.classFile(bundleClass).filter(cf => isSubtype(cf.thisType, ResourceBundleClass)) match
+      case Some(cf) =>
+        val init = findMethod(cf.thisType, "<init>", "()V")
+        ensureInitialization(init)(cf.thisType)
+        val bundle = createObject(cf.thisType)
+        interp.invoke(init, Seq(bundle))
+        bundle
+      case None =>
+        val jrt = java.nio.file.FileSystems.getFileSystem(java.net.URI.create("jrt:/"))
+        val (pkg, simple) = name.splitAt(name.lastIndexOf('.'))
+        val packageDir = jrt.getPath("/packages", pkg)
+        val modules = if java.nio.file.Files.isDirectory(packageDir) then
+          scala.util.Using.resource(java.nio.file.Files.list(packageDir))(_.toArray.toSeq.map(_.toString.split('/').last))
+        else Seq()
+        val parts = locale.split('_').filter(_.nonEmpty)
+        val suffixes = "" +: parts.indices.map(i => parts.take(i + 1).mkString("_", "_", ""))
+        val files = for suffix <- suffixes; module <- modules
+                        path = jrt.getPath("/modules", module, pkg.replace('.', '/'), s"${simple.drop(1)}$suffix.properties")
+                        if java.nio.file.Files.isRegularFile(path) yield path
+        if files.isEmpty then throwClassWithMessage(ClassType("java/util/MissingResourceException"), s"Can't find bundle for base name $name, locale $locale")
+        // properties files are ISO-8859-1 or UTF-8 (PropertyResourceBundle); the bundles of the JDK are ASCII
+        val text = files.map(f => String(java.nio.file.Files.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8)).mkString("\n")
+        val readerClass = ClassType("java/io/StringReader")
+        val readerInit = findMethod(readerClass, "<init>", "(Ljava/lang/String;)V")
+        ensureInitialization(readerInit)(readerClass)
+        val reader = createObject(readerClass)
+        interp.invoke(readerInit, Seq(reader, makeStringObj(text)))
+        val bundleType = ClassType("java/util/PropertyResourceBundle")
+        val bundle = createObject(bundleType)
+        val init = findMethod(bundleType, "<init>", "(Ljava/io/Reader;)V")
+        ensureInitialization(init)(bundleType)
+        interp.invoke(init, Seq(bundle, reader))
+        bundle
+
   private val FieldClass = sturdy.language.bytecode.generic.ReflectionLookup.FieldClass
 
   // the class and name of a java.lang.reflect.Field object
@@ -503,8 +573,70 @@ class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
       invokeMethodHandle(args.head, arrayElements(args(1)))(using site, fixed)
     },
 
+    // JAXP (java.xml) configuration: the JDK loads $java.home/conf/jaxp.properties (with stax, stax.properties if
+    // there is no jaxp.properties) and the file of the system property java.xml.config.file, with the file system:
+    // JDK 21 in SecuritySupport.readConfig into a static cache, JDK 25 in JdkXmlConfig.loadConfig into the jaxpConfig
+    // properties, which SecuritySupport.readConfig reads. The analyzed java.base and java.xml are those of the JDK
+    // that runs the interpreter, so the models load the files of its java.home (they set jdk.xml.* limits);
+    // java.xml.config.file is not a property of the interpreted programs
+    "jdk/xml/internal/SecuritySupport.readConfig(Ljava/lang/String;Z)Ljava/lang/String;" -> { (args, site, _) =>
+      Option(jaxpConfig(args(1) == bool(true)).getProperty(hostString(args.head))).map(newString(_)(using site)).getOrElse(nullValue)
+    },
+    "jdk/xml/internal/JdkXmlConfig.loadConfig(Z)V" -> { (args, site, fixed) =>
+      given Site = site
+      given Fixed = fixed
+      val config = readField(args.head, FieldIdent(ClassType("jdk/xml/internal/JdkXmlConfig"), "jaxpConfig", PropertiesClass))
+      val setProperty = findMethod(PropertiesClass, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;")
+      val loaded = jaxpConfig(args(1) == bool(true))
+      loaded.stringPropertyNames().forEach: name =>
+        interp.invoke(setProperty, Seq(config, makeStringObj(name), makeStringObj(loaded.getProperty(name))))
+      void
+    },
+
+    // the interpreter has a single class namespace: Class.forName finds every class regardless of the loader, and the
+    // class loaders themselves are not initialized (ClassLoader.getSystemClassLoader would initialize the built-in
+    // loaders with their URL class paths). With no context class loader, FactoryFinder.getProviderClass loads the
+    // provider classes with Class.forName and the loader of FactoryFinder (doFallback), which finds the same classes
+    "jdk/xml/internal/SecuritySupport.getContextClassLoader()Ljava/lang/ClassLoader;" -> { (_, _, _) => nullValue },
+
+    // JAXP loads its messages with ResourceBundle.getBundle, which needs the modules of the classes (Class.getModule),
+    // which the interpreter does not model. The bundles of java.xml are either classes (ListResourceBundle), which are
+    // instantiated, or properties files in the module, which are read from the run-time image of the JDK that runs the
+    // interpreter (the analyzed one). The properties of the candidate locales (base, language, language and country)
+    // are loaded in this order into one PropertyResourceBundle, so the most specific value of each key is found, as
+    // with the parent chain of ResourceBundle.getBundle
+    "jdk/xml/internal/SecuritySupport.getResourceBundle(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/ResourceBundle;" -> { (args, site, fixed) =>
+      given Site = site
+      given Fixed = fixed
+      resourceBundle(hostString(args.head), stringValueOf(args(1)))
+    },
+
+    // ServiceLoader: the providers are looked up in the module layers (ModuleServicesLookupIterator, which needs the
+    // boot loader's native module setup) and with the class path loaders in META-INF/services
+    // (LazyClassPathLookupIterator, which reads resources). The interpreted programs are not modules and the
+    // interpreter does not model the providers of the JDK's modules. The model returns an iterator over the providers
+    // that the program declares in META-INF/services (ServiceProviders), as LazyClassPathLookupIterator creates them:
+    // a ServiceLoader.ProviderImpl with the public constructor without parameters of the provider class, which
+    // Provider.get calls (and wraps its exceptions in ServiceConfigurationError). Providers that are not found, are
+    // not subtypes of the service or have no such constructor (ServiceConfigurationError) are not supported.
+    "java/util/ServiceLoader.newLookupIterator()Ljava/util/Iterator;" -> { (args, site, fixed) =>
+      given Site = site
+      given Fixed = fixed
+      val service = classType(readField(args.head, FieldIdent(ServiceLoaderClass, "service", ClassType.Class)))
+      val providers = service match
+        case ct: ClassType => ServiceProviders.of(project).getOrElse(ct, Seq())
+        case _ => Seq()
+      val list = createObject(ArrayListClass)
+      interp.invoke(findMethod(ArrayListClass, "<init>", "()V"), Seq(list))
+      val add = findMethod(ArrayListClass, "add", "(Ljava/lang/Object;)Z")
+      providers.foreach(p => interp.invoke(add, Seq(list, serviceProvider(args.head, service, p))))
+      interp.invoke(findMethod(ArrayListClass, "iterator", "()Ljava/util/Iterator;"), Seq(list))
+    },
+
     // VM internals
     "jdk/internal/misc/CDS.isDumpingClassList0()Z" -> { (_, _, _) => bool(false) },
+    // no CDS archive is dumped or used, lambda form invokers are not logged
+    "jdk/internal/misc/CDS.getCDSConfigStatus()I" -> { (_, _, _) => Value.Int32(0) },
     "jdk/internal/misc/CDS.isDumpingArchive0()Z" -> { (_, _, _) => bool(false) },
     "jdk/internal/misc/CDS.isSharingEnabled0()Z" -> { (_, _, _) => bool(false) },
     "jdk/internal/misc/CDS.getRandomSeedForDumping()J" -> { (_, _, _) => Value.Int64(0) },

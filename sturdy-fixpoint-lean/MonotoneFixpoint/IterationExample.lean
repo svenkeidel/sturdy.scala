@@ -12,7 +12,7 @@ set_option linter.unusedVariables false
 namespace MF.IterationExample
 
 open MF.Example
-open MF.Iter (Strategy StackWidening Stability innermost outermost topmost)
+open MF.Iter (Strategy StackWidening Stability Restart innermost outermost topmost)
 
 /-! ## Mutual recursion: an SCG of two calls -/
 
@@ -39,7 +39,7 @@ def prog : Call → Comp Call Lvl Lvl
   | _ => .ret ⊥
 
 def config (st : Strategy) (sb : Stability Call := Stability.perFrame) : Iter.Config Call Lvl Unit :=
-  ⟨st, StackWidening.none, UpperBound.join Lvl, sb⟩
+  { strategy := st, stackWiden := StackWidening.none, widenB := UpperBound.join Lvl, stability := sb }
 
 /-- The programs, without reads of a global state. -/
 def rprog : Call → RComp Call Lvl Unit Unit Lvl := fun a => RComp.ofComp (prog a)
@@ -85,7 +85,7 @@ def widenTop : StackWidening Lvl Unit where
     · exact le_top a
 
 def chainConfig (st : Strategy) (sw : StackWidening Lvl Unit) : Iter.Config Lvl Lvl Unit :=
-  ⟨st, sw, UpperBound.join Lvl, Stability.perFrame⟩
+  { strategy := st, stackWiden := sw, widenB := UpperBound.join Lvl, stability := Stability.perFrame }
 
 def solveChain (c : Iter.Config Lvl Lvl Unit) (a : Lvl) : Option Lvl :=
   Iter.solve c (fun a => (RComp.ofComp (chain a) : RComp Lvl Lvl Unit Unit Lvl)) (fun _ => ()) 100 () a
@@ -97,6 +97,57 @@ def solveChain (c : Iter.Config Lvl Lvl Unit) (a : Lvl) : Option Lvl :=
   solveChain (chainConfig innermost widenTop) (.n 0),
   solveChain (chainConfig outermost widenTop) (.n 0),
   solveChain (chainConfig topmost widenTop) (.n 0))
+
+/-! ## Restarts (`Opts.restartFrames`)
+
+Call `n k` calls `n (k + 1)` up to `n 5`, like a recursive method whose in-state grows with every recursive call
+(e.g., the receiver of `BaseTree.toStringTree` in the constant analysis, which grows by one class per level). Without
+stack widening, the recursion unfolds six frames deep. With restarts, a call that the frame on the stack does not
+cover restarts that frame with the join of both calls, and there is only ever one frame on the stack. -/
+
+def capSucc : Lvl → Lvl
+  | .n k => .n (min (k + 1) 5)
+  | .top => .top
+
+def capChain : Lvl → Comp Lvl Lvl Lvl := fun a => .call (capSucc a) fun b => .ret (b ⊔ .n 1)
+
+/-- All calls belong to the same method: a call that the frame on top of the stack does not cover restarts it. -/
+def restartTop : Restart Lvl where
+  target S a := match S with
+    | t :: _ => if a ≤ t then none else some t
+    | [] => none
+  join t a := t ⊔ a
+  le t a := le_join_left t a
+  target_mem S a t h := by
+    cases S with
+    | nil => exact nomatch h
+    | cons t' _ =>
+      simp only at h
+      split at h
+      · exact nomatch h
+      · cases h; exact List.mem_cons_self
+
+def restartConfig (st : Strategy) (r : Restart Lvl) : Iter.Config Lvl Lvl Unit :=
+  { strategy := st, stackWiden := StackWidening.none, widenB := UpperBound.join Lvl, stability := Stability.perFrame,
+    restart := r }
+
+def solveCapChain (c : Iter.Config Lvl Lvl Unit) (n : Nat) (a : Lvl) : Option Lvl :=
+  Iter.solve c (fun a => (RComp.ofComp (capChain a) : RComp Lvl Lvl Unit Unit Lvl)) (fun _ => ()) n () a
+
+-- The same results with and without restarts, for the three strategies.
+/-- info: (some (MF.Example.Lvl.n 1), some (MF.Example.Lvl.n 1), some (MF.Example.Lvl.n 1), some (MF.Example.Lvl.n 1)) -/
+#guard_msgs in
+#eval (solveCapChain (restartConfig innermost Restart.none) 100 (.n 0),
+  solveCapChain (restartConfig innermost restartTop) 100 (.n 0),
+  solveCapChain (restartConfig outermost restartTop) 100 (.n 0),
+  solveCapChain (restartConfig topmost restartTop) 100 (.n 0))
+
+/-- Restarts are sound (`solve_sound`). -/
+theorem capChain_sound {C : Type} [CompleteLattice C] (S : Semantics Lvl Lvl C) (hS : S.prog = capChain)
+    (st : Strategy) (b : Lvl) (h : solveCapChain (restartConfig st restartTop) 100 (.n 0) = some b) :
+    lfp S.eval (.n 0) ≤ S.γ b :=
+  Iter.solve_sound (fun a => (RComp.ofComp (capChain a) : RComp Lvl Lvl Unit Unit Lvl)) (fun _ => ())
+    (restartConfig st restartTop) S (fun a => by rw [hS]; exact RComp.resolve_ofComp _ _) 100 () (.n 0) b h
 
 end MF.IterationExample
 

@@ -73,6 +73,8 @@ final class Outermost[Dom, Codom, Ctx]
               marker.markPermanentlyStable()
             }
             result
+          case stack.PopResult.Restart(_) =>
+            throw IllegalStateException("restarts of frames are only supported by innermost")
           case stack.PopResult.Unstable(newresult, newout) =>
             newout.foreach(state.setOutStateNonMonotonically(dom, _))
             someComponentIsLooping = true

@@ -21,6 +21,8 @@ enum Site:
   // abstract interpreters: an object that a model of a library method (analyses.LibraryModels) returns and that
   // gives access to the contents of a collection, map or array, allocated at the call site
   case LibraryView(kind: ViewKind, allocation: Site)
+  // abstract interpreters: the instances of a service provider class that ServiceLoader creates
+  case ServiceProvider(cls: org.opalj.br.ClassType)
   // not created within the program
   case External
 

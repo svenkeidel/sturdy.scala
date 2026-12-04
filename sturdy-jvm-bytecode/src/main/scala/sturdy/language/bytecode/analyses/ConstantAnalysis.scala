@@ -435,6 +435,9 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     private val readTracker: fix.ReadTracker = if globalHeap && Opts.cacheAcrossRounds then fix.ReadTracker() else null
     private var iteration: fix.iter.Innermost[FixIn, FixOut, Unit] = null
 
+    /** For diagnostics: the active frames of the fixpoint (node and in-state), from the bottom of the stack to the top. */
+    def fixpointFrames: Seq[(FixIn, Any)] = if iteration == null then Seq() else iteration.activeFrames
+
     // called at the start of each round of inRounds with Opts.cacheAcrossRounds
     def roundStarted(round: Int): Unit = ()
 
@@ -460,7 +463,12 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
           fix.filter[FixIn, FixOut](_.isInstanceOf[FixIn.Jump],
             // the outputs of non-recursive fixpoint nodes (join points and method entries) are cached: otherwise the
             // analysis recomputes the rest of a method each time it reaches a join point in the same state
-            { iteration = fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true, readTracker = readTracker)); iteration }
+            { iteration = fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true, readTracker = readTracker))
+              // with Opts.restartFrames, recursive calls of a method restart its active frame with the joined in-state
+              if Opts.restartFrames then iteration.setRestartable:
+                case FixIn.Jump(0, _) => true
+                case _ => false
+              iteration }
           )
         )
       ).fixpoint
@@ -620,7 +628,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     private lazy val models = LibraryModels(this)
 
     private def libraryModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
-      if mth.isNative || project.isLibraryType(mth.classFile.thisType) then
+      if isTemplateMethod(mth, args) then None
+      else if mth.isNative || project.isLibraryType(mth.classFile.thisType) then
         // a library method without a model may add anything to the collections that it gets, and write the fields
         // that library classes declare in the objects of the program
         args.foreach(models.makeUnknown)
@@ -632,6 +641,25 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
             Some(joinAll((() => topOf(mth.returnType)) +: declaredExceptions(mth).map(c => () => throwClass(site)(c))))
           case Some(summary) => Some(applySummary(mth, args, summary))
       else None
+
+    // template methods: the methods of abstract library classes and the default methods of library interfaces that
+    // the program extends or implements, which call the abstract methods of the receiver (e.g., AbstractCollection.
+    // containsAll calls contains, Map.getOrDefault calls get, InputStream.read(byte[]) calls read()). If the receiver
+    // only points to objects of the program, they are analyzed (their bytecode), so the methods of the program
+    // that they call are analyzed. Their other calls are library calls as usual (e.g., the iterators that AbstractList
+    // allocates are library objects).
+    private val templateClasses: Set[String] = Set(
+      "java/util/AbstractCollection", "java/util/AbstractList", "java/util/AbstractSequentialList", "java/util/AbstractSet",
+      "java/util/AbstractQueue", "java/util/AbstractMap", "java/util/Collection", "java/util/List", "java/util/Set",
+      "java/util/Queue", "java/util/Deque", "java/util/Map", "java/lang/Iterable", "java/util/Iterator",
+      "java/util/Enumeration", "java/io/InputStream", "java/io/OutputStream", "java/io/Reader", "java/io/Writer",
+      "java/lang/Number")
+
+    private def isTemplateMethod(mth: Method, args: Seq[Value]): Boolean =
+      !mth.isStatic && !mth.isNative && mth.body.isDefined && templateClasses.contains(mth.classFile.thisType.fqn) && (args.head match
+        case Value.ReferenceValue(r) => !r.unknown && r.arrays.isEmpty && r.objects.nonEmpty &&
+          r.objects.forall(o => !project.isLibraryType(o.cls.thisType) && !isLibraryView(o))
+        case _ => false)
 
     private def applySummary(mth: Method, args: Seq[Value], summary: LibrarySummaries.Summary)(using site: Site)(using Fixed): Value =
       val offset = if mth.isStatic then 0 else 1
@@ -670,6 +698,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)
           .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
       .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) && LibrarySummaries.hasSummary(m))
+      // the parsers of the XML factories call the handlers of the program (LibraryModels)
+      .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 
     private class ArgsView(args: Seq[Value], offset: Int) extends LibrarySummaries.Args:
       import LibrarySummaries.Tri

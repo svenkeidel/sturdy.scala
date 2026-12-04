@@ -145,6 +145,20 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   // records the reads of the global state of the computations (Opts.cacheAcrossRounds), or null
   var readTracker: ReadTracker = null
 
+  // With Opts.restartFrames (sturdy-fixpoint-lean, Iteration.lean, `Restart`): the nodes (e.g., method entries) whose
+  // frames are restarted instead of unfolded, or null. If such a node is requested with an in-state that its active
+  // frame does not cover, no new frame is pushed: the frames above the active frame are abandoned (their requests are
+  // answered as recurrent calls without result, and they store nothing in the cache), and the active frame is
+  // analyzed again with the join of both in-states (PopResult.Restart). A node then has at most one active frame,
+  // whose in-state grows like the in-state of a loop head.
+  var restartable: Dom => Boolean = null
+  // per restartable node, its active frames (in-state and stack height), the most recent first
+  private val activeByNode: mutable.HashMap[Dom, List[(state.In, Int)]] = mutable.HashMap()
+  // the pending restart: the height of the frame to restart and its new in-state (restartHeight < 0: none)
+  private var restartHeight: Int = -1
+  private var restartIn: state.In = null.asInstanceOf[state.In]
+  private val unitJoin: Join[Unit] = (_: Unit, _: Unit) => MaybeChanged.Unchanged(())
+
   override def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, state.In) => Unit): Int =
     val removed = outCache.iterator.filter((_, e) => !e.isStable || (e.reads.reads & changed).nonEmpty).map(_._1).toList
     removed.foreach { k =>
@@ -181,6 +195,10 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       frameDeps(stackHeight - 1) = d
   def hasRecurrentCalls: Boolean = corecurrentCalls.nonEmpty
 
+  /** For diagnostics: the active frames (node and in-state), from the bottom of the stack to the top. */
+  def activeFrames: Seq[(Dom, state.In)] =
+    stack.toSeq.sortBy(_._2.frameIdWithInStateOfCache.getOrElse(0)).map(_._1)
+
   override def toString: String =
     s"Stack: ${stack.keys.map(k => k.hashCode()).toString()}\n"+
     s"Cache: ${outCache.toList.map(k => s"${k._1._1} @ ${k._1._2.hashCode()} -> ${k._2.result} @ ${k._2.out.hashCode()}, ${k._2.stability}").sorted.mkString("\n       ")}\n" +
@@ -204,6 +222,12 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   def push(dom: Dom, in: state.In, currentOut: state.Out, iterate: Boolean): PushResult =
     if (Thread.currentThread().isInterrupted)
       throw new InterruptedException
+
+    // a restart is pending: the frames above the restarted frame are abandoned
+    if (restartHeight >= 0) {
+      Profiler.addData("fix_abandoned", 1)(_ + 1)
+      return PushResult.Skip(TrySturdy(throw RecurrentCall((dom, in))), None)
+    }
 
     val widenedIn0 = inStateWidening.push(dom, in).get
     // with Opts.joinedInStates, every node is computed in the widening of all in-states it was requested with
@@ -238,6 +262,28 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
           }
         }
 
+        // restart the active frame of the node instead of pushing a new one
+        if (restartable != null && restartable(dom)) activeByNode.get(dom) match
+          case Some((activeIn, activeHeight) :: _) =>
+            val joined = state.joinIn[Unit](using unitJoin)(dom)(((), activeIn), ((), widenedIn)).get._2
+            val activeFrame = (dom, activeIn)
+            stack.get(activeFrame) match
+              case Some(info) if joined == activeIn =>
+                // the active frame covers the call: a recurrent call of the active frame
+                inStateWidening.pop(dom, in)
+                return recurrent(activeFrame, info)
+              case _ =>
+                Profiler.addData("fix_restart", 1)(_ + 1)
+                if (Fixpoint.DEBUG)
+                  println(s"${stackHeightIndent}RESTART $activeFrame WITH $joined")
+                inStateWidening.pop(dom, in)
+                restartHeight = activeHeight
+                restartIn = joined
+                corecurrentCalls += activeHeight
+                dependOn(activeHeight)
+                return PushResult.Skip(TrySturdy(throw RecurrentCall(stateFrame)), None)
+          case _ => ()
+
         // push call to stack
         Profiler.addData("fix_push", 1)(_ + 1)
         if (readTracker != null) readTracker.begin()
@@ -259,16 +305,23 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         pushDependencyStack()
         if (Fixpoint.DEBUG)
           println(s"${stackHeightIndent}PUSH $stateFrame:$currentOut")
+        if (restartable != null && restartable(dom))
+          activeByNode(dom) = (widenedIn, stackHeight) :: activeByNode.getOrElse(dom, Nil)
         stackHeight += 1
         fire(FixpointControlEvent.BeginFixpoint(stateFrame))
         PushResult.Continue(Some(widenedIn))
 
       case Some(info) =>
+        inStateWidening.pop(dom, in)
+        recurrent(stateFrame, info)
+
+  // answers a recurrent call of the active frame `stateFrame` with its cache entry
+  private def recurrent(stateFrame: (Dom, state.In), info: FrameInstanceInfo): PushResult =
+        val currentOut = ()
         // call is recurrent
         Profiler.addData("fix_recurrent", 1)(_ + 1)
         corecurrentCalls += info.frameIdWithInStateOfCache.get
         dependOn(info.frameIdWithInStateOfCache.get)
-        inStateWidening.pop(dom, in)
         if (Fixpoint.DEBUG)
           println(s"${stackHeightIndent}PUSH RECURRENT $stateFrame:$currentOut")
         outCache.get(stateFrame) match
@@ -299,6 +352,29 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     val frameReads = if (readTracker != null) readTracker.end() else null
 
     val newStackHeight = stackHeight - 1
+    if (restartable != null && restartable(dom)) activeByNode.get(dom) match
+      case Some(_ :: Nil) => activeByNode.remove(dom)
+      case Some(_ :: rest) => activeByNode(dom) = rest
+      case _ => ()
+    if (restartHeight >= 0) {
+      // the frame is abandoned, or it is the frame to restart: nothing is stored
+      corecurrentCalls.remove(newStackHeight)
+      if (sturdy.util.Opts.perFrameStability) {
+        lastPopIndep = false
+        val frameDep = frameDeps(newStackHeight)
+        if (newStackHeight > 0 && frameDep < frameDeps(newStackHeight - 1))
+          frameDeps(newStackHeight - 1) = frameDep
+      }
+      stackHeight = newStackHeight
+      fire(FixpointControlEvent.EndFixpoint())
+      if (restartHeight == newStackHeight) {
+        restartHeight = -1
+        val joined = restartIn
+        restartIn = null.asInstanceOf[state.In]
+        return PopResult.Restart(joined)
+      }
+      return PopResult.Stable(StableMaker.empty)
+    }
     val isCorecurrent = corecurrentCalls.remove(newStackHeight)
     val frameDep = if (sturdy.util.Opts.perFrameStability) frameDeps(newStackHeight) else Int.MaxValue
     if (sturdy.util.Opts.perFrameStability) {

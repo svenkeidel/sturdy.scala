@@ -18,8 +18,8 @@ most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Exa
 | `Library.lean` | the non-iterating combinators of `sturdy.fix` and Section 4, soundness is inflationarity |
 | `Justified.lean` | soundness per call: justified sets of results (`justified_sound`) |
 | `WideningOrder.lean` | soundness up to widening of the call (`⊑↑`), for which `φ_stackWiden` is sound |
-| `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening, per-frame stability and reads of a global state (`Iter.solve_sound`, `Iter.run_sound`) |
-| `IterationExample.lean` | runs of the three strategies, with and without stack widening |
+| `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening, restarts of frames, per-frame stability and reads of a global state (`Iter.solve_sound`, `Iter.run_sound`) |
+| `IterationExample.lean` | runs of the three strategies, with and without stack widening, with and without restarts |
 | `Rounds.lean` | rounds with a global state that keep the stable cache entries whose reads did not change (`Rounds.rounds_sound`) |
 | `MonotoneState.lean`, `Algorithm.lean`, `Example.lean` | a fixpoint algorithm with a monotone global heap (below) |
 
@@ -47,7 +47,7 @@ on state, or on the abstract interpreter itself.
 | `log`, `ControlLogger`, `φ_CFG`, `φ_debug` | `trace` (extensive post-processing) | `trace_sound` |
 | `contextSensitive`, `checkThreadInterrupted` | `wrap` (result-preserving) | `wrap_sound` |
 | `φ_stackWiden`, `φ_callsiteSensitive` | `stackWiden`, `callsiteSensitive` | `stackWiden_soundUp`, `callsiteSensitive_soundUp` (for `⊑↑`); `stackWiden_not_sound` (for `⊑`) |
-| `iter.innermost`, `iter.outermost`, `iter.topmost`, `StackedStates`, `ContextualInStateWidening` | `Iter.fixCall`, `Iter.solve` | `Iter.solve_sound`, `Iter.solve_isSome` |
+| `iter.innermost`, `iter.outermost`, `iter.topmost`, `StackedStates`, `ContextualInStateWidening`, `Opts.restartFrames` | `Iter.fixCall`, `Iter.solve`, `Iter.Restart` | `Iter.solve_sound`, `Iter.solve_isSome` |
 
 Stateful combinators (`Unwind`, `Log`, `ContextSensitive`, the predecessor of the control-flow graph) are modelled
 as in the paper, which threads such state through the arrow computation: the state is information available at the
@@ -119,8 +119,21 @@ of stable entries (`Iter.run`). An iteration strategy (`Strategy`) decides wheth
 again: `innermost` if its cache entry grew, `outermost` if something grew and no recurrent call is left on the stack,
 `topmost` if something grew and the stack is empty.
 
-* **`Iter.solve_sound`**, **`Iter.run_sound`**: for *every* iteration strategy, stack widening operator, widening
-  operator for the cache and stability rule that only marks frames stable that do not depend on recurrent calls
+**Restarts** (`Restart`, `Opts.restartFrames`). With stack widening alone, a recursive method whose in-state grows with
+every recursive call unfolds once per element of the ascending chain of in-states: in the constant analysis, the
+receiver of `BaseTree.toStringTree` in antlr grows by one class per level (calls are dispatched per receiver class),
+which put 68 nested frames of the method on the stack, each iterating the frames above it. A restart rule chooses, for
+a request of a call `a` that is not on the stack and has no stable cache entry, a frame `t` on the stack (the frame of
+the same method, whose in-state does not cover the one of `a`). The request is not analyzed: the algorithm abandons
+the frames above `t` (requests are answered with `⊥` and nothing becomes stable: `looping` is set, so their results
+carry no certificate) and, when `t` is popped, analyzes the call `join t a` instead (`t ≤ join t a`). The result
+answers the request of `t`, by monotonicity of the collecting semantics in the call (as for stack widening). A method
+then has at most one frame on the stack, whose in-state grows like the in-state of a loop head in a worklist
+algorithm, and the number of restarts is bounded by the height of the in-states. `Iter.solve_sound` holds for every
+restart rule, and `Iter.solve_isSome` still holds since restarts only target frames on the stack (`grow_live`).
+
+* **`Iter.solve_sound`**, **`Iter.run_sound`**: for *every* iteration strategy, stack widening operator, restart
+  rule, widening operator for the cache and stability rule that only marks frames stable that do not depend on recurrent calls
   below them (`Stability.ok`), if the algorithm returns a result, it over-approximates the collecting semantics of the initial call. The proof
   follows the argument of Theorems 5.7 and 5.8: every result carries a justified set relative to the hypotheses that
   the recurrent calls on the stack are answered correctly by their cache entries; a hypothesis is discharged when the
@@ -133,7 +146,8 @@ again: `innermost` if its cache entry grew, `outermost` if something grew and no
 Differences to the Scala implementation: the cache only answers requests with stable entries (`StackedStates` with
 `storeIntermediateOutput = true`, the default, also reads unstable entries of earlier frames and invalidates them by
 dependency tracking, which is not modelled); entries are also marked stable below the topmost call for `topmost`; the
-`looping` flag is saved and restored per frame instead of being global; termination is not formalized (the algorithm
+`looping` flag is saved and restored per frame instead of being global; the frames that a restart abandons still
+store unstable cache entries (`StackedStates` does not store entries while a restart is pending); termination is not formalized (the algorithm
 takes fuel). See the header of `Iteration.lean` for details.
 
 ### Rounds with a cache that is kept across rounds (`Rounds.lean`)

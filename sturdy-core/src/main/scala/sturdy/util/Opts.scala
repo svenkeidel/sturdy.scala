@@ -13,6 +13,8 @@ package sturdy.util
 //   5  the fixpoint cache is kept across the rounds of the analysis with a global heap
 //   6  each fixpoint node is computed with one growing in-state
 //   7  the class initialization state and the static field table are global, like the heap
+//   8  a recursive call of a method whose in-state the active frame of the method does not cover restarts that frame
+//      with the joined in-state instead of unfolding the recursion (proven sound in Iteration.lean, `Restart`)
 object Opts:
   val default: Set[Int] = Set(1, 2, 3, 4, 5, 7)
 
@@ -34,5 +36,6 @@ object Opts:
   final val cacheAcrossRounds: Boolean = enabled(5)
   final val joinedInStates: Boolean = enabled(6)
   final val globalClassState: Boolean = enabled(7)
+  final val restartFrames: Boolean = enabled(8)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")

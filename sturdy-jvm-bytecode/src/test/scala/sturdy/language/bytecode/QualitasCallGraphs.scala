@@ -23,13 +23,15 @@ import scala.jdk.CollectionConverters.*
 // every invocation of a method by the analysis (GenericInterpreter.invoke, including the static initializers it
 // runs and the library methods it resolves) is recorded as an edge (caller, pc of the call site, callee).
 //
-// The classes of the application package of the project (compare_package of the conf file) and the classes of the
-// default package (Entrypoint and the drivers of the benchmarks) are the application, the other classes of the class
-// path and the JDK of the conf file (java 8: rt.jar, otherwise the jmods of the java.* modules) are library code,
-// which the analysis does not analyze.
+// All classes of the jars of the class path of the project (the project and its dependencies) are analyzed. The JDK of
+// the conf file (java 8: rt.jar, otherwise the jmods of the java.* modules) is library code, which the analysis does
+// not analyze: it uses the models of LibraryModels and the summaries of LibrarySummaries. With CG_APP_ONLY=1, only the
+// classes of the application package of the project (compare_package of the conf file) and of the default package
+// (Entrypoint and the drivers of the benchmarks) are analyzed, and the other jars are library code as well. The call
+// graphs are compared on the compare_package in both cases.
 //
 // Usage: Test/runMain sturdy.language.bytecode.QualitasCallGraphs <out-dir> <project>...
-// Environment: CG_TIMEOUT (seconds per project, default 600), JDK8_HOME, JDK25_HOME.
+// Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME.
 object QualitasCallGraphs:
   val root: File = File("./sturdy-jvm-bytecode/src/test/resources/qualitas")
   val timeoutSeconds: Int = sys.env.get("CG_TIMEOUT").map(_.toInt).getOrElse(600)
@@ -67,6 +69,8 @@ object QualitasCallGraphs:
     val name = cf.thisType.toJava
     conf.appPackage.matches(name) || (!name.contains('.') && name != "module-info")
 
+  val appOnly: Boolean = sys.env.get("CG_APP_ONLY").contains("1")
+
   // as on the JVM, classes of the JDK take precedence, then the jars in class path order
   def loadProject(conf: Conf): Project[URL] =
     val jdk = jdkClassFiles(conf.java)
@@ -77,7 +81,7 @@ object QualitasCallGraphs:
     val seen = mutable.HashSet[ClassType]()
     val classes = jars.flatMap(j => JavaClassFileReader().ClassFiles(j)).filter: (cf, _) =>
       !jdkTypes.contains(cf.thisType) && seen.add(cf.thisType)
-    val (app, lib) = classes.partition((cf, _) => isApplicationClass(conf, cf))
+    val (app, lib) = classes.partition((cf, _) => !appOnly || isApplicationClass(conf, cf))
     Project(app, lib ++ jdk, true, Iterable.empty, (_, _) => ())
 
   type Edge = (Method, Int, Method)
@@ -216,6 +220,20 @@ object QualitasCallGraphs:
         val st = last.methodStack
         stackSamples += s"${(System.nanoTime() - start) / 1000000000}s round ${last.round} depth ${st.size}: " +
           st.take(25).map(show).mkString(" <- ")
+        // CG_FRAMES=<file>: the active frames of the fixpoint with their in-states (diagnostics of recursion)
+        sys.env.get("CG_FRAMES").foreach { file =>
+          val frames = try last.fixpointFrames catch case _: Throwable => Seq()
+          val w = java.io.PrintWriter(java.io.FileWriter(file, true))
+          try
+            w.println(s"# ${(System.nanoTime() - start) / 1000000000}s depth ${frames.size}")
+            frames.foreach { (dom, in) =>
+              val d = dom match
+                case FixIn.Jump(pc, m) => s"${show(m)} @$pc"
+                case d => d.toString
+              w.println(s"$d\t${String.valueOf(in).take(4000)}")
+            }
+          finally w.close()
+        }
     if thread.isAlive then
       thread.interrupt()
       thread.join(60000)

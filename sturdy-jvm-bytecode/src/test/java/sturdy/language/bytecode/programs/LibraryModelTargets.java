@@ -730,4 +730,173 @@ public class LibraryModelTargets {
         java.util.Collections.fill(list, other);
         return list.get(0) == other ? 1 : 0;
     }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // XML parsers call the handlers of the program: SAX parsers the ContentHandler, ErrorHandler, EntityResolver,
+    // DTDHandler and LexicalHandler, DOM parsers (DocumentBuilder) the ErrorHandler and EntityResolver
+
+    static final class Elements extends org.xml.sax.helpers.DefaultHandler {
+        int elements = 0;
+        Item last;
+        final StringBuilder text = new StringBuilder();
+
+        @Override public void startElement(String uri, String localName, String qName, org.xml.sax.Attributes atts) {
+            elements++;
+            last = new Item(atts.getLength());
+        }
+
+        @Override public void characters(char[] ch, int start, int length) { text.append(ch, start, length); }
+    }
+
+    static final class Errors implements org.xml.sax.ErrorHandler {
+        int errors = 0;
+        Item last;
+
+        @Override public void warning(org.xml.sax.SAXParseException e) { last = new Item(1); }
+
+        @Override public void error(org.xml.sax.SAXParseException e) { errors++; last = new Item(2); }
+
+        @Override public void fatalError(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException {
+            errors++;
+            last = new Item(3);
+            throw e;
+        }
+    }
+
+    static final class Comments extends org.xml.sax.helpers.DefaultHandler implements org.xml.sax.ext.LexicalHandler {
+        Item last;
+
+        @Override public void comment(char[] ch, int start, int length) { last = new Item(length); }
+        @Override public void startDTD(String name, String publicId, String systemId) { }
+        @Override public void endDTD() { }
+        @Override public void startEntity(String name) { }
+        @Override public void endEntity(String name) { }
+        @Override public void startCDATA() { }
+        @Override public void endCDATA() { }
+    }
+
+    private static org.xml.sax.InputSource xml(String s) { return new org.xml.sax.InputSource(new java.io.StringReader(s)); }
+
+    public static int saxParserCallsHandler() throws Exception {
+        Elements h = new Elements();
+        javax.xml.parsers.SAXParserFactory.newInstance().newSAXParser().parse(xml("<a x='1' y='2'><b>hi</b></a>"), h);
+        return h.elements * 100 + h.last.value() * 10 + h.text.length();
+    }
+
+    public static int xmlReaderCallsContentHandler() throws Exception {
+        Elements h = new Elements();
+        org.xml.sax.XMLReader reader = javax.xml.parsers.SAXParserFactory.newInstance().newSAXParser().getXMLReader();
+        reader.setContentHandler(h);
+        reader.parse(xml("<a><b x='1'>hi</b></a>"));
+        return h.elements * 100 + h.last.value() * 10 + h.text.length();
+    }
+
+    public static int xmlReaderCallsLexicalHandler() throws Exception {
+        Comments h = new Comments();
+        org.xml.sax.XMLReader reader = javax.xml.parsers.SAXParserFactory.newInstance().newSAXParser().getXMLReader();
+        reader.setContentHandler(h);
+        reader.setProperty("http://xml.org/sax/properties/lexical-handler", h);
+        reader.parse(xml("<a><!--four--></a>"));
+        return h.last.value();
+    }
+
+    public static int documentBuilderCallsErrorHandler() {
+        Errors h = new Errors();
+        try {
+            javax.xml.parsers.DocumentBuilder builder = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder();
+            builder.setErrorHandler(h);
+            builder.parse(xml("<a><b></a>"));
+        } catch (Exception e) {
+            return h.errors * 10 + h.last.value();
+        }
+        return 0;
+    }
+
+    // ServiceLoader: the provider of Plugin is declared in META-INF/services of the test resources
+    public interface Plugin { int id(); }
+
+    public static final class PluginA implements Plugin {
+        static int created = 0;
+        public PluginA() { created++; }
+        @Override public int id() { return 7; }
+    }
+
+    public static int serviceLoaderFindsProviders() {
+        int sum = 0;
+        for (Plugin p : java.util.ServiceLoader.load(Plugin.class)) sum += p.id() * 10;
+        return sum + PluginA.created;
+    }
+
+    public static int serviceLoaderForEach() {
+        int[] sum = {0};
+        java.util.ServiceLoader.load(Plugin.class).forEach(p -> sum[0] += p.id());
+        return sum[0];
+    }
+
+    // DriverManager calls the drivers that the program registers
+    static final class TestDriver implements java.sql.Driver {
+        Item last;
+        @Override public java.sql.Connection connect(String url, java.util.Properties info) {
+            last = new Item(url.length());
+            return null;
+        }
+        @Override public boolean acceptsURL(String url) { return url.startsWith("jdbc:test:"); }
+        @Override public java.sql.DriverPropertyInfo[] getPropertyInfo(String url, java.util.Properties info) { return new java.sql.DriverPropertyInfo[0]; }
+        @Override public int getMajorVersion() { return 1; }
+        @Override public int getMinorVersion() { return 0; }
+        @Override public boolean jdbcCompliant() { return false; }
+        @Override public java.util.logging.Logger getParentLogger() { return null; }
+    }
+
+    public static int driverManagerCallsDriver() throws Exception {
+        TestDriver d = new TestDriver();
+        java.sql.DriverManager.registerDriver(d);
+        int noDriver = 0;
+        try {
+            java.sql.DriverManager.getConnection("jdbc:test:db");
+        } catch (java.sql.SQLException e) {
+            // the driver does not connect
+            noDriver = 1;
+        }
+        java.sql.Driver found = java.sql.DriverManager.getDriver("jdbc:test:x");
+        java.sql.DriverManager.deregisterDriver(d);
+        return d.last.value() * 100 + (found == d ? 10 : 0) + noDriver;
+    }
+
+    // template methods of library classes that the program extends call the methods of the program
+    static final class Bag extends java.util.AbstractCollection<Integer> {
+        Item last;
+        @Override public java.util.Iterator<Integer> iterator() { return java.util.List.of(1, 2).iterator(); }
+        @Override public int size() { return 2; }
+        @Override public boolean contains(Object o) { last = new Item((Integer) o); return true; }
+    }
+
+    public static int abstractCollectionCallsContains() {
+        Bag b = new Bag();
+        boolean all = b.containsAll(java.util.List.of(5));
+        return b.last.value() * 10 + (all ? 1 : 0);
+    }
+
+    static final class CountingStream extends java.io.InputStream {
+        int reads = 0;
+        @Override public int read() { reads++; return reads <= 3 ? 'a' : -1; }
+    }
+
+    public static int inputStreamReadCallsRead() throws Exception {
+        CountingStream in = new CountingStream();
+        int n = in.read(new byte[8], 0, 8);
+        return n * 10 + in.reads;
+    }
+
+    static final class Lookup extends java.util.AbstractMap<String, Integer> {
+        Item last;
+        @Override public java.util.Set<java.util.Map.Entry<String, Integer>> entrySet() { return java.util.Set.of(); }
+        @Override public Integer get(Object key) { last = new Item(((String) key).length()); return null; }
+    }
+
+    public static int mapDefaultMethodCallsGet() {
+        Lookup m = new Lookup();
+        int v = m.getOrDefault("abc", 4);
+        return m.last.value() * 10 + v;
+    }
 }

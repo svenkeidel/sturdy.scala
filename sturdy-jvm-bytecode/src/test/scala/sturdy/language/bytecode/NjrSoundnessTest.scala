@@ -358,6 +358,7 @@ object NjrTests:
   //   - the class object of a type at Site.ClassObject (the concrete interpreter at the site that first needs it)
   //   - the reflective object of a class member at Site.ReflectiveMember
   //   - the cached boxes of primitive values at Site.BoxedConstant, other boxes at Site.Box(call site of valueOf)
+  //   - the service providers that ServiceLoader instantiates at Site.ServiceProvider (the class is compared above)
   private def describesObject(interp: ConcreteInterpreter.Instance, c: CValue, concreteSite: Site, abstractSite: Site): Boolean =
     abstractSite match
       case Site.StringLiteral(s) => s == interp.natives.hostString(c)
@@ -365,6 +366,8 @@ object NjrTests:
       case Site.ReflectiveMember(m) => reflectedMember(interp, c).contains(m)
       case Site.BoxedConstant(bt, v) => boxedValue(interp, c, bt).contains(v)
       case Site.Box(_) => true
+      // the instances of a service provider class that ServiceLoader creates (with reflection, in the library)
+      case Site.ServiceProvider(_) => isModeledLibraryAllocation(interp, concreteSite, Site.External)
       case _ => isModeledLibraryAllocation(interp, concreteSite, abstractSite)
 
   // the analysis models some library methods (e.g., reflection) and allocates their results at the call site in the
@@ -382,6 +385,8 @@ object NjrTests:
       // concrete interpreter allocates them in the library or at the call site
       case Site.FieldInitialization(Site.ClassObject(_) | Site.ReflectiveMember(_), _) => true
       case Site.ArrayElementInitialization(s, _) => isModeledLibraryAllocation(interp, concreteSite, s)
+      // allocated by the library (e.g., the service providers)
+      case Site.External => inLibrary(concreteSite)
       case _ => false
 
   // the class member reflected by a concrete java.lang.reflect.Method, Constructor or Field object

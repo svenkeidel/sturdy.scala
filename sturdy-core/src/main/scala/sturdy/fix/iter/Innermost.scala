@@ -34,19 +34,36 @@ final class Innermost[Dom, Codom, Ctx]
   private val stack: Stack[Dom, Codom, state.In, state.Out] = Stack(state)(config, context)
   private var iterationCounts: Map[Dom, Int] = Map()
 
+  /** For diagnostics: the active frames (node and in-state), from the bottom of the stack to the top. */
+  def activeFrames: Seq[(Dom, Any)] = stack match
+    case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.activeFrames
+    case _ => Seq()
+
   override def getCache: Map[Dom, TrySturdy[Codom]] = stack.getCache
 
   /** See Stack.invalidateReads. */
   def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, Any) => Unit): Int =
     stack.invalidateReads(changed, onRemove)
 
+  /** With `Opts.restartFrames`: the nodes whose frames are restarted with a joined in-state instead of unfolding
+   * (see `StackedStates.restartable`). */
+  def setRestartable(p: Dom => Boolean): Unit = stack match
+    case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.restartable = p
+    case _ => throw IllegalStateException("restarts of frames need StackedStates")
+
   /** Runs `f` until a fixed point is reached as soon as something is looping. */
   override def apply(f: Dom => Codom): Dom => Codom =
     @tailrec
     def apply_(iterate: Boolean)(dom: Dom): Codom = {
       val allState: state.All = state.getAllState
-      val (result, loop) = step(f, dom, iterate)
-      if (loop) {
+      val (result, loop, restartIn) = step(f, dom, iterate)
+      if (restartIn != null) {
+        if (Fixpoint.DEBUG)
+          println(s"## RESTART of $dom with ${restartIn}")
+        state.setAllState(allState)
+        state.setInState(dom, restartIn.asInstanceOf[state.In])
+        apply_(iterate = true)(dom)
+      } else if (loop) {
         if (Fixpoint.DEBUG) {
           val iterationCount = iterationCounts.getOrElse(dom, 2)
           iterationCounts += dom -> (iterationCount + 1)
@@ -60,13 +77,14 @@ final class Innermost[Dom, Codom, Ctx]
     }
     apply_(stack.height == 0)
 
-  private def step(f: Dom => Codom, dom: Dom, iterate: Boolean): (TrySturdy[Codom], Boolean) =
+  // the result, whether to iterate, and the in-state with which to restart the frame (or null)
+  private def step(f: Dom => Codom, dom: Dom, iterate: Boolean): (TrySturdy[Codom], Boolean, Any) =
     val in = state.getInState(dom)
     val outBefore = state.getOutState(dom)
     stack.push(dom, in, outBefore, iterate) match
       case stack.PushResult.Skip(result, widenedOut) =>
         widenedOut.foreach(state.setOutState(dom, _))
-        (result, false)
+        (result, false, null)
       case stack.PushResult.Continue(widenedIn) =>
         widenedIn.foreach(state.setInState(dom, _))
         val result = TrySturdy(f(dom))
@@ -75,7 +93,9 @@ final class Innermost[Dom, Codom, Ctx]
           case stack.PopResult.Stable(marker) =>
             if (if (sturdy.util.Opts.perFrameStability) stack.lastPopIndependent else !stack.hasRecurrentCalls)
               marker.markPermanentlyStable()
-            (result, false)
+            (result, false, null)
           case stack.PopResult.Unstable(newresult, newout) =>
             newout.foreach(state.setOutStateNonMonotonically(dom, _))
-            (newresult, true)
+            (newresult, true, null)
+          case stack.PopResult.Restart(newIn) =>
+            (result, false, newIn)
