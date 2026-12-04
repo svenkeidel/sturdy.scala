@@ -61,6 +61,8 @@ import scala.jdk.CollectionConverters.*
 //   NJR_WORKERS   number of benchmarks that are run in parallel (default 1)
 //   NJR_GLOBAL_HEAP  false: the analysis uses the flow-sensitive heap instead of the global heap
 //   NJR_DUMP_STATES  directory to which the abstract states recorded for each benchmark are written
+//   NJR_RESUME    true: continues an interrupted run: the benchmarks already listed in the progress file are skipped
+//                 (their results are only in the progress files, not in the reports)
 object NjrTests:
   type CValue = ConcreteInterpreter.Value
   type AValue = ConstantAnalysis.Value
@@ -211,15 +213,13 @@ object NjrTests:
       if !logging then super.enterMethod_open(pc, mth)
       else
         val dom = FixIn.Jump(pc, mth)
-        val in = effectStack.getInState(dom)
+        val key = (dom, effectStack.getInState(dom))
         val saved = current
         current = java.util.IdentityHashMap()
         try super.enterMethod_open(pc, mth)
         finally
           val log = current
           current = saved
-          // the key of the cache entry of the computation (with Opts.joinedInStates, the summary of the in-states)
-          val key = (dom, cacheInState(dom, in))
           logs.get(key) match
             case None => logs(key) = log
             case Some(old) => mergeLog(old, log)
@@ -733,7 +733,16 @@ object NjrTests:
     val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
     try
       val progress = File(baseDir, s"progress$suffix.tsv")
-      Files.writeString(progress.toPath, "")
+      // the violations of each benchmark, written as soon as it is done
+      val progressViolations = File(baseDir, s"progress-violations$suffix.tsv")
+      val resume = sys.env.get("NJR_RESUME").contains("true")
+      val done: Set[String] =
+        if resume && progress.exists() then
+          Files.readAllLines(progress.toPath).asScala.map(_.takeWhile(_ != '\t')).filter(_.nonEmpty).toSet
+        else
+          Files.writeString(progress.toPath, "")
+          Files.writeString(progressViolations.toPath, "")
+          Set()
       // the summary of each benchmark is written as soon as it is done, so that results survive a crash of the test run
       def runAndLog(b: Benchmark): Result =
         val r = run(b)
@@ -744,9 +753,12 @@ object NjrTests:
           r.unknownApplicationResults.toSeq.sortBy(-_._2).map { case ((declared, invoked), n) => s"$declared [$invoked] x$n" }.mkString("; "),
           r.precision)
           .map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
-        progress.synchronized(Files.writeString(progress.toPath, line + "\n", java.nio.file.StandardOpenOption.APPEND))
+        val vlines = violationLines(r).map(_ + "\n").mkString
+        progress.synchronized:
+          Files.writeString(progressViolations.toPath, vlines, java.nio.file.StandardOpenOption.APPEND)
+          Files.writeString(progress.toPath, line + "\n", java.nio.file.StandardOpenOption.APPEND)
         r
-      val futures = benchmarks.map(b => b.id -> pool.submit(() => runAndLog(b)))
+      val futures = benchmarks.filterNot(b => done(b.id)).map(b => b.id -> pool.submit(() => runAndLog(b)))
       futures.map((id, f) => id -> f.get()).toMap
     finally pool.shutdown()
 
@@ -796,13 +808,16 @@ object NjrTests:
     Files.writeString(file.toPath, sb.toString)
     file
 
-  // all violations, one line per instruction and kind
-  def writeViolations(results: Seq[Result]): File =
-    val file = File(baseDir, s"violations$suffix.tsv")
-    val lines = for r <- results.sortBy(_.benchmark.id); (v, n) <- r.violations yield
+  private def violationLines(r: Result): Seq[String] =
+    for (v, n) <- r.violations.toSeq yield
       Seq(r.benchmark.id, v.kindLabel, if v.underCallback then "under-callback" else "definite",
         if v.callbacksBefore then "callbacks-before" else "no-callbacks-before",
         v.method, v.pc.toString, v.instruction, n.toString, v.detail).map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
+
+  // all violations, one line per instruction and kind
+  def writeViolations(results: Seq[Result]): File =
+    val file = File(baseDir, s"violations$suffix.tsv")
+    val lines = results.sortBy(_.benchmark.id).flatMap(violationLines)
     Files.writeString(file.toPath, ("benchmark\tkind\tclass\tcallbacks\tmethod\tpc\tinstruction\toccurrences\tdetail" +: lines).mkString("", "\n", "\n"))
     file
 
@@ -818,7 +833,7 @@ class NjrSoundnessTest extends AnyFunSuite:
 
   for b <- benchmarks do
     test(b.id):
-      val r = results(b.id)
+      val r = results.getOrElse(b.id, cancel("skipped: the result of an earlier run is resumed (NJR_RESUME)"))
       info(s"analysis: ${r.analysis} ${r.analysisMillis.map(ms => s"($ms ms)").getOrElse("")}, concrete: ${r.concrete.map(_.label).getOrElse("-")}, " +
         s"JVM: ${r.jvm.map(_.label).getOrElse("-")}, ${r.agreement}; checked ${r.checkedExecutions} executions of ${r.checkedInstructions} instructions")
       r.error.foreach(e => fail(e))
@@ -834,6 +849,6 @@ class NjrSoundnessTest extends AnyFunSuite:
 
   if benchmarks.nonEmpty then
     test("report"):
-      val rs = benchmarks.map(b => results(b.id))
+      val rs = benchmarks.flatMap(b => results.get(b.id))
       info(s"report: ${writeReport(rs)}")
       info(s"violations: ${writeViolations(rs)}")

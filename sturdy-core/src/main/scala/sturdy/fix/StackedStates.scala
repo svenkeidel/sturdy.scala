@@ -142,9 +142,6 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
           s
         } else summary
 
-  override def cacheInState(dom: Dom, in: state.In): state.In =
-    if (sturdy.util.Opts.joinedInStates) inSummaries.getOrElse(dom, in) else in
-
   // records the reads of the global state of the computations (Opts.cacheAcrossRounds), or null
   var readTracker: ReadTracker = null
 

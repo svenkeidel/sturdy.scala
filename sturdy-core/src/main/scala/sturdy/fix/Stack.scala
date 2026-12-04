@@ -49,9 +49,6 @@ trait Stack[Dom, Codom, In, Out] extends HasFixpointCache[Dom, Codom]:
   /** Removes the cache entries that are not stable or that read one of the given parts of the global state (see
    * ReadTracker); calls onRemove with the node and in-state of each removed entry. Returns the number of removed entries. */
   def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, In) => Unit): Int = 0
-  /** The in-state under which the cache stores the result of the node when it is requested with the in-state `in`
-   * (with Opts.joinedInStates, the summary of all in-states the node was requested with). */
-  def cacheInState(dom: Dom, in: In): In = in
 
 enum StackConfig:
   case StackedStatesMinimal
