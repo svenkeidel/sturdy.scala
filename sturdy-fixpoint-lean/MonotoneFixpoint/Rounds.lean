@@ -1,0 +1,185 @@
+import MonotoneFixpoint.Iteration
+
+/-!
+# Rounds with a global state and a fixpoint cache that is kept across rounds
+
+The constant analysis of `sturdy-jvm-bytecode` analyzes the program in rounds with a global heap that only grows
+(`ConstantAnalysis.inRounds`, see `MonotoneState.lean` for why the final round is sound). With
+`Opts.cacheAcrossRounds`, the rounds share the fixpoint cache: the computation of every fixpoint node records which
+parts of the global state it read (`ReadTracker`), including the reads of the computations it contains and of the
+cache entries it reuses, and at the end of a round, `StackedStates.invalidateReads` removes the cache entries that are
+not stable or that read a part of the global state that changed in the round. All other entries answer requests of the
+next round.
+
+This file models the rounds with the algorithm of `Iteration.lean`, which runs every round in the global state of the
+round and records the reads of every cache entry, and proves:
+
+* **`stableOK_startNextRound`**: the entries that `startNextRound` keeps are justified in the global state of the next
+  round (`StableOK`): they only read parts of the global state that did not change (`justifiedRelR_transfer`).
+* **`rounds_sound`**: if the rounds return a result, it over-approximates the collecting semantics of the initial call
+  for the abstract interpreter in the final global state, and the final global state is a fixpoint of the rounds (the
+  final round changes nothing). Each round may start with the entries kept from the previous rounds, and the strategy,
+  stack widening, widening operator and stability rule (`Stability.perFrame`) are arbitrary.
+
+The soundness of the abstract interpreter in the final global state with respect to the program is the subject of
+`MonotoneState.lean` (`round_sound`): the final round is a fixpoint computation for the abstract interpreter
+specialized to the final global state, which is sound because it is monotone in the heap and the final round writes
+nothing new.
+
+## The global state grows during a round
+
+The model runs every round in a fixed global state. In `sturdy.scala`, the global heap grows *during* a round: a read
+sees the heap at the time of the read, which lies between the heap at the start and at the end of the round, and
+`inRounds` compares the heap at the start and at the end of the round (`changed`). `runsRT_unchanged` shows that this
+suffices: a computation whose reads see any values between the start and the end of the round (`RunsRT`) is a
+computation in the global state at the end of the round, if the parts it read are the same at the start and at the end.
+So every entry that `invalidateReads` keeps is an entry of a computation in the global state at the end of the round,
+as the model assumes.
+
+This needs that the global state at the start of a round is the global state at the end of the previous round, and
+that it only grows. It holds for the global heap. It does not hold for the global class initialization state and
+static field table of `Opts.globalClassState` (change 7), which are reset to empty at the start of every round
+(`resetRound`) and rebuilt in the round: a read early in a round can see a value that later writes of the same round
+grow, also in the final round, and comparing the tables at the end of two rounds does not detect it.
+-/
+
+set_option linter.unusedVariables false
+set_option linter.unusedSectionVars false
+
+namespace MF
+
+/-! ## Reads of a global state that grows during a round -/
+
+namespace RComp
+variable {A B K V R : Type}
+
+/-- `RunsRT g₀ g₁ Rd ans P r`: the computation `P` yields `r` when each request `a` is answered with some `b` such that
+`ans a b` and each read of a part `x` sees some value between `g₀ x` and `g₁ x` (the global state at the start and at
+the end of a round), reading only the parts `Rd`. -/
+inductive RunsRT [Poset V] (g₀ g₁ : K → V) (Rd : List K) (ans : A → B → Prop) : RComp A B K V R → R → Prop where
+  | ret (r : R) : RunsRT g₀ g₁ Rd ans (.ret r) r
+  | call (a : A) (k : B → RComp A B K V R) (b : B) (r : R) :
+      ans a b → RunsRT g₀ g₁ Rd ans (k b) r → RunsRT g₀ g₁ Rd ans (.call a k) r
+  | read (x : K) (k : V → RComp A B K V R) (v : V) (r : R) :
+      x ∈ Rd → g₀ x ≤ v → v ≤ g₁ x → RunsRT g₀ g₁ Rd ans (k v) r → RunsRT g₀ g₁ Rd ans (.read x k) r
+
+/-- A computation in a global state that grows during the round is a computation in the global state at the end of
+the round, if the parts that it reads are the same at the start and at the end of the round. -/
+theorem runsRT_unchanged [Poset V] {g₀ g₁ : K → V} {Rd : List K} {ans : A → B → Prop} {P : RComp A B K V R} {r : R}
+    (hr : RunsRT g₀ g₁ Rd ans P r) (hun : ∀ x, x ∈ Rd → g₀ x = g₁ x) : RunsR g₁ Rd ans P r := by
+  induction hr with
+  | ret r => exact .ret r
+  | call a k b r hab _ ih => exact .call a k b r hab ih
+  | read x k v r hx h₀ h₁ _ ih =>
+    have hv : v = g₁ x := le_antisymm h₁ (hun x hx ▸ h₀)
+    exact .read x k r hx (hv ▸ ih)
+
+end RComp
+
+namespace Rounds
+open Iter
+
+variable {A B K V W : Type} [Poset A] [Lattice B] [DecidableEq A] [∀ x y : B, Decidable (x ≤ y)] [DecidableEq K]
+
+/-- Keeps a cache entry if it is stable and read no part of the global state that changed
+(`StackedStates.invalidateReads`). -/
+def keep (changed : List K) : Option (Bool × B × List K) → Option (Bool × B × List K)
+  | some (st, b, rd) => if st && !rd.any (fun x => decide (x ∈ changed)) then some (true, b, rd) else none
+  | none => none
+
+/-- The cache at the start of the next round (`ConstantAnalysis.Instance.startNextRound`). -/
+def startNextRound (changed : List K) (q : A → Option (Bool × B × List K)) : A → Option (Bool × B × List K) :=
+  fun a => keep changed (q a)
+
+/-- **The entries that are kept are justified in the next round.** If the stable entries of the cache are justified
+in the global state `g`, and `changed` contains every part of the global state in which `g` and `g'` differ (every part not in `changed` is the same), then the
+entries that `startNextRound` keeps are justified in `g'`. -/
+theorem stableOK_startNextRound (P : A → RComp A B K V B) {g g' : K → V} {changed : List K}
+    (hch : ∀ x, x ∉ changed → g x = g' x) {q : A → Option (Bool × B × List K)} (hq : StableOK P g q) :
+    StableOK P g' (startNextRound changed q) := by
+  intro a b rd h
+  unfold startNextRound keep at h
+  split at h
+  · rename_i st b' rd' hqa
+    split at h
+    · rename_i hc
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨-, rfl, rfl⟩ := h
+      simp only [Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false, decide_eq_true_eq] at hc
+      obtain ⟨rfl, hnot⟩ := hc
+      obtain ⟨J, hJ, hcov⟩ := hq a _ _ hqa
+      exact ⟨J, justifiedRelR_transfer (fun x hx => hch x (hnot x hx)) hJ, hcov⟩
+    · contradiction
+  · contradiction
+
+/-- The configuration of the rounds. -/
+structure Config (A B K V W : Type) [Poset A] [Lattice B] where
+  /-- The fixpoint algorithm of every round. -/
+  iter : Iter.Config A B W
+  /-- The global state after a round (the writes of the round, joined into the global state). -/
+  next : (K → V) → Iter.State A B K W → (K → V)
+  /-- The parts of the global state that differ between two global states (`changed` in `inRounds`). -/
+  changed : (K → V) → (K → V) → List K
+  changed_ok : ∀ g g' x, x ∉ changed g g' → g x = g' x
+
+/-- Analyzes call `a₀` in rounds (`ConstantAnalysis.inRoundsWithCache`), starting in the global state `g` with the
+cache `q`, with fuel `n` per round and at most `m` rounds: every round runs the fixpoint algorithm in the global state
+of the round; if the round changed the global state, the next round starts with the entries of the cache that are
+stable and did not read a part of the global state that changed. Returns the result and the global state of the final
+round. -/
+def rounds (rc : Config A B K V W) (P : A → RComp A B K V B) (n : Nat) (w : W) (a₀ : A) :
+    Nat → (K → V) → (A → Option (Bool × B × List K)) → Option (B × (K → V))
+  | 0, _, _ => none
+  | m + 1, g, q =>
+    match run rc.iter P g n w q a₀ with
+    | none => none
+    | some (b, s) =>
+      let ch := rc.changed g (rc.next g s)
+      if ch.isEmpty then some (b, g) else rounds rc P n w a₀ m (rc.next g s) (startNextRound ch s.cache)
+
+/-- **Soundness of the rounds with a cache that is kept across rounds.** If the rounds return a result, it
+over-approximates the collecting semantics of the initial call for the abstract interpreter in the final global state
+`g`, and `g` is a fixpoint of the rounds. -/
+theorem rounds_sound {C : Type} [CompleteLattice C] (rc : Config A B K V W) (P : A → RComp A B K V B)
+    (S : (K → V) → Semantics A B C) (hprog : ∀ g a, (P a).resolve g = (S g).prog a) (n : Nat) (w : W) (a₀ : A) :
+    ∀ m g q b gf, StableOK P g q → rounds rc P n w a₀ m g q = some (b, gf) →
+      lfp (S gf).eval a₀ ≤ (S gf).γ b ∧ ∃ s : Iter.State A B K W, ∀ x, rc.next gf s x = gf x
+  | 0, _, _, _, _, _, h => by simp [rounds] at h
+  | m + 1, g, q, b, gf, hq, h => by
+    simp only [rounds] at h
+    split at h
+    · contradiction
+    · rename_i b' s hrun
+      split at h
+      · rename_i hempty
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        refine ⟨run_sound P g rc.iter (S g) (hprog g) hq hrun, s, fun x => ?_⟩
+        simp only [List.isEmpty_iff] at hempty
+        exact (rc.changed_ok g (rc.next g s) x (by rw [hempty]; exact List.not_mem_nil)).symm
+      · have hs := (run_ok P g rc.iter hq hrun).2
+        exact rounds_sound rc P S hprog n w a₀ m _ _ b gf
+          (stableOK_startNextRound P (rc.changed_ok g (rc.next g s)) hs) h
+
+/-- The rounds start with an empty cache. -/
+def solve (rc : Config A B K V W) (P : A → RComp A B K V B) (n m : Nat) (w : W) (a₀ : A) (g₀ : K → V) :
+    Option (B × (K → V)) :=
+  rounds rc P n w a₀ m g₀ (fun _ => none)
+
+theorem solve_sound {C : Type} [CompleteLattice C] (rc : Config A B K V W) (P : A → RComp A B K V B)
+    (S : (K → V) → Semantics A B C) (hprog : ∀ g a, (P a).resolve g = (S g).prog a) {n m : Nat} {w : W} {a₀ : A}
+    {g₀ : K → V} {b : B} {gf : K → V} (h : solve rc P n m w a₀ g₀ = some (b, gf)) :
+    lfp (S gf).eval a₀ ≤ (S gf).γ b ∧ ∃ s : Iter.State A B K W, ∀ x, rc.next gf s x = gf x :=
+  rounds_sound rc P S hprog n w a₀ m g₀ _ b gf (fun _ _ _ h => by simp at h) h
+
+end Rounds
+
+/-- info: 'MF.Rounds.rounds_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms MF.Rounds.rounds_sound
+
+/-- info: 'MF.Rounds.solve_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms MF.Rounds.solve_sound
+
+end MF

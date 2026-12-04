@@ -7,8 +7,8 @@ a fixpoint algorithm with a monotone global heap, and proves them sound with the
 > Interpreters*. ICFP 2023. https://doi.org/10.1145/3607863
 
 Build and check all proofs with `lake build` (Lean 4.19.0, no dependencies). There is no `sorry`; the theorems use at
-most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Example.lean`, `Library.lean` and
-`IterationExample.lean`).
+most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Example.lean`, `Library.lean`,
+`IterationExample.lean` and `Rounds.lean`).
 
 | file | content |
 |---|---|
@@ -18,8 +18,9 @@ most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Exa
 | `Library.lean` | the non-iterating combinators of `sturdy.fix` and Section 4, soundness is inflationarity |
 | `Justified.lean` | soundness per call: justified sets of results (`justified_sound`) |
 | `WideningOrder.lean` | soundness up to widening of the call (`⊑↑`), for which `φ_stackWiden` is sound |
-| `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening (`Iter.solve_sound`) |
+| `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening, per-frame stability and reads of a global state (`Iter.solve_sound`, `Iter.run_sound`) |
 | `IterationExample.lean` | runs of the three strategies, with and without stack widening |
+| `Rounds.lean` | rounds with a global state that keep the stable cache entries whose reads did not change (`Rounds.rounds_sound`) |
 | `MonotoneState.lean`, `Algorithm.lean`, `Example.lean` | a fixpoint algorithm with a monotone global heap (below) |
 
 ## The fixpoint combinators of `sturdy.fix`
@@ -107,16 +108,25 @@ semantics to be monotone in the call, `Semantics.callMono`). Post-fixpoints are 
 algorithm: requests are widened by a stack widening operator (`StackWidening`, e.g., `ContextualInStateWidening`);
 recurrent calls (calls on the stack) are added to the SCG (`corecurrentCalls`) and answered with their cache entry
 (`⊥` if none); calls with a stable cache entry are answered with it; all other calls are analyzed in a new frame. When a
-frame is popped and the call recurred, the result is widened into its cache entry, which is marked stable if nothing
-else on the stack recurred and nothing grew. An iteration strategy (`Strategy`) decides whether to analyze the call
+frame is popped and the call recurred, the result is widened into its cache entry, which is marked stable if the
+stability rule (`Stability`) allows it and nothing grew; a frame whose call did not recur stores its result as a stable
+entry (`storeNonrecursiveOutput`). The stability rule `Stability.global` requires that nothing else on the stack
+recurred; `Stability.perFrame` (`Opts.perFrameStability`) only requires that the frame does not depend on a recurrent
+call below it (`deps`: the recurrent calls that the frame and the frames it contains were answered with from the
+cache). The computations read a global state (`RComp.read`); every frame records the parts that it and the frames and
+cache entries it uses read (`reads`, `ReadTracker`), and stores them with its cache entry. A run may start with a cache
+of stable entries (`Iter.run`). An iteration strategy (`Strategy`) decides whether to analyze the call
 again: `innermost` if its cache entry grew, `outermost` if something grew and no recurrent call is left on the stack,
 `topmost` if something grew and the stack is empty.
 
-* **`Iter.solve_sound`**: for *every* iteration strategy, stack widening operator and widening operator for the cache,
-  if the algorithm returns a result, it over-approximates the collecting semantics of the initial call. The proof
+* **`Iter.solve_sound`**, **`Iter.run_sound`**: for *every* iteration strategy, stack widening operator, widening
+  operator for the cache and stability rule that only marks frames stable that do not depend on recurrent calls
+  below them (`Stability.ok`), if the algorithm returns a result, it over-approximates the collecting semantics of the initial call. The proof
   follows the argument of Theorems 5.7 and 5.8: every result carries a justified set relative to the hypotheses that
   the recurrent calls on the stack are answered correctly by their cache entries; a hypothesis is discharged when the
-  call is popped with a result below its cache entry, and none remain when the stack is empty.
+  call is popped with a result below its cache entry, and none remain when the stack is empty. Moreover, every stable
+  cache entry carries a justified set whose computations only read the parts of the global state recorded with the
+  entry (`StableOK`, `Iter.run_ok`), which is what `Rounds.lean` needs.
 * **`Iter.solve_isSome`**: for `innermost`, `outermost` and `topmost`, the algorithm never returns a result that grew
   without being iterated on, so `solve` returns a result whenever the algorithm terminates within its fuel.
 
@@ -125,6 +135,27 @@ Differences to the Scala implementation: the cache only answers requests with st
 dependency tracking, which is not modelled); entries are also marked stable below the topmost call for `topmost`; the
 `looping` flag is saved and restored per frame instead of being global; termination is not formalized (the algorithm
 takes fuel). See the header of `Iteration.lean` for details.
+
+### Rounds with a cache that is kept across rounds (`Rounds.lean`)
+
+`Rounds.rounds` runs the algorithm of `Iteration.lean` in rounds with a global state (`ConstantAnalysis.inRounds`): a
+round runs in the global state of the round; if the round changed the global state, the next round starts with the
+cache entries that are stable and did not read a part that changed (`startNextRound`, `StackedStates.invalidateReads`,
+`Opts.cacheAcrossRounds`).
+
+* **`stableOK_startNextRound`**: the kept entries are justified in the global state of the next round
+  (`justifiedRelR_transfer`: a computation that only reads unchanged parts computes the same in both states).
+* **`Rounds.rounds_sound`**: if the rounds return a result, it over-approximates the collecting semantics of the initial
+  call for the abstract interpreter specialized to the final global state, and the final round does not change the
+  global state. Together with `round_sound` (below), the result is sound for the program.
+* **`RComp.runsRT_unchanged`**: in `sturdy.scala` the global heap grows during a round, so a read sees a value between
+  the heap at the start and at the end of the round. If a part is the same at the start and at the end, every read of
+  it saw this value, so comparing the heap at the start and at the end of a round suffices.
+
+This needs a global state that only grows and that the next round starts with. It does not hold for the global class
+initialization state and static field table of `Opts.globalClassState`, which are reset at the start of every round
+and rebuilt during it: a read early in a round may see a smaller value than later reads of the same round, also in
+the final round. `Opts.globalClassState` is therefore *not* covered by the proofs.
 
 ## A fixpoint algorithm with a monotone global state
 
@@ -209,8 +240,9 @@ final heap must not write anything new: otherwise reads that happened earlier in
   not of the in- and out-states of fixpoint nodes, not of the states of jumps, returns and exceptions, and not of the
   joins of alternative computations. All heap updates of the constant analysis are weak, so the writes of all
   alternatives accumulate in the store, which only grows (the global heap `Hg`).
-* `ConstantAnalysis.inRounds`: every round analyzes the program with fresh fixpoint caches and the heap of the
-  previous round as global heap, until a round does not grow the heap. In the final round, every read sees the final
+* `ConstantAnalysis.inRounds`: every round analyzes the program with the heap of the previous round as global heap
+  (and, with `Opts.cacheAcrossRounds`, the fixpoint cache entries of the previous round that are still valid, see
+  `Rounds.lean`; otherwise fresh fixpoint caches), until a round does not grow the heap. In the final round, every read sees the final
   heap and nothing new is written, so the round is a fixpoint computation for the abstract interpreter specialized to
   the final heap, computed by the existing fixpoint algorithm (`φ_innermost` with stack widening); its result is sound
   by `round_sound`.

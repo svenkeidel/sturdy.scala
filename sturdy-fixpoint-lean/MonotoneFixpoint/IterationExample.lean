@@ -12,7 +12,7 @@ set_option linter.unusedVariables false
 namespace MF.IterationExample
 
 open MF.Example
-open MF.Iter (Strategy StackWidening innermost outermost topmost)
+open MF.Iter (Strategy StackWidening Stability innermost outermost topmost)
 
 /-! ## Mutual recursion: an SCG of two calls -/
 
@@ -38,18 +38,30 @@ def prog : Call → Comp Call Lvl Lvl
   | ⟨2⟩ => .call ⟨1⟩ fun b => .ret (inc b)
   | _ => .ret ⊥
 
-def config (st : Strategy) : Iter.Config Call Lvl Unit := ⟨st, StackWidening.none, UpperBound.join Lvl⟩
+def config (st : Strategy) (sb : Stability Call := Stability.perFrame) : Iter.Config Call Lvl Unit :=
+  ⟨st, StackWidening.none, UpperBound.join Lvl, sb⟩
+
+/-- The programs, without reads of a global state. -/
+def rprog : Call → RComp Call Lvl Unit Unit Lvl := fun a => RComp.ofComp (prog a)
+
+/-- Runs the algorithm without a global state. -/
+def solve (c : Iter.Config Call Lvl Unit) (n : Nat) (a : Call) : Option Lvl := Iter.solve c rprog (fun _ => ()) n () a
 
 /-- info: (some (MF.Example.Lvl.n 3), some (MF.Example.Lvl.n 3), some (MF.Example.Lvl.n 3)) -/
 #guard_msgs in
-#eval (Iter.solve (config innermost) prog 100 () ⟨0⟩, Iter.solve (config outermost) prog 100 () ⟨0⟩,
-  Iter.solve (config topmost) prog 100 () ⟨0⟩)
+#eval (solve (config innermost) 100 ⟨0⟩, solve (config outermost) 100 ⟨0⟩, solve (config topmost) 100 ⟨0⟩)
+
+-- the same results if entries only become stable when no recurrent call is left on the stack
+/-- info: (some (MF.Example.Lvl.n 3), some (MF.Example.Lvl.n 3), some (MF.Example.Lvl.n 3)) -/
+#guard_msgs in
+#eval (solve (config innermost Stability.global) 100 ⟨0⟩, solve (config outermost Stability.global) 100 ⟨0⟩,
+  solve (config topmost Stability.global) 100 ⟨0⟩)
 
 /-- Whatever the collecting semantics, the results are sound (`solve_sound`). -/
 theorem prog_sound {C : Type} [CompleteLattice C] (S : Semantics Call Lvl C) (hS : S.prog = prog) (st : Strategy)
-    (b : Lvl) (h : Iter.solve (config st) prog 100 () ⟨0⟩ = some b) : lfp S.eval ⟨0⟩ ≤ S.γ b := by
-  rw [← hS] at h
-  exact Iter.solve_sound S (config st) 100 () ⟨0⟩ b h
+    (sb : Stability Call) (b : Lvl) (h : solve (config st sb) 100 ⟨0⟩ = some b) : lfp S.eval ⟨0⟩ ≤ S.γ b :=
+  Iter.solve_sound rprog (fun _ => ()) (config st sb) S (fun a => by rw [hS]; exact RComp.resolve_ofComp _ _)
+    100 () ⟨0⟩ b h
 
 /-! ## An infinite call chain: stack widening (Condition 2)
 
@@ -72,15 +84,19 @@ def widenTop : StackWidening Lvl Unit where
     · exact le_refl a
     · exact le_top a
 
-def chainConfig (st : Strategy) (sw : StackWidening Lvl Unit) : Iter.Config Lvl Lvl Unit := ⟨st, sw, UpperBound.join Lvl⟩
+def chainConfig (st : Strategy) (sw : StackWidening Lvl Unit) : Iter.Config Lvl Lvl Unit :=
+  ⟨st, sw, UpperBound.join Lvl, Stability.perFrame⟩
+
+def solveChain (c : Iter.Config Lvl Lvl Unit) (a : Lvl) : Option Lvl :=
+  Iter.solve c (fun a => (RComp.ofComp (chain a) : RComp Lvl Lvl Unit Unit Lvl)) (fun _ => ()) 100 () a
 
 -- Without stack widening, the algorithm runs out of fuel; with stack widening, it terminates.
 /-- info: (none, some (MF.Example.Lvl.n 1), some (MF.Example.Lvl.n 1), some (MF.Example.Lvl.n 1)) -/
 #guard_msgs in
-#eval (Iter.solve (chainConfig innermost StackWidening.none) chain 100 () (.n 0),
-  Iter.solve (chainConfig innermost widenTop) chain 100 () (.n 0),
-  Iter.solve (chainConfig outermost widenTop) chain 100 () (.n 0),
-  Iter.solve (chainConfig topmost widenTop) chain 100 () (.n 0))
+#eval (solveChain (chainConfig innermost StackWidening.none) (.n 0),
+  solveChain (chainConfig innermost widenTop) (.n 0),
+  solveChain (chainConfig outermost widenTop) (.n 0),
+  solveChain (chainConfig topmost widenTop) (.n 0))
 
 end MF.IterationExample
 
