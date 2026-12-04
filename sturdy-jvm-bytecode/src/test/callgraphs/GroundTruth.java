@@ -13,7 +13,12 @@ import java.util.zip.GZIPInputStream;
 // tree callTree. Output (TSV): caller, pc, callee, and for edges that pass through internal frames the kind of the
 // frame that calls the callee (see kind).
 //
-// Usage: java GroundTruth.java <callgraph.json.gz> <out.tsv>
+// With a regular expression for the application classes (and a second output file), it also writes for every edge from
+// a library method to an application method the nearest call site in an application method on the same calling
+// context (the call site whose call into the library led to the callback; "-" if there is none). Default-package
+// classes count as application classes.
+//
+// Usage: java GroundTruth.java <callgraph.json.gz> <out.tsv> [<application regex> <owners.tsv>]
 public class GroundTruth {
     // internal frames of the JVM: lambda proxies, hidden classes of lambda forms, and the holders of the
     // pregenerated lambda forms and the signature-polymorphic methods of MethodHandle
@@ -188,6 +193,11 @@ public class GroundTruth {
         // pass 2: the tree. stack of nodes: the call site of the node and the effective call site of the calls
         // into the method of the node (null for roots)
         Set<String> out = new HashSet<>();
+        Set<String> owners = new HashSet<>();
+        java.util.regex.Pattern appPattern = args.length > 3 ? java.util.regex.Pattern.compile(args[2]) : null;
+        Map<String, Boolean> appCache = new HashMap<>();
+        java.util.function.Predicate<Meth> app = m -> appCache.computeIfAbsent(m.cls(), c ->
+            appPattern != null && (appPattern.matcher(c).matches() || (!c.contains(".") && !internalClass(c))));
         try (Reader r = open(args[0])) {
             Lexer lx = new Lexer(r);
             lx.expect('{');
@@ -197,7 +207,8 @@ public class GroundTruth {
                 lx.expect(':');
                 if (!key.equals("callTree")) { lx.value(false); }
                 else {
-                    ArrayDeque<String[]> stack = new ArrayDeque<>(); // {siteId, effective call site "caller\tpc" or null}
+                    // {siteId, effective call site "caller\tpc" or null, nearest application call site or null}
+                    ArrayDeque<String[]> stack = new ArrayDeque<>();
                     lx.expect('{');
                     int c = lx.next();
                     while (true) {
@@ -206,7 +217,7 @@ public class GroundTruth {
                             lx.expect(':');
                             lx.expect('{');
                             String[] parent = stack.peek();
-                            String eff = null;
+                            String eff = null, anc = null;
                             Site q = sites.get(id);
                             if (parent != null && q != null) {
                                 Site p = sites.get(parent[0]);
@@ -214,9 +225,18 @@ public class GroundTruth {
                                 Meth mq = methods.get(q.method());
                                 boolean inlined = internal(mp);
                                 eff = inlined ? parent[1] : mp.text() + "\t" + p.pc();
-                                if (eff != null && !internal(mq)) out.add(eff + "\t" + mq.text() + "\t" + (inlined ? kind(mp) : ""));
+                                anc = appPattern != null && app.test(mp) ? mp.text() + "\t" + p.pc() : parent[2];
+                                if (eff != null && !internal(mq)) {
+                                    String kind = inlined ? kind(mp) : "";
+                                    out.add(eff + "\t" + mq.text() + "\t" + kind);
+                                    // the owner of an edge from a library method into the application
+                                    if (appPattern != null && app.test(mq) && !app.test(methods.get(sites.get(parent[0]).method()))
+                                            && !(inlined && eff.equals(parent[2]))) {
+                                        owners.add((parent[2] == null ? "-\t-" : parent[2]) + "\t" + eff + "\t" + mq.text() + "\t" + kind);
+                                    }
+                                }
                             }
-                            stack.push(new String[]{id, eff});
+                            stack.push(new String[]{id, eff, anc});
                             c = lx.next();
                             continue;
                         } else if (c == '}') {
@@ -241,6 +261,11 @@ public class GroundTruth {
         try (PrintWriter w = new PrintWriter(new BufferedWriter(new FileWriter(args[1])))) {
             for (var e : edges.entrySet()) w.println(e.getKey() + "\t" + e.getValue());
         }
-        System.err.println(args[0] + ": " + edges.size() + " edges");
+        if (appPattern != null) {
+            try (PrintWriter w = new PrintWriter(new BufferedWriter(new FileWriter(args[3])))) {
+                for (String o : new TreeSet<>(owners)) w.println(o);
+            }
+        }
+        System.err.println(args[0] + ": " + edges.size() + " edges, " + owners.size() + " owners");
     }
 }

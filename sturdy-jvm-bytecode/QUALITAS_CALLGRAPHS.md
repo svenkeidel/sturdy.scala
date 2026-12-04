@@ -149,7 +149,7 @@ Requirements: the LFS files of `src/test/resources/qualitas`, a JDK 25 and a JDK
 
 ```bash
 # export the test classpath once (then run the projects with plain java, in parallel if you like)
-sbt "project sturdy-jvm-bytecode" "export Test/fullClasspath" | tail -1 > cp.txt
+sbt "project sturdy_jvm_bytecode" "export Test/fullClasspath" | tail -1 > cp.txt
 ```
 
 ```bash

@@ -3,6 +3,8 @@ package sturdy.language.bytecode
 import org.opalj.br.analyses.Project
 import org.opalj.br.analyses.Project.JavaClassFileReader
 import org.opalj.br.{ClassFile, ClassType, Method, MethodDescriptor}
+import org.opalj.br.instructions.{INVOKESTATIC, Instruction, MethodInvocationInstruction}
+import sturdy.data.JOptionC
 import sturdy.effect.SturdyThrowable
 import sturdy.effect.except.AbstractSturdyException
 import sturdy.language.bytecode.abstractions.Site
@@ -114,6 +116,30 @@ object QualitasCallGraphs:
     override def roundsFinished(): Unit =
       logs.valuesIterator.foreach(edges ++= _)
 
+    // diagnostics for the false negatives (all rounds): the instructions the analysis evaluated, and at invoke
+    // instructions with a receiver what the analysis knows about it (see Receiver)
+    val visited = mutable.HashMap[Method, mutable.BitSet]()
+    val receivers = mutable.HashMap[(Method, Int), Receiver]()
+
+    override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
+      if mth != null then
+        visited.getOrElseUpdate(mth, mutable.BitSet()) += pc
+        inst match
+          case i: MethodInvocationInstruction if !i.isInstanceOf[INVOKESTATIC] =>
+            val r = receivers.getOrElseUpdate((mth, pc), Receiver(s"${i.declaringClass.toJava}.${i.name}${i.methodDescriptor.toJVMDescriptor}"))
+            stack.peekN(i.methodDescriptor.parametersCount + 1) match
+              case JOptionC.Some(vs) => vs.last match
+                case ConstantAnalysis.Value.ReferenceValue(ref) =>
+                  r.unknown ||= ref.unknown
+                  r.maybeNull ||= ref.maybeNull
+                  r.onlyNull ||= ref.objects.isEmpty && ref.arrays.isEmpty && !ref.unknown
+                  r.objects = r.objects max ref.objects.size
+                  r.views ||= ref.objects.exists(ConstantAnalysis.isLibraryView)
+                case _ => r.unknown = true
+              case _ => ()
+          case _ => ()
+      super.eval(inst, mth, pc)
+
     override def invoke(mth: Method, args: Seq[ConstantAnalysis.Value])(using site: Site)(using Fixed): ConstantAnalysis.Value =
       site match
         case Site.Instruction(caller, pc) if caller != null =>
@@ -122,6 +148,11 @@ object QualitasCallGraphs:
           allEdges += e
         case _ => ()
       super.invoke(mth, args)
+
+  // the receivers that an invoke instruction saw: unknown (not analyzed objects), possibly null, only null, the
+  // maximum number of abstract objects, and views of library models
+  class Receiver(val declared: String, var unknown: Boolean = false, var maybeNull: Boolean = false,
+                 var onlyNull: Boolean = false, var objects: Int = 0, var views: Boolean = false)
 
   enum Status:
     case Completed(rounds: Int)
@@ -190,12 +221,15 @@ object QualitasCallGraphs:
       val main = proj.classFile(ClassType(conf.main.replace('.', '/'))).flatMap(_.findMethod("main", MethodDescriptor("([Ljava/lang/String;)V")))
         .getOrElse(sys.error(s"no main method in ${conf.main}"))
       // only the edges and the outcome outlive the analysis (its state may fill the heap)
-      val (status, millis, outcome, edges) =
+      val (status, millis, outcome, edges, visited, receivers) =
         val (status, interp, millis) = analyze(proj, main)
         val edges = interp.map(i => status match
           case Status.Completed(_) => i.edges
           case _ => i.allEdges).getOrElse(mutable.HashSet()).toArray
-        (status, millis, interp.map(_.outcome).getOrElse(""), edges)
+        val visited = interp.toSeq.flatMap(_.visited.toSeq.map((m, pcs) => (show(m), pcs.mkString(","))))
+        val receivers = interp.toSeq.flatMap(_.receivers.toSeq.map { case ((m, pc), r) =>
+          Seq(show(m), pc, r.declared, r.unknown, r.maybeNull, r.onlyNull, r.objects, r.views).mkString("\t") })
+        (status, millis, interp.map(_.outcome).getOrElse(""), edges, visited, receivers)
       println(s"[$p] $status after $millis ms: $outcome")
       val w = PrintWriter(File(out, s"$p.edges.tsv"))
       try
@@ -204,6 +238,14 @@ object QualitasCallGraphs:
         for (caller, pc, callee, abs) <- edges.toSeq.map(e => (show(e._1), e._2, show(e._3), e._3.isAbstract)).distinct.sorted do
           w.println(s"$caller\t$pc\t$callee\t${if abs then "abstract" else ""}")
       finally w.close()
+      val vw = PrintWriter(File(out, s"$p.visited.tsv"))
+      try for (m, pcs) <- visited.sorted do vw.println(s"$m\t$pcs")
+      finally vw.close()
+      val rw = PrintWriter(File(out, s"$p.receivers.tsv"))
+      try
+        rw.println("caller\tpc\tdeclared\tunknown\tmaybeNull\tonlyNull\tobjects\tviews")
+        receivers.sorted.foreach(rw.println)
+      finally rw.close()
       val pw = PrintWriter(File(out, s"$p.meta.tsv"))
       try
         pw.println(s"status\t$status")
