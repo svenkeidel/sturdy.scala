@@ -1,6 +1,6 @@
 package sturdy.language.bytecode
 
-import org.opalj.br.{ClassType, Method}
+import org.opalj.br.{ClassType, Method, MethodDescriptor}
 import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.CFailureException
@@ -63,6 +63,25 @@ class JDKModelsTest extends AnyFunSuite:
           case None => fail(s"the concrete interpreter returns $concrete, but the analysis determines that the method never returns")
           case Some(r) => assert(NjrTests.contains(interp, concrete, r), s"the concrete interpreter returns $concrete, the analysis $r")
         info(s"concrete: $concrete, abstract: $abstractResult")
+
+  // the dispatch is shared: each JDK method has at most one operation, and each method of an interface names a method
+  // of the JDK (a misspelled descriptor would leave the method without a model)
+  test("the interfaces of the models cover disjoint sets of methods of the JDK"):
+    val natives = ConcreteInterpreter.Instance(project, Map()).natives
+    val interfaces = Seq("JDKModels" -> natives, "ReflectionModels" -> natives.reflection,
+      "UnsafeModels" -> natives.unsafe, "VarHandleModels" -> natives.varHandles)
+    for (n1, i1) <- interfaces; (n2, i2) <- interfaces if n1 < n2 do
+      val shared = i1.modeledMethods intersect i2.modeledMethods
+      assert(shared.isEmpty, s"$n1 and $n2 share operations for ${shared.mkString(", ")}")
+    def exists(key: String): Boolean =
+      val paren = key.indexOf('(')
+      val dot = key.lastIndexOf('.', paren)
+      project.classFile(ClassType(key.take(dot))).exists(_.findMethod(key.substring(dot + 1, paren), MethodDescriptor(key.drop(paren))).isDefined)
+    // the models of methods that only some versions of the JDK have (JDK 25)
+    val versionSpecific = Set("jdk/internal/misc/CDS.getCDSConfigStatus()I", "jdk/xml/internal/JdkXmlConfig.loadConfig(Z)V")
+    for (name, i) <- interfaces do
+      val missing = i.modeledMethods.filterNot(k => exists(k) || versionSpecific.contains(k))
+      assert(missing.isEmpty, s"$name has operations for methods that are not in the JDK: ${missing.toSeq.sorted.mkString(", ")}")
 
   for m <- targets do
     test(s"concrete interpreter agrees with the JVM on ${m.name}"):

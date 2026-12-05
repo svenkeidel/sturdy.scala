@@ -12,7 +12,9 @@ import scala.collection.mutable
 // (Keidel, Poulsen, Erdweg, ICFP 2018): the interface has one operation for each modeled JDK method, and both model
 // classes implement the operations on their values. The dispatch from a method to its operation (invoke) is shared,
 // so the soundness of the models decomposes into one soundness lemma per operation: the operation of the analysis
-// approximates the operation of the concrete interpreter.
+// approximates the operation of the concrete interpreter. The reflection API, Unsafe and VarHandle have interfaces of
+// their own (ReflectionModels, UnsafeModels and VarHandleModels) with the same dispatch (MethodModels); the four
+// interfaces cover disjoint sets of methods, so that each JDK method has at most one operation.
 //
 // The result of an operation is the result of the method, or None if the instance does not model the method on its
 // arguments: then the method has its own semantics in that instance, i.e., the concrete interpreter executes its
@@ -27,14 +29,13 @@ import scala.collection.mutable
 // DocumentBuilder.parse); overloads with a different number of parameters are overloads of the operation. A method of
 // an interface or of a superclass in the JDK (e.g., Collection.add) has one operation for all of its implementations
 // in the JDK.
-abstract class JDKModels[V](modelProject: Project[URL]):
-  import JDKModels.Fixed
+abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](modelProject):
+  import MethodModels.*
 
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.Object
 
   def objectHashCode(obj: V)(using Site, Fixed): Option[V] = None
-  def objectGetClass(obj: V)(using Site, Fixed): Option[V] = None
   def objectClone(obj: V)(using Site, Fixed): Option[V] = None
   def objectNotify(obj: V)(using Site, Fixed): Option[V] = None
   def objectNotifyAll(obj: V)(using Site, Fixed): Option[V] = None
@@ -83,25 +84,6 @@ abstract class JDKModels[V](modelProject: Project[URL]):
   def phantomReferenceRefersTo0(reference: V, obj: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
-  // java.lang.Class, java.lang.reflect.Array
-
-  def classDesiredAssertionStatus0(cls: V)(using Site, Fixed): Option[V] = None
-  def classGetPrimitiveClass(name: V)(using Site, Fixed): Option[V] = None
-  def classIsArray(cls: V)(using Site, Fixed): Option[V] = None
-  def classIsPrimitive(cls: V)(using Site, Fixed): Option[V] = None
-  def classIsInterface(cls: V)(using Site, Fixed): Option[V] = None
-  def classIsHidden(cls: V)(using Site, Fixed): Option[V] = None
-  def classIsInstance(cls: V, obj: V)(using Site, Fixed): Option[V] = None
-  def classIsAssignableFrom(cls: V, other: V)(using Site, Fixed): Option[V] = None
-  def classGetSuperclass(cls: V)(using Site, Fixed): Option[V] = None
-  def classGetModifiers(cls: V)(using Site, Fixed): Option[V] = None
-  def classInitClassName(cls: V)(using Site, Fixed): Option[V] = None
-  def classGetSimpleName(cls: V)(using Site, Fixed): Option[V] = None
-  def classGetEnumConstantsShared(cls: V)(using Site, Fixed): Option[V] = None
-  def arrayNewArray(componentType: V, length: V)(using Site, Fixed): Option[V] = None
-  def arrayGetLength(array: V)(using Site, Fixed): Option[V] = None
-
-  // -------------------------------------------------------------------------------------------------------------
   // numbers and strings
 
   def floatFloatToRawIntBits(f: V)(using Site, Fixed): Option[V] = None
@@ -139,13 +121,9 @@ abstract class JDKModels[V](modelProject: Project[URL]):
   def printStreamFlush(out: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
-  // method handles and reflection
+  // method handles (the var handles are in VarHandleModels)
 
-  def reflectionGetCallerClass()(using Site, Fixed): Option[V] = None
   def methodHandlesLookup()(using Site, Fixed): Option[V] = None
-  def methodHandlesArrayElementVarHandle(arrayClass: V)(using Site, Fixed): Option[V] = None
-  def lookupFindVarHandle(lookup: V, declaringClass: V, name: V, fieldType: V)(using Site, Fixed): Option[V] = None
-  def lookupFindStaticVarHandle(lookup: V, declaringClass: V, name: V, fieldType: V)(using Site, Fixed): Option[V] = None
   def methodHandleInvokeWithArguments(handle: V, arguments: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
@@ -444,41 +422,24 @@ abstract class JDKModels[V](modelProject: Project[URL]):
   // -------------------------------------------------------------------------------------------------------------
   // the shared dispatch from JDK methods to operations
 
-  // the model of the method on the arguments (the receiver first), None if the method has its own semantics
-  def invoke(mth: Method, args: Seq[V])(using Site, Fixed): Option[V] =
-    resolved.getOrElseUpdate(mth, resolve(mth)) match
-      case Some(op) => op(args)
-      case None => None
+  override def modeledMethods: Set[String] = methodOps.keySet ++ stackOps.keySet
 
-  private type Op = Seq[V] => (Site, Fixed) ?=> Option[V]
-
-  private val resolved = mutable.HashMap[Method, Option[Op]]()
-
-  private def isSubtype(sub: ClassType, sup: ClassType): Boolean = modelProject.classHierarchy.isSubtypeOf(sub, sup)
-
-  private def resolve(mth: Method): Option[Op] =
+  override protected def resolve(mth: Method): Option[Op] =
     val cls = mth.classFile.thisType
     val key = (mth.name, mth.descriptor.toJVMDescriptor)
-    val fullKey = s"${cls.fqn}.${key._1}${key._2}"
+    val fullKey = MethodModels.key(mth)
     methodOps.get(fullKey).orElse(stackOps.get(fullKey))
       .orElse(Option.when(mth.isNative && key == ("registerNatives", "()V"))(_ => registerNatives(cls)))
       .orElse:
         // the methods of the classes of the JDK that implement or extend the interfaces and classes of the families
         if mth.isStatic || !modelProject.isLibraryType(cls) then None
-        else families.iterator.filter(f => f.types.exists(isSubtype(cls, _))).flatMap(_.ops.get(key)).nextOption()
+        else families.iterator.filter(f => f.types.exists(isLibrarySubtype(cls, _))).flatMap(_.ops.get(key)).nextOption()
 
-  private def op(key: String)(f: Op): (String, Op) = key -> f
-  private def op(name: String, desc: String)(f: Op): ((String, String), Op) = (name, desc) -> f
-
-  private val Obj = "Ljava/lang/Object;"
-  private val Str = "Ljava/lang/String;"
-  private val Cls = "Ljava/lang/Class;"
   private val Coll = "Ljava/util/Collection;"
 
   // the methods of a class or interface of the JDK, by their declaring class, name and descriptor
-  private lazy val methodOps: Map[String, Op] = Map(
+  protected lazy val methodOps: Map[String, Op] = Map(
     op(s"java/lang/Object.hashCode()I")(a => objectHashCode(a(0))),
-    op(s"java/lang/Object.getClass()$Cls")(a => objectGetClass(a(0))),
     op(s"java/lang/Object.clone()$Obj")(a => objectClone(a(0))),
     op(s"java/lang/Object.notify()V")(a => objectNotify(a(0))),
     op(s"java/lang/Object.notifyAll()V")(a => objectNotifyAll(a(0))),
@@ -507,21 +468,6 @@ abstract class JDKModels[V](modelProject: Project[URL]):
     op(s"java/lang/ref/Reference.clear0()V")(a => referenceClear0(a(0))),
     op(s"java/lang/ref/PhantomReference.refersTo0($Obj)Z")(a => phantomReferenceRefersTo0(a(0), a(1))),
 
-    op(s"java/lang/Class.desiredAssertionStatus0($Cls)Z")(a => classDesiredAssertionStatus0(a(0))),
-    op(s"java/lang/Class.getPrimitiveClass($Str)$Cls")(a => classGetPrimitiveClass(a(0))),
-    op(s"java/lang/Class.isArray()Z")(a => classIsArray(a(0))),
-    op(s"java/lang/Class.isPrimitive()Z")(a => classIsPrimitive(a(0))),
-    op(s"java/lang/Class.isInterface()Z")(a => classIsInterface(a(0))),
-    op(s"java/lang/Class.isHidden()Z")(a => classIsHidden(a(0))),
-    op(s"java/lang/Class.isInstance($Obj)Z")(a => classIsInstance(a(0), a(1))),
-    op(s"java/lang/Class.isAssignableFrom($Cls)Z")(a => classIsAssignableFrom(a(0), a(1))),
-    op(s"java/lang/Class.getSuperclass()$Cls")(a => classGetSuperclass(a(0))),
-    op(s"java/lang/Class.getModifiers()I")(a => classGetModifiers(a(0))),
-    op(s"java/lang/Class.initClassName()$Str")(a => classInitClassName(a(0))),
-    op(s"java/lang/Class.getSimpleName()$Str")(a => classGetSimpleName(a(0))),
-    op(s"java/lang/Class.getEnumConstantsShared()[$Obj")(a => classGetEnumConstantsShared(a(0))),
-    op(s"java/lang/reflect/Array.newArray(${Cls}I)$Obj")(a => arrayNewArray(a(0), a(1))),
-    op(s"java/lang/reflect/Array.getLength($Obj)I")(a => arrayGetLength(a(0))),
 
     op(s"java/lang/Float.floatToRawIntBits(F)I")(a => floatFloatToRawIntBits(a(0))),
     op(s"java/lang/Float.intBitsToFloat(I)F")(a => floatIntBitsToFloat(a(0))),
@@ -554,11 +500,7 @@ abstract class JDKModels[V](modelProject: Project[URL]):
     op(s"java/io/PrintStream.write(I)V")(a => printStreamWrite(a(0), a(1))),
     op(s"java/io/PrintStream.flush()V")(a => printStreamFlush(a(0))),
 
-    op(s"jdk/internal/reflect/Reflection.getCallerClass()$Cls")(_ => reflectionGetCallerClass()),
     op(s"java/lang/invoke/MethodHandles.lookup()Ljava/lang/invoke/MethodHandles$$Lookup;")(_ => methodHandlesLookup()),
-    op(s"java/lang/invoke/MethodHandles.arrayElementVarHandle($Cls)Ljava/lang/invoke/VarHandle;")(a => methodHandlesArrayElementVarHandle(a(0))),
-    op(s"java/lang/invoke/MethodHandles$$Lookup.findVarHandle($Cls$Str$Cls)Ljava/lang/invoke/VarHandle;")(a => lookupFindVarHandle(a(0), a(1), a(2), a(3))),
-    op(s"java/lang/invoke/MethodHandles$$Lookup.findStaticVarHandle($Cls$Str$Cls)Ljava/lang/invoke/VarHandle;")(a => lookupFindStaticVarHandle(a(0), a(1), a(2), a(3))),
     op(s"java/lang/invoke/MethodHandle.invokeWithArguments([$Obj)$Obj")(a => methodHandleInvokeWithArguments(a(0), a(1))),
 
     op(s"jdk/internal/misc/CDS.isDumpingClassList0()Z")(_ => cdsIsDumpingClassList0()),
@@ -853,4 +795,4 @@ abstract class JDKModels[V](modelProject: Project[URL]):
     op("<init>", "(ILjava/util/Comparator;)V")(a => containerInitComparator(a(0), a(1), a(2))))
 
 object JDKModels:
-  type Fixed = FixIn => FixOut
+  type Fixed = MethodModels.Fixed

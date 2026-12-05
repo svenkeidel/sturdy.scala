@@ -18,8 +18,9 @@ import scala.collection.mutable
 // The JDK class library is interpreted from its bytecode. However, native methods have no bytecode, and parts of the
 // JDK are initialized by the VM during startup (System.initPhase1-3), which the interpreter does not execute.
 // This class provides the semantics of these methods. The other operations of the interface have their default
-// (None): the interpreter executes the bytecode of the method. The natives of Unsafe, VarHandle and of the reflection
-// API are modeled by UnsafeModel, VarHandleModel and ReflectionModel, which are not part of the interface.
+// (None): the interpreter executes the bytecode of the method. The reflection API, Unsafe and VarHandle have their own
+// interfaces (generic.ReflectionModels, UnsafeModels and VarHandleModels), which ReflectionModel, UnsafeModel and
+// VarHandleModel implement for the concrete interpreter; this class dispatches to them.
 class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKModels[Value](interp.project):
   import interp.{*, given}
 
@@ -34,11 +35,10 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
 
   private val identityHashes = mutable.Map[Any, Int]()
 
-  private val simpleNames = mutable.Map[Type, Value]()
-
-  private lazy val unsafe = UnsafeModel(this)
-  private lazy val varHandles = VarHandleModel(this)
-  private lazy val reflection = ReflectionModel(this)
+  // the concrete instances of the interfaces of the models of the reflection API, Unsafe and VarHandle
+  lazy val reflection: ReflectionModel = ReflectionModel(this)
+  lazy val unsafe: UnsafeModel = UnsafeModel(this)
+  lazy val varHandles: VarHandleModel = VarHandleModel(this)
 
   def void: Value = Value.Void
 
@@ -164,13 +164,10 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   // the initialization of the method handle infrastructure requires large parts of the VM.
   val modeledClasses: Set[String] = Set("java/lang/invoke/MethodHandles", "java/lang/invoke/MethodHandles$Lookup", "java/lang/invoke/VarHandle")
 
-  // the operations of the interface (generic.JDKModels), then the natives of Unsafe, VarHandle and reflection
+  // the operations of the interfaces generic.JDKModels, ReflectionModels, UnsafeModels and VarHandleModels, which
+  // cover disjoint sets of methods
   override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
-    super.invoke(mth, args).orElse:
-      val cls = mth.classFile.thisType.fqn
-      if mth.isNative && cls == "jdk/internal/misc/Unsafe" then unsafe.invoke(mth, args)
-      else if cls == "java/lang/invoke/VarHandle" then varHandles.invoke(mth, args)
-      else reflection.invoke(mth, args)
+    super.invoke(mth, args).orElse(reflection.invoke(mth, args)).orElse(unsafe.invoke(mth, args)).orElse(varHandles.invoke(mth, args))
 
   // System.out.print*/println* write to the output buffers of the interpreter, other print streams execute their
   // bytecode
@@ -410,7 +407,6 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
 
   // java.lang.Object
   override def objectHashCode(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(identityHash(obj)))
-  override def objectGetClass(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classObject(typeOf(obj)))
   override def objectClone(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(cloneValue(obj))
   override def objectNotify(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   override def objectNotifyAll(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
@@ -442,56 +438,6 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def referenceClear0(reference: Value)(using site: Site, fixed: Fixed): Option[Value] =
     writeField(reference, ReferenceReferent, nullValue)
     Some(void)
-
-  // java.lang.Class, java.lang.reflect.Array
-  override def classDesiredAssertionStatus0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
-  override def classGetPrimitiveClass(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classObject(primitiveType(hostString(name))))
-  override def classIsArray(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(classType(cls).isArrayType))
-  override def classIsPrimitive(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(bool(classType(cls).isBaseType || classType(cls).isVoidType))
-  override def classIsInterface(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(bool(classFileOf(classType(cls)).exists(_.isInterfaceDeclaration)))
-  override def classIsHidden(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
-  override def classIsInstance(cls: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(bool(!isNull(obj) && isSubtype(typeOf(obj), classType(cls))))
-  override def classIsAssignableFrom(cls: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    if isNull(other) then throwNPE
-    Some(bool(isSubtype(classType(other), classType(cls))))
-  override def classGetSuperclass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
-    case _: ArrayType => classObject(ClassType.Object)
-    case ct: ClassType =>
-      classFileOf(ct).filterNot(_.isInterfaceDeclaration).flatMap(_.superclassType).map(classObject(_)).getOrElse(nullValue)
-    case _ => nullValue)
-  override def classGetModifiers(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
-    case ct: ClassType => Value.Int32(classFileOf(ct).map(sturdy.language.bytecode.generic.ReflectionLookup.classModifiers).getOrElse(0))
-    // arrays and primitive types are public, final and abstract
-    case _ => Value.Int32(0x1 | 0x10 | 0x400))
-  override def classInitClassName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    val name = makeStringObj(javaName(classType(cls)))
-    writeField(cls, FieldIdent.ClassName, name)
-    Some(name)
-  // getSimpleName relies on reflection data, which requires much of the VM. The JVM caches the simple name. It is only
-  // interned if it is the name of the class (a top-level class in the unnamed package), since it is computed as a
-  // substring of the name otherwise
-  override def classGetSimpleName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    val t = classType(cls)
-    val name = simpleName(t)
-    Some(if name == javaName(t) then makeStringObj(name) else simpleNames.getOrElseUpdate(t, newString(name)))
-  // used by Enum.valueOf, normally implemented with reflection
-  override def classGetEnumConstantsShared(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
-    case ct: ClassType if classFileOf(ct).exists(_.isEnumDeclaration) => invokeStatic(ct, "values", s"()[L${ct.fqn};", Seq())
-    case _ => nullValue)
-  override def arrayNewArray(componentType: Value, length: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    val n = int(length)
-    if n < 0 then throwClass(site)(ClassType.NegativeArraySizeException)
-    Some(classType(componentType) match
-      case VoidType => throwClass(site)(ClassType("java/lang/IllegalArgumentException"))
-      case ft: FieldType => createArray(Value.Int32(n), ft)
-      case t => throw IllegalStateException(s"unexpected component type $t"))
-  override def arrayGetLength(array: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(ref(array) match
-    case RefValue.Array(_, _, _, size) => Value.Int32(size)
-    case RefValue.Null => throwNPE
-    case _ => throwClass(site)(ClassType("java/lang/IllegalArgumentException")))
 
   // bit-level conversions of floating point numbers, strings
   override def floatFloatToRawIntBits(f: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(java.lang.Float.floatToRawIntBits(f.asFloat32)))
@@ -534,18 +480,9 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def printStreamFlush(out: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Option.when(sysOut.contains(out) || sysErr.contains(out))(void)
 
-  // method handles and reflection
-  override def reflectionGetCallerClass()(using site: Site, fixed: Fixed): Option[Value] =
-    // the top of the call stack is getCallerClass itself, followed by the caller-sensitive method and its caller
-    Some(interp.callStack.lift(2).map(m => classObject(m.classFile.thisType)).getOrElse(nullValue))
+  // method handles
   override def methodHandlesLookup()(using site: Site, fixed: Fixed): Option[Value] =
     Some(createObject(ClassType("java/lang/invoke/MethodHandles$Lookup")))
-  override def methodHandlesArrayElementVarHandle(arrayClass: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(varHandles.arrayHandle(arrayClass))
-  override def lookupFindVarHandle(lookup: Value, declaringClass: Value, name: Value, fieldType: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(varHandles.fieldHandle(name, fieldType, isStatic = false))
-  override def lookupFindStaticVarHandle(lookup: Value, declaringClass: Value, name: Value, fieldType: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(varHandles.fieldHandle(name, fieldType, isStatic = true))
   override def methodHandleInvokeWithArguments(handle: Value, arguments: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(invokeMethodHandle(handle, arrayElements(arguments)))
 

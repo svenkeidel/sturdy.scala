@@ -162,8 +162,9 @@ methods by class, name and descriptor and models:
   `Class` natives used by the JDK (`isArray`, `isInstance`, `getSuperclass`, `getName`, `getSimpleName`,
   `getEnumConstantsShared`, ...), `reflect.Array.newArray`, `Reflection.getCallerClass` (for the reflection API, see
   section 12);
-* `jdk.internal.misc.Unsafe` field/array access with artificial offsets (`UnsafeModel`), `VarHandle`s for fields and
-  array elements (`VarHandleModel`), `MethodHandles.lookup`;
+* `jdk.internal.misc.Unsafe` field/array access with artificial offsets (`UnsafeModel`, the concrete instance of
+  `generic.UnsafeModels`), `VarHandle`s for fields and array elements (`VarHandleModel`, of `generic.VarHandleModels`),
+  `MethodHandles.lookup`;
 * `StrictMath` (delegated to the host JVM), float/double bit conversions, `CDS`, `VM`, `SharedSecrets`,
   `ArraysSupport.vectorizedMismatch`, `Thread.currentThread`.
 
@@ -278,7 +279,8 @@ with method handles. The constant analysis treated all of it as opaque library c
 `invoke` returned unknown values, and a reflective call neither executed the invoked method nor had its side effects
 or exceptions; every `ldc` of a class allocated a separate abstract object, so class literals could not be compared.
 
-**Added (concrete interpreter):** `ReflectionModel` (called from `ConcreteJDKModels`) models the most common operations:
+**Added (concrete interpreter):** `ReflectionModel` (the concrete instance of the interface `generic.ReflectionModels`,
+called from `ConcreteJDKModels`) models the most common operations:
 * class lookup: `Class.forName0` (all variants of `forName`: binary names and array descriptors, initialization on
   request, `ClassNotFoundException`), `getInterfaces`, `getDeclaredClasses`, `getDeclaringClass0`,
   `getEnclosingMethod0`; `Class.getModifiers` now uses the flags of the `InnerClasses` attribute for member classes;
@@ -302,7 +304,8 @@ from these fields. `getSimpleName` is now cached per class and only interned for
 package (as on HotSpot, where it is a substring of the name). Annotations, generic signatures and the module system
 (`InaccessibleObjectException`) are not modeled.
 
-**Added (constant analysis):** `analyses/ReflectionModel` models the same operations abstractly:
+**Added (constant analysis):** `analyses/ReflectionModel` (the abstract instance of `generic.ReflectionModels`, one
+operation per JDK method like `generic.JDKModels`) models the same operations abstractly:
 * every type has a single abstract class object (`Site.ClassObject`), which is the result of class literals,
   `getClass`, `Class.forName` with a known name and the `TYPE` fields of the wrapper classes (`int.class`). Comparisons
   of class objects are decided, and `getName`, `getSimpleName`, `isInstance`, `isAssignableFrom`, `isInterface`,

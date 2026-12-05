@@ -4,15 +4,18 @@ import org.opalj.br.*
 import sturdy.data.noJoin
 import sturdy.language.bytecode.ConcreteInterpreter.{RefValue, Value}
 import sturdy.language.bytecode.abstractions.{FieldIdent, Site}
+import sturdy.language.bytecode.generic.UnsafeModels
+import sturdy.language.bytecode.generic.MethodModels.Fixed
 
 import scala.collection.mutable
 
-// Model of the memory access methods of jdk.internal.misc.Unsafe for the concrete interpreter.
+// Model of the memory access methods of jdk.internal.misc.Unsafe for the concrete interpreter: the concrete instance
+// of the interface generic.UnsafeModels.
 //
 // The JDK uses Unsafe to access fields (e.g., in atomic classes) and array elements by their memory offset.
 // We assign artificial offsets to fields and model arrays with a base offset of 16 and the element sizes of HotSpot.
 // Only accesses that are aligned with a field or an array element of matching type are supported.
-class UnsafeModel(natives: ConcreteJDKModels):
+class UnsafeModel(natives: ConcreteJDKModels) extends UnsafeModels[Value](natives.interp.project):
   import natives.*
   import natives.interp.{store, createObject}
 
@@ -50,38 +53,39 @@ class UnsafeModel(natives: ConcreteJDKModels):
       addrs((rel / scale).toInt)
     case RefValue.Null => throw UnsupportedOperationException("Unsafe access to off-heap memory")
 
-  def invoke(mth: Method, args: Seq[Value])(using site: Site): Option[Value] =
-    // args.head is the Unsafe instance
-    val name = mth.name
-    name match
-      case "arrayBaseOffset0" => Some(Value.Int32(arrayBaseOffset))
-      case "arrayIndexScale0" => Some(Value.Int32(indexScale(classType(args(1)).asArrayType.componentType)))
-      case "objectFieldOffset1" =>
-        classType(args(1)) match
-          case ct: ClassType => Some(Value.Int64(fieldOffset(ct, hostString(args(2)))))
-          case t => throw UnsupportedOperationException(s"objectFieldOffset of $t")
-      case "objectFieldOffset0" =>
-        val (cls, fieldName) = reflectedField(args(1))
-        classType(cls) match
-          case ct: ClassType => Some(Value.Int64(fieldOffset(ct, fieldName)))
-          case t => throw UnsupportedOperationException(s"objectFieldOffset of $t")
-      case "allocateInstance" =>
-        classType(args(1)) match
-          case ct: ClassType => Some(createObject(ct))
-          case t => throw UnsupportedOperationException(s"allocateInstance of $t")
-      case "fullFence" | "loadFence" | "storeFence" => Some(void)
-      case _ if name.startsWith("compareAndSet") || name.startsWith("compareAndExchange") =>
-        val addr = address(args(1), args(2).asInt64)
-        val current = store.read(addr).get
-        val expected = args(3)
-        val matches = (current, expected) match
-          case (Value.ReferenceValue(r1), Value.ReferenceValue(r2)) => ConcreteInterpreter.RefEqOps.equ(r1, r2)
-          case (v1, v2) => v1 == v2
-        if matches then store.write(addr, args(4))
-        Some(if name.startsWith("compareAndSet") then bool(matches) else current)
-      case _ if name.startsWith("get") && args.size == 3 =>
-        Some(store.read(address(args(1), args(2).asInt64)).get)
-      case _ if name.startsWith("put") && args.size == 4 =>
-        store.write(address(args(1), args(2).asInt64), args(3))
-        Some(void)
-      case _ => None
+  private def compareAndSwap(obj: Value, offset: Value, expected: Value, value: Value)(using Site): (Boolean, Value) =
+    val addr = address(obj, offset.asInt64)
+    val current = store.read(addr).get
+    val matches = (current, expected) match
+      case (Value.ReferenceValue(r1), Value.ReferenceValue(r2)) => ConcreteInterpreter.RefEqOps.equ(r1, r2)
+      case (v1, v2) => v1 == v2
+    if matches then store.write(addr, value)
+    (matches, current)
+
+  override def unsafeArrayBaseOffset0(unsafe: Value, arrayClass: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int32(arrayBaseOffset))
+  override def unsafeArrayIndexScale0(unsafe: Value, arrayClass: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int32(indexScale(classType(arrayClass).asArrayType.componentType)))
+  override def unsafeObjectFieldOffset1(unsafe: Value, cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    classType(cls) match
+      case ct: ClassType => Some(Value.Int64(fieldOffset(ct, hostString(name))))
+      case t => throw UnsupportedOperationException(s"objectFieldOffset of $t")
+  override def unsafeObjectFieldOffset0(unsafe: Value, field: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val (cls, fieldName) = reflectedField(field)
+    classType(cls) match
+      case ct: ClassType => Some(Value.Int64(fieldOffset(ct, fieldName)))
+      case t => throw UnsupportedOperationException(s"objectFieldOffset of $t")
+  override def unsafeAllocateInstance(unsafe: Value, cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    classType(cls) match
+      case ct: ClassType => Some(createObject(ct))
+      case t => throw UnsupportedOperationException(s"allocateInstance of $t")
+  override def unsafeFullFence(unsafe: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def unsafeGet(unsafe: Value, obj: Value, offset: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(store.read(address(obj, offset.asInt64)).get)
+  override def unsafePut(unsafe: Value, obj: Value, offset: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    store.write(address(obj, offset.asInt64), value)
+    Some(void)
+  override def unsafeCompareAndSet(unsafe: Value, obj: Value, offset: Value, expected: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(compareAndSwap(obj, offset, expected, value)._1))
+  override def unsafeCompareAndExchange(unsafe: Value, obj: Value, offset: Value, expected: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(compareAndSwap(obj, offset, expected, value)._2)

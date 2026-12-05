@@ -5,10 +5,12 @@ import sturdy.data.noJoin
 import sturdy.language.bytecode.ConcreteInterpreter.{RefValue, Value}
 import sturdy.language.bytecode.abstractions.{FieldIdent, Site, getIdent}
 import sturdy.language.bytecode.algorithms.java6.selectVirtualMethod
-import sturdy.language.bytecode.generic.ReflectionLookup
+import sturdy.language.bytecode.generic.{ReflectionLookup, ReflectionModels}
 import sturdy.language.bytecode.generic.ReflectionLookup.*
 
-// Model of the reflection API (java.lang.Class, java.lang.reflect) for the concrete interpreter.
+// Model of the reflection API (java.lang.Class, java.lang.reflect) for the concrete interpreter: the concrete instance
+// of the interface generic.ReflectionModels, whose operations the constant analysis implements in
+// analyses.ReflectionModel.
 //
 // In the JDK, the reflection API is implemented by natives of the VM (Class.forName0, Class.getDeclaredMethods0, ...)
 // and by method accessors that are generated at run time (with method handles since JDK 18). The model covers the
@@ -19,18 +21,25 @@ import sturdy.language.bytecode.generic.ReflectionLookup.*
 // returnType, parameterTypes, modifiers, ...), so that methods like getName, getParameterTypes, toString or equals
 // are interpreted from the bytecode of the JDK. The member that an object reflects is recovered from these fields.
 // Annotations, generic signatures and the module system are not modeled.
-class ReflectionModel(natives: ConcreteJDKModels):
+class ReflectionModel(natives: ConcreteJDKModels) extends ReflectionModels[Value](natives.interp.project):
   import natives.*
   import natives.interp.{arrayOps, catchThrown, createArray, createObject, ensureInitialization, project, readStaticField, store, throwClass, throwClassWithMessage, throwValue, writeStaticField, given}
 
   private given sturdy.effect.failure.Failure = natives.interp.failure
 
-  private type Fixed = natives.interp.Fixed
+  private type Fixed = sturdy.language.bytecode.generic.MethodModels.Fixed
 
   private val ClassArray = ArrayType(ClassType.Class)
   private val Override = FieldIdent(AccessibleObjectClass, "override", BooleanType)
 
   private def ident(cls: ClassType, name: String, t: FieldType) = FieldIdent(cls, name, t)
+
+  // the simple names of the classes (Class.getSimpleName)
+  private val simpleNames = scala.collection.mutable.Map[Type, Value]()
+
+  // the method that is passed to the initialization of classes by reflective field accesses (it only identifies the
+  // cause of the initialization)
+  private lazy val initializingMethod: Method = findMethod(FieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;")
 
   private def throwIAE(message: String)(using Site): Nothing = throwClassWithMessage(IllegalArgumentException, message)
 
@@ -189,7 +198,7 @@ class ReflectionModel(natives: ConcreteJDKModels):
     instantiate(ctor, args)(invokeWrapped)
 
   // Class.newInstance: the exceptions of the constructor are not wrapped
-  private def classNewInstance(cls: Value)(using site: Site, fixed: Fixed): Value =
+  private def classNewInstanceOf(cls: Value)(using site: Site, fixed: Fixed): Value =
     val ctor = classType(cls) match
       case ct: ClassType => classFileOf(ct).flatMap(cf => declaredConstructors(cf).find(_.parameterTypes.isEmpty))
       case _ => None
@@ -236,17 +245,17 @@ class ReflectionModel(natives: ConcreteJDKModels):
   // -------------------------------------------------------------------------------------------------------------
   // fields
 
-  private def fieldValue(fieldObj: Value, obj: Value, mth: Method)(using site: Site, fixed: Fixed): (Field, Value) =
+  private def fieldValue(fieldObj: Value, obj: Value)(using site: Site, fixed: Fixed): (Field, Value) =
     val f = reflectedFieldOf(fieldObj)
     checkAccess(fieldObj, f)
-    if f.isStatic then (f, readStaticField(mth, f))
+    if f.isStatic then (f, readStaticField(initializingMethod, f))
     else
       if isNull(obj) then throwNPE
       if !isSubtype(typeOf(obj), f.classFile.thisType) then throwIAE(s"Can not get field ${f.toJava} on ${javaName(typeOf(obj))}")
       (f, readField(obj, f.getIdent))
 
-  private def getField(fieldObj: Value, obj: Value, as: Option[BaseType], mth: Method)(using site: Site, fixed: Fixed): Value =
-    val (f, v) = fieldValue(fieldObj, obj, mth)
+  private def getField(fieldObj: Value, obj: Value, as: Option[BaseType])(using site: Site, fixed: Fixed): Value =
+    val (f, v) = fieldValue(fieldObj, obj)
     as match
       case None => box(f.fieldType, v)
       case Some(t) => f.fieldType match
@@ -254,7 +263,7 @@ class ReflectionModel(natives: ConcreteJDKModels):
         case _ => throwIAE(s"Attempt to get ${javaName(f.fieldType)} field as ${t.toJava}")
 
   // value is a boxed value for set(Object, Object), and a primitive value of type `as` for the primitive setters
-  private def setField(fieldObj: Value, obj: Value, value: Value, as: Option[BaseType], mth: Method)(using site: Site, fixed: Fixed): Value =
+  private def setField(fieldObj: Value, obj: Value, value: Value, as: Option[BaseType])(using site: Site, fixed: Fixed): Value =
     val f = reflectedFieldOf(fieldObj)
     checkAccess(fieldObj, f)
     if !f.isStatic then
@@ -268,7 +277,7 @@ class ReflectionModel(natives: ConcreteJDKModels):
         case bt: BaseType if isWidening(t, bt) => Some(widen(value, bt))
         case _ => None
     val v = converted.getOrElse(throwIAE(s"Can not set ${javaName(f.fieldType)} field ${f.toJava}"))
-    if f.isStatic then writeStaticField(mth, f, v) else writeField(obj, f.getIdent, v)
+    if f.isStatic then writeStaticField(initializingMethod, f, v) else writeField(obj, f.getIdent, v)
     void
 
   // -------------------------------------------------------------------------------------------------------------
@@ -315,90 +324,136 @@ class ReflectionModel(natives: ConcreteJDKModels):
     create(sizes, sizes.size)
 
   // -------------------------------------------------------------------------------------------------------------
-  // dispatch
+  // the operations of the interface (generic.ReflectionModels) that the concrete interpreter models
 
-  def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
-    val cls = mth.classFile.thisType
-    val desc = mth.descriptor.toJVMDescriptor
-    def arg(i: Int) = args(i)
-    val result: Value = (cls, mth.name, desc) match
-      // java.lang.Class
-      case (ClassType.Class, "forName0", "(Ljava/lang/String;ZLjava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/Class;") =>
-        forName(arg(0), int(arg(1)) != 0)
-      case (ClassType.Class, "getDeclaredMethods", "()[Ljava/lang/reflect/Method;") =>
-        newArray(MethodClass, classFile(arg(0)).toSeq.flatMap(declaredMethods).map(methodObject))
-      case (ClassType.Class, "getMethods", "()[Ljava/lang/reflect/Method;") =>
-        newArray(MethodClass, publicMethods(classType(arg(0))).map(methodObject))
-      case (ClassType.Class, "getDeclaredConstructors", "()[Ljava/lang/reflect/Constructor;") =>
-        newArray(ConstructorClass, classFile(arg(0)).toSeq.flatMap(declaredConstructors).map(constructorObject))
-      case (ClassType.Class, "getConstructors", "()[Ljava/lang/reflect/Constructor;") =>
-        newArray(ConstructorClass, classFile(arg(0)).toSeq.flatMap(publicConstructors).map(constructorObject))
-      case (ClassType.Class, "getDeclaredFields", "()[Ljava/lang/reflect/Field;") =>
-        newArray(FieldClass, classFile(arg(0)).toSeq.flatMap(declaredFields).map(fieldObject))
-      case (ClassType.Class, "getFields", "()[Ljava/lang/reflect/Field;") =>
-        newArray(FieldClass, ReflectionLookup.publicFields(classType(arg(0))).map(fieldObject))
-      case (ClassType.Class, "getDeclaredMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;") =>
-        lookupMethod(arg(0), arg(1), arg(2), classFile(arg(0)).toSeq.flatMap(declaredMethods))
-      case (ClassType.Class, "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;") =>
-        lookupMethod(arg(0), arg(1), arg(2), publicMethods(classType(arg(0))))
-      case (ClassType.Class, "getDeclaredConstructor", "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;") =>
-        lookupMethod(arg(0), interp.makeStringObj("<init>"), arg(1), classFile(arg(0)).toSeq.flatMap(declaredConstructors))
-      case (ClassType.Class, "getConstructor", "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;") =>
-        lookupMethod(arg(0), interp.makeStringObj("<init>"), arg(1), classFile(arg(0)).toSeq.flatMap(publicConstructors))
-      case (ClassType.Class, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;") =>
-        lookupField(arg(0), arg(1), publicOnly = false)
-      case (ClassType.Class, "getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;") =>
-        lookupField(arg(0), arg(1), publicOnly = true)
-      case (ClassType.Class, "getInterfaces", "()[Ljava/lang/Class;") =>
-        classType(arg(0)) match
-          case _: ArrayType => classArray(Seq(ClassType.Cloneable, ClassType.Serializable))
-          case _ => classArray(classFile(arg(0)).toSeq.flatMap(_.interfaceTypes))
-      case (ClassType.Class, "getDeclaredClasses", "()[Ljava/lang/Class;") =>
-        classArray(classFile(arg(0)).toSeq.flatMap(declaredClasses))
-      case (ClassType.Class, "getDeclaringClass0", "()Ljava/lang/Class;") =>
-        classFile(arg(0)).flatMap(declaringClass).map(interp.classObject).getOrElse(nullValue)
-      case (ClassType.Class, "getEnclosingMethod0", "()[Ljava/lang/Object;") =>
-        classFile(arg(0)).flatMap(_.enclosingMethod) match
-          case None => nullValue
-          case Some(em) => newArray(ClassType.Object, Seq(interp.classObject(em.clazz),
-            em.name.map(interp.makeStringObj).getOrElse(nullValue), em.descriptor.map(d => interp.makeStringObj(d.toJVMDescriptor)).getOrElse(nullValue)))
-      case (ClassType.Class, "newInstance", "()Ljava/lang/Object;") =>
-        classNewInstance(arg(0))
+  override def objectGetClass(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(interp.classObject(typeOf(obj)))
 
-      // java.lang.reflect
-      case (MethodClass, "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;") =>
-        invokeMethod(arg(0), arg(1), arg(2))
-      case (ConstructorClass, "newInstance", "([Ljava/lang/Object;)Ljava/lang/Object;") =>
-        newInstance(arg(0), arg(1))
-      case (AccessibleObjectClass | MethodClass | ConstructorClass | FieldClass, "setAccessible", "(Z)V") =>
-        writeField(arg(0), Override, arg(1))
-        void
-      case (AccessibleObjectClass, "trySetAccessible", "()Z") =>
-        writeField(arg(0), Override, bool(true))
-        bool(true)
-      case (AccessibleObjectClass, "setAccessible", "([Ljava/lang/reflect/AccessibleObject;Z)V") =>
-        if isNull(arg(0)) then throwNPE
-        arrayElements(arg(0)).foreach(o => if isNull(o) then throwNPE else writeField(o, Override, arg(1)))
-        void
-      case (FieldClass, "get", "(Ljava/lang/Object;)Ljava/lang/Object;") =>
-        getField(arg(0), arg(1), None, mth)
-      case (FieldClass, "set", "(Ljava/lang/Object;Ljava/lang/Object;)V") =>
-        setField(arg(0), arg(1), arg(2), None, mth)
-      case (FieldClass, name, _) if name.startsWith("get") && accessorType(name.drop(3)).isDefined && args.size == 2 =>
-        getField(arg(0), arg(1), accessorType(name.drop(3)), mth)
-      case (FieldClass, name, _) if name.startsWith("set") && accessorType(name.drop(3)).isDefined && args.size == 3 =>
-        setField(arg(0), arg(1), arg(2), accessorType(name.drop(3)), mth)
+  // java.lang.Class
+  override def classForName0(name: Value, initialize: Value, loader: Value, caller: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(forName(name, int(initialize) != 0))
+  override def classGetPrimitiveClass(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(interp.classObject(primitiveType(hostString(name))))
+  override def classDesiredAssertionStatus0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def classInitClassName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val name = interp.makeStringObj(javaName(classType(cls)))
+    writeField(cls, FieldIdent.ClassName, name)
+    Some(name)
+  // getSimpleName relies on reflection data, which requires much of the VM. The JVM caches the simple name. It is only
+  // interned if it is the name of the class (a top-level class in the unnamed package), since it is computed as a
+  // substring of the name otherwise
+  override def classGetSimpleName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val t = classType(cls)
+    val name = simpleName(t)
+    Some(if name == javaName(t) then interp.makeStringObj(name) else simpleNames.getOrElseUpdate(t, newString(name)))
+  override def classIsArray(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(classType(cls).isArrayType))
+  override def classIsPrimitive(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(classType(cls).isBaseType || classType(cls).isVoidType))
+  override def classIsInterface(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(classFile(cls).exists(_.isInterfaceDeclaration)))
+  override def classIsHidden(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def classIsInstance(cls: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(!isNull(obj) && isSubtype(typeOf(obj), classType(cls))))
+  override def classIsAssignableFrom(cls: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(other) then throwNPE
+    Some(bool(isSubtype(classType(other), classType(cls))))
+  override def classGetModifiers(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
+    case ct: ClassType => Value.Int32(classFileOf(ct).map(classModifiers).getOrElse(0))
+    // arrays and primitive types are public, final and abstract
+    case _ => Value.Int32(0x1 | 0x10 | 0x400))
+  override def classGetSuperclass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
+    case _: ArrayType => interp.classObject(ClassType.Object)
+    case ct: ClassType =>
+      classFileOf(ct).filterNot(_.isInterfaceDeclaration).flatMap(_.superclassType).map(interp.classObject(_)).getOrElse(nullValue)
+    case _ => nullValue)
+  override def classGetInterfaces(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
+    case _: ArrayType => classArray(Seq(ClassType.Cloneable, ClassType.Serializable))
+    case _ => classArray(classFile(cls).toSeq.flatMap(_.interfaceTypes)))
+  override def classGetDeclaredClasses(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classArray(classFile(cls).toSeq.flatMap(declaredClasses)))
+  override def classGetDeclaringClass0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classFile(cls).flatMap(declaringClass).map(interp.classObject).getOrElse(nullValue))
+  override def classGetEnclosingMethod0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classFile(cls).flatMap(_.enclosingMethod) match
+      case None => nullValue
+      case Some(em) => newArray(ClassType.Object, Seq(interp.classObject(em.clazz),
+        em.name.map(interp.makeStringObj).getOrElse(nullValue), em.descriptor.map(d => interp.makeStringObj(d.toJVMDescriptor)).getOrElse(nullValue))))
+  // used by Enum.valueOf, normally implemented with reflection
+  override def classGetEnumConstantsShared(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
+    case ct: ClassType if classFileOf(ct).exists(_.isEnumDeclaration) => invokeStatic(ct, "values", s"()[L${ct.fqn};", Seq())
+    case _ => nullValue)
+  override def classNewInstance(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classNewInstanceOf(cls))
 
-      // java.lang.reflect.Array (static natives)
-      case (ArrayClass, "get", "(Ljava/lang/Object;I)Ljava/lang/Object;") =>
-        arrayGet(arg(0), arg(1), None)
-      case (ArrayClass, "set", "(Ljava/lang/Object;ILjava/lang/Object;)V") =>
-        arraySet(arg(0), arg(1), arg(2), None)
-      case (ArrayClass, name, _) if name.startsWith("get") && accessorType(name.drop(3)).isDefined && args.size == 2 =>
-        arrayGet(arg(0), arg(1), accessorType(name.drop(3)))
-      case (ArrayClass, name, _) if name.startsWith("set") && accessorType(name.drop(3)).isDefined && args.size == 3 =>
-        arraySet(arg(0), arg(1), arg(2), accessorType(name.drop(3)))
-      case (ArrayClass, "multiNewArray", "(Ljava/lang/Class;[I)Ljava/lang/Object;") =>
-        multiNewArray(arg(0), arg(1))
-      case _ => return None
-    Some(result)
+  override def classGetDeclaredMethods(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(MethodClass, classFile(cls).toSeq.flatMap(declaredMethods).map(methodObject)))
+  override def classGetMethods(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(MethodClass, publicMethods(classType(cls)).map(methodObject)))
+  override def classGetDeclaredConstructors(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(ConstructorClass, classFile(cls).toSeq.flatMap(declaredConstructors).map(constructorObject)))
+  override def classGetConstructors(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(ConstructorClass, classFile(cls).toSeq.flatMap(publicConstructors).map(constructorObject)))
+  override def classGetDeclaredFields(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(FieldClass, classFile(cls).toSeq.flatMap(declaredFields).map(fieldObject)))
+  override def classGetFields(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(FieldClass, ReflectionLookup.publicFields(classType(cls)).map(fieldObject)))
+  override def classGetDeclaredMethod(cls: Value, name: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(lookupMethod(cls, name, parameterTypes, classFile(cls).toSeq.flatMap(declaredMethods)))
+  override def classGetMethod(cls: Value, name: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(lookupMethod(cls, name, parameterTypes, publicMethods(classType(cls))))
+  override def classGetDeclaredConstructor(cls: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(lookupMethod(cls, interp.makeStringObj("<init>"), parameterTypes, classFile(cls).toSeq.flatMap(declaredConstructors)))
+  override def classGetConstructor(cls: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(lookupMethod(cls, interp.makeStringObj("<init>"), parameterTypes, classFile(cls).toSeq.flatMap(publicConstructors)))
+  override def classGetDeclaredField(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(lookupField(cls, name, publicOnly = false))
+  override def classGetField(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(lookupField(cls, name, publicOnly = true))
+
+  override def reflectionGetCallerClass()(using site: Site, fixed: Fixed): Option[Value] =
+    // the top of the call stack is getCallerClass itself, followed by the caller-sensitive method and its caller
+    Some(interp.callStack.lift(2).map(m => interp.classObject(m.classFile.thisType)).getOrElse(nullValue))
+
+  // java.lang.reflect
+  override def methodInvoke(method: Value, obj: Value, args: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(invokeMethod(method, obj, args))
+  override def constructorNewInstance(ctor: Value, args: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newInstance(ctor, args))
+  override def accessibleObjectSetAccessible(obj: Value, flag: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    writeField(obj, Override, flag)
+    Some(void)
+  override def accessibleObjectTrySetAccessible(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    writeField(obj, Override, bool(true))
+    Some(bool(true))
+  override def accessibleObjectSetAccessibleAll(objs: Value, flag: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(objs) then throwNPE
+    arrayElements(objs).foreach(o => if isNull(o) then throwNPE else writeField(o, Override, flag))
+    Some(void)
+  override def fieldGet(field: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(getField(field, obj, None))
+  override def fieldSet(field: Value, obj: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(setField(field, obj, value, None))
+  override def fieldGetPrimitive(field: Value, obj: Value, as: BaseType)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(getField(field, obj, Some(as)))
+  override def fieldSetPrimitive(field: Value, obj: Value, value: Value, as: BaseType)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(setField(field, obj, value, Some(as)))
+
+  // java.lang.reflect.Array (static natives)
+  override def arrayNewArray(componentType: Value, length: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val n = int(length)
+    if n < 0 then throwClass(site)(ClassType.NegativeArraySizeException)
+    Some(classType(componentType) match
+      case VoidType => throwClass(site)(IllegalArgumentException)
+      case ft: FieldType => createArray(Value.Int32(n), ft)
+      case t => throw IllegalStateException(s"unexpected component type $t"))
+  override def arrayGetLength(array: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(ref(array) match
+    case RefValue.Array(_, _, _, size) => Value.Int32(size)
+    case RefValue.Null => throwNPE
+    case _ => throwClass(site)(IllegalArgumentException))
+  override def arrayMultiNewArray(componentType: Value, dimensions: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(multiNewArray(componentType, dimensions))
+  override def arrayGet(array: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(arrayGet(array, index, None))
+  override def arraySet(array: Value, index: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(arraySet(array, index, value, None))
+  override def arrayGetPrimitive(array: Value, index: Value, as: BaseType)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(arrayGet(array, index, Some(as)))
+  override def arraySetPrimitive(array: Value, index: Value, value: Value, as: BaseType)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(arraySet(array, index, value, Some(as)))

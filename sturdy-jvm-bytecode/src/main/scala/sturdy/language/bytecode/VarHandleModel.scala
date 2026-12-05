@@ -4,17 +4,20 @@ import org.opalj.br.*
 import sturdy.data.noJoin
 import sturdy.language.bytecode.ConcreteInterpreter.{Addr, RefValue, Value}
 import sturdy.language.bytecode.abstractions.{FieldIdent, Site}
+import sturdy.language.bytecode.generic.VarHandleModels
 
 import scala.collection.mutable
 
-// Model of java.lang.invoke.VarHandle for fields and array elements in the concrete interpreter.
+// Model of java.lang.invoke.VarHandle for fields and array elements in the concrete interpreter: the concrete instance
+// of the interface generic.VarHandleModels.
 //
 // The access methods of VarHandle (get, set, compareAndSet, getAndAdd, ...) are signature polymorphic (JVM spec §2.9.3):
 // the descriptor of the invocation determines the arguments. Since the interpreter is single-threaded, all access
 // modes (plain, opaque, acquire/release, volatile) behave the same.
-class VarHandleModel(natives: ConcreteJDKModels):
+class VarHandleModel(natives: ConcreteJDKModels) extends VarHandleModels[Value](natives.interp.project):
   import natives.*
-  import natives.interp.{createObject, store, staticFieldTable, ensureInitialization, Fixed}
+  import natives.interp.{createObject, store, staticFieldTable, ensureInitialization}
+  import sturdy.language.bytecode.generic.MethodModels.Fixed
 
   private given sturdy.effect.failure.Failure = natives.interp.failure
 
@@ -34,7 +37,7 @@ class VarHandleModel(natives: ConcreteJDKModels):
       case _ => ()
     obj
 
-  def fieldHandle(cls: Value, name: Value, isStatic: Boolean)(using site: Site): Value =
+  private def fieldHandle(cls: Value, name: Value, isStatic: Boolean)(using site: Site): Value =
     val ct = classType(cls).asInstanceOf[ClassType]
     val fieldName = hostString(name)
     if isStatic then
@@ -44,7 +47,7 @@ class VarHandleModel(natives: ConcreteJDKModels):
     else
       register(Handle.InstanceField(ct, fieldName))
 
-  def arrayHandle(arrayClass: Value)(using site: Site): Value =
+  private def arrayHandle(arrayClass: Value)(using site: Site): Value =
     register(Handle.ArrayElement(classType(arrayClass).asArrayType.componentType))
 
   // returns the address accessed by the handle and the remaining arguments
@@ -86,32 +89,44 @@ class VarHandleModel(natives: ConcreteJDKModels):
     case (Value.Int64(a), Value.Int64(b)) => Value.Int64(if op == "Or" then a | b else if op == "And" then a & b else a ^ b)
     case _ => throw IllegalArgumentException(s"cannot combine $v1 and $v2")
 
-  def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
-    val name = mth.name
-    if Set("fullFence", "acquireFence", "releaseFence", "loadLoadFence", "storeStoreFence").contains(name) then return Some(void)
-    // only the signature polymorphic access methods are modeled
-    if !mth.isNative then return None
-    val handle = ref(args.head) match
-      case RefValue.Object(oid, _, _) => handles.getOrElse(oid, throw UnsupportedOperationException(s"unknown VarHandle ${args.head}"))
+  // the access by the handle to its variable: f gets the current value of the variable, the arguments after its
+  // coordinates and a function to write the variable
+  private def access(handle: Value, args: Seq[Value])(f: (Value, Seq[Value], Value => Unit) => Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val h = ref(handle) match
+      case RefValue.Object(oid, _, _) => handles.getOrElse(oid, throw UnsupportedOperationException(s"unknown VarHandle $handle"))
       case _ => interp.throwClass(site)(ClassType.NullPointerException)
-    val (addr, rest) = target(handle, args.tail)
-    val current = store.read(addr).get
-    def write(v: Value): Unit = store.write(addr, v)
-    val result =
-      if name.startsWith("get") && !name.startsWith("getAnd") then current
-      else if name.startsWith("set") then { write(rest.head); void }
-      else if name.startsWith("compareAndSet") || name.startsWith("weakCompareAndSet") then
-        val matches = sameValue(current, rest.head)
-        if matches then write(rest(1))
-        bool(matches)
-      else if name.startsWith("compareAndExchange") then
-        if sameValue(current, rest.head) then write(rest(1))
-        current
-      else if name.startsWith("getAndSet") then { write(rest.head); current }
-      else if name.startsWith("getAndAdd") then { write(add(current, rest.head)); current }
-      else if name.startsWith("getAndBitwise") then
-        val op = Seq("Or", "And", "Xor").find(o => name.startsWith("getAndBitwise" + o)).get
-        write(bitwise(op, current, rest.head))
-        current
-      else throw UnsupportedOperationException(s"unsupported VarHandle method $name")
-    Some(result)
+    val (addr, rest) = target(h, args)
+    Some(f(store.read(addr).get, rest, store.write(addr, _)))
+
+  override def methodHandlesArrayElementVarHandle(arrayClass: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(arrayHandle(arrayClass))
+  override def lookupFindVarHandle(lookup: Value, declaringClass: Value, name: Value, fieldType: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(fieldHandle(declaringClass, name, isStatic = false))
+  override def lookupFindStaticVarHandle(lookup: Value, declaringClass: Value, name: Value, fieldType: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(fieldHandle(declaringClass, name, isStatic = true))
+
+  override def varHandleFence()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+
+  override def varHandleGet(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args)((current, _, _) => current)
+  override def varHandleSet(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args)((_, rest, write) => { write(rest.head); void })
+  override def varHandleCompareAndSet(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args): (current, rest, write) =>
+      val matches = sameValue(current, rest.head)
+      if matches then write(rest(1))
+      bool(matches)
+  override def varHandleCompareAndExchange(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args): (current, rest, write) =>
+      if sameValue(current, rest.head) then write(rest(1))
+      current
+  override def varHandleGetAndSet(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args)((current, rest, write) => { write(rest.head); current })
+  override def varHandleGetAndAdd(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args)((current, rest, write) => { write(add(current, rest.head)); current })
+  override def varHandleGetAndBitwiseOr(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args)((current, rest, write) => { write(bitwise("Or", current, rest.head)); current })
+  override def varHandleGetAndBitwiseAnd(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args)((current, rest, write) => { write(bitwise("And", current, rest.head)); current })
+  override def varHandleGetAndBitwiseXor(handle: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    access(handle, args)((current, rest, write) => { write(bitwise("Xor", current, rest.head)); current })
