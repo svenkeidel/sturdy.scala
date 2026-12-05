@@ -31,16 +31,17 @@ import scala.annotation.tailrec
 // Jumps, returns and thrown objects are modeled as exceptions.
 //
 // `state` is the state of the effects of FixIn.Exception (operand stack, locals, heap, static fields) at the point
-// where the exception was raised, and handlers continue in this state. Abstract interpreters need this: when they
-// join two branches of which one throws, the effects keep only the state of the branch that continues.
-// For concrete interpreters, the effects are stateless and the state is ().
+// where the exception was raised, and handlers continue in this state. The state is opaque to the generic interpreter
+// (it is the state of the effect stack of the interpreter that instantiates it): an interpreter that joins two
+// branches of which one throws keeps only the state of the branch that continues in its effects; an interpreter
+// whose effects are stateless has the state ().
 enum JvmExcept[V]:
   case Jump(pc: Int, state: Any)
   case Ret(pc: V)
   case Return(returnValue: V, state: Any)
   // the pc is the instruction of the current method that raised the exception or that invoked the method that raised it.
-  // it determines the active exception handlers. it is part of the exception, since abstract interpreters may handle
-  // exceptions only after the evaluation of the current block has finished.
+  // it determines the active exception handlers. it is part of the exception, since an interpreter may handle
+  // exceptions only after the evaluation of the current block has finished (e.g., when it joins the branches of the block).
   case ThrowObject(exception: V, pc: Int, state: Any)
 
 // throw an exception given its class and a site
@@ -63,6 +64,26 @@ given Finite[FixIn] with {}
 
 given Finite[FixOut] with {}
 
+// The generic interpreter of JVM bytecode: the shared interpreter of the concrete interpreter (ConcreteInterpreter)
+// and the abstract interpreters (analyses.ConstantAnalysis, analyses.CFAAnalysis).
+//
+// Design principle (Sven Keidel, Casper Bach Poulsen, and Sebastian Erdweg. 2018. Compositional Soundness Proofs of
+// Abstract Interpreters. Proc. ACM Program. Lang. 2, ICFP, Article 72. https://doi.org/10.1145/3236767): the concrete
+// and the abstract interpreters share one implementation of the semantics that is parameterized by an interface of
+// operations, and each interpreter instantiates the interface with its own domains. The soundness of an abstract
+// interpreter then decomposes into one soundness lemma per operation of the interface (the abstract operation
+// approximates the concrete one); the soundness of the shared code itself follows from parametricity, as a free
+// theorem. This holds only if the shared code is independent of the analysis:
+//   - the shared code only uses the operations of the interface on the values, addresses and states of the
+//     interpreters (bytecodeOps, objectOps, arrayOps, the effects, and the protected and abstract members below),
+//     never their representation;
+//   - the interface does not leak details of an abstract domain into the shared code (Section 5 of the paper): its
+//     operations do not expose types with a non-standard ordering, such as an abstract boolean with a Top element on
+//     which the shared code would case-split. Instead, operations that decide take continuations (e.g., boolBranch,
+//     ifInstanceOf, ifInitializationFailed), and each interpreter decides which of them to run, and how to join them;
+//   - decisions of an analysis (which effects are global, where basic blocks end, how values are refined, how library
+//     methods are modeled) are operations that the analysis implements, with defaults that describe the plain JVM
+//     semantics. They must not be made in the shared code, e.g., with a test of the analysis or of its options.
 trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoin[_]]:
   val fixpoint: fix.Fixpoint[FixIn, FixOut]
   type Fixed = FixIn => FixOut
@@ -90,7 +111,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   type FrameData = Int
   val frame: DecidableMutableCallFrame[FrameData, Int, V, Site]
 
-  // result of the initialization
+  // the outcome of the initialization of a class (JVM spec §5.5)
   enum InitializationResult:
     // initialization is currently running
     case Ongoing
@@ -98,26 +119,22 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     case Success
     // class is marked as erroneous
     case Failure
-    // the initialization succeeded on some paths and failed on others (only in abstract interpreters)
-    case MaybeFailure
 
-  // a running initialization behaves like a successful one (the static initializer is not run again)
-  given Join[InitializationResult] with
-    override def apply(v1: InitializationResult, v2: InitializationResult): MaybeChanged[InitializationResult] =
-      val joined = (v1, v2) match
-        case _ if v1 == v2 => v1
-        case (InitializationResult.Ongoing, InitializationResult.Success) |
-             (InitializationResult.Success, InitializationResult.Ongoing) => InitializationResult.Success
-        case _ => InitializationResult.MaybeFailure
-      MaybeChanged(joined, v1)
+  // the initialization state of a class, which describes initialization results. The interpreter that instantiates the
+  // generic interpreter chooses its representation: the concrete interpreter stores one result, an analysis may store
+  // a description of several results (e.g., the initialization may have failed on some paths and succeeded on others).
+  type InitState
 
-  // the lattice is finite
-  given Widen[InitializationResult] with
-    override def apply(v1: InitializationResult, v2: InitializationResult): MaybeChanged[InitializationResult] =
-      Join[InitializationResult].apply(v1, v2)
+  // the initialization state that describes the result
+  def initState(result: InitializationResult): InitState
+
+  // continues with failed if the initialization described by the state failed, and without an effect if it is
+  // running or succeeded (a running initialization behaves like a successful one: the static initializer is not run
+  // again). An analysis continues with both if the state describes both.
+  def ifInitializationFailed(state: InitState)(failed: => Unit)(using Site): Unit
 
   // holds the initialization results of classes
-  val classInitializationState: DecidableSymbolTable[Unit, ClassType, InitializationResult]
+  val classInitializationState: DecidableSymbolTable[Unit, ClassType, InitState]
   // holds the static fields of classes
   // may only be accessed after successful initialization
   val staticFieldTable: DecidableSymbolTable[Unit, FieldIdent, Addr]
@@ -135,9 +152,6 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     { case FixIn.Exception => stateEffects(stack, store, frame, staticFieldTable, classInitializationState) },
     { case FixIn.Exception => stateEffects(stack, store, frame, staticFieldTable, classInitializationState) })
 
-  // an operation that may throw an exception of the class or complete normally (only needed by abstract interpreters)
-  def mayThrow(c: ClassType)(using Site): Unit
-
   // the effects that are local to the current method invocation
   private lazy val frameEffects: EffectList = EffectList(stack, frame)
 
@@ -154,16 +168,16 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     throwWithState(JvmExcept.ThrowObject(exception, pc, _))
 
   // Throws a jump, return or exception that carries the current state of the effects of FixIn.Exception, which its
-  // handler restores. Abstract interpreters leave the state that remains after the throw in a canonical form
-  // (leaveThrownState): it is joined with the states of alternative computations and with the outputs of other
-  // iterations of fixpoint nodes, although only the state carried by the exception is meaningful.
+  // handler restores. The state that remains after the throw is only meaningful to interpreters that join it (with
+  // the states of alternative computations and with the outputs of other iterations of fixpoint nodes); they may
+  // leave it in a canonical form (leaveThrownState).
   private def throwWithState(exc: Any => JvmExcept[V]): Nothing =
     val state = exceptionState()
     leaveThrownState()
     except.throws(exc(state))
 
-  // Called after the state of a jump, return or exception has been captured. The concrete interpreter keeps the state
-  // (its jumps continue in the current state).
+  // Called after the state of a jump, return or exception has been captured. By default, the state is kept (the
+  // jumps continue in the current state).
   protected def leaveThrownState(): Unit = ()
 
   // evaluates body and handles the objects it throws (used by models of methods that catch exceptions, e.g.,
@@ -463,7 +477,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         jump(pc + branchoffset)
       // subroutines (javac up to Java 5 compiles finally blocks to jsr/ret): the return address is the pc of the
       // instruction after the jsr, represented by an int. ret jumps to the return address; if the address is not a
-      // constant (the analysis joined the states of several jsr), ret jumps to the return sites of all jsr that call
+      // single value (the states of several jsr were joined), ret jumps to the return sites of all jsr that call
       // the subroutine of the ret. javac emits subroutines as contiguous code, so the subroutine of a ret starts at
       // the largest jsr target before it (all return sites of the method if there is none).
       case JSR(branchoffset) =>
@@ -480,8 +494,8 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         if returnSites.isEmpty then throw IllegalStateException(s"ret without jsr in ${mth.toJava}")
         handleSwitch(address, returnSites.init.map(r => (r, r)), returnSites.last)
 
-      // each case is a separate branch that jumps to its target, such that abstract interpreters
-      // jump to every target whose key may match the (abstract) index
+      // each case is a separate branch that jumps to its target, such that an interpreter whose index describes
+      // several values jumps to every target whose key may match
       case TABLESWITCH(defaultOffset, low, high, jumpOffsets) =>
         val index = stack.popOrAbort()
         handleSwitch(index, jumpOffsets.iterator.zipWithIndex.map((offset, i) => (low + i, pc + offset)).toList, pc + defaultOffset)
@@ -711,7 +725,8 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     case ShortType => convert_i32_i16(v, Overflow.Allow)
     case _ => v
 
-  // the value after a successful checkcast to the type: abstract interpreters remove the objects that are no instances
+  // the value after a successful checkcast to the type, which is an instance of the type or null. By default the
+  // value itself; an interpreter may refine it (e.g., remove the objects that are no instances)
   protected def castValue(objectref: V, referenceType: ReferenceType): V = objectref
 
   // the bootstrap method of a pattern-matching switch: typeSwitch or enumSwitch of java.lang.runtime.SwitchBootstraps
@@ -765,9 +780,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   def ensureInitialization(mth: Method)(classType: ClassType)(using Fixed, Site): Unit =
     if !requiresInitialization(classType) then return
     try classInitializationState.get((), classType).option(initializeClass(mth)(classType)):
-      case InitializationResult.Ongoing | InitializationResult.Success => ()
-      case InitializationResult.Failure => throwClass(ClassTypeValues.NoClassDefFoundError)
-      case InitializationResult.MaybeFailure => mayThrow(ClassTypeValues.NoClassDefFoundError)
+      ifInitializationFailed(_)(throwClass(ClassTypeValues.NoClassDefFoundError))
     catch case _: NoSuchElementException =>
       // this should happen iff this is the first initialization of a class, initialize tables
       classInitializationState.putNew(())
@@ -777,7 +790,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // expects unit to be present in the state and field tables
   def initializeClass(mth: Method)(classType: ClassType)(using fixed: Fixed, site: Site): Unit =
     // need to make sure the class is registered in the table to avoid exceptions
-    classInitializationState.set((), classType, InitializationResult.Ongoing)
+    classInitializationState.set((), classType, initState(InitializationResult.Ongoing))
     val cf = getClassFile(classType)
     // ensure initialization of superclass first
     cf.superclassType.foreach:
@@ -799,7 +812,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       } {
         case JvmExcept.ThrowObject(obj, _, state) =>
           restoreExceptionState(state)
-          classInitializationState.set((), classType, InitializationResult.Failure)
+          classInitializationState.set((), classType, initState(InitializationResult.Failure))
           // JVM spec §5.5 step 11: errors are rethrown, other exceptions are wrapped in an ExceptionInInitializerError
           branchOpsUnit.boolBranch(isInstanceOf(obj, ClassType("java/lang/Error"))) {
             throwObject(obj, currentPC)
@@ -811,7 +824,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         case e => except.throws(e)
       }
     // if nothing was thrown, the initialization was successful
-    classInitializationState.set((), classType, InitializationResult.Success)
+    classInitializationState.set((), classType, initState(InitializationResult.Success))
     classInitialized(classType)
 
   // classes whose static initializer should not be executed, because the interpreter models them
@@ -821,8 +834,8 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   protected def staticFieldOfUninitializedClass(field: Field)(using Site): V =
     throw UnsupportedOperationException(s"static field ${field.toJava} of a class that is not initialized")
 
-  // hook that is called after a class has been initialized successfully.
-  // used by the concrete interpreter to set up the parts of the JDK that are normally initialized by the VM (e.g., System.out)
+  // called after a class has been initialized successfully, e.g., to set up the parts of the JDK that the VM
+  // initializes (System.out)
   protected def classInitialized(classType: ClassType)(using Fixed, Site): Unit = ()
 
   // the object of type java.lang.invoke.MethodHandle that represents the given constant method handle.
@@ -1145,6 +1158,6 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       objectOps.setField(site, throwableCF)(exc, FieldIdent.ThrowableDetailMessage, makeStringObj(msg))
     exc
 
-  // used by concrete/abstract interpreters
+  // used by the operations of the interpreters (e.g., objectOps) to raise exceptions of the JVM
   given throwClass: ThrowClass = site => classType =>
     throwClass(classType)(using site)

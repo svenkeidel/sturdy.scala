@@ -510,7 +510,13 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override val frame = JoinableDecidableCallFrame(0, List())
     override val project: Project[URL] = proj
 
-    override val classInitializationState: GlobalTable[ClassType, InitializationResult] = GlobalTable[ClassType, InitializationResult]("init")
+    override type InitState = AbstractInitState
+    override def initState(result: InitializationResult): InitState = result match
+      case InitializationResult.Ongoing => AbstractInitState.Ongoing
+      case InitializationResult.Success => AbstractInitState.Success
+      case InitializationResult.Failure => AbstractInitState.Failure
+    override def ifInitializationFailed(state: InitState)(failed: => Unit)(using Site): Unit = AbstractInitState.ifFailed(state)(failed)
+    override val classInitializationState: GlobalTable[ClassType, InitState] = GlobalTable[ClassType, InitState]("init")
     override val staticFieldTable: GlobalTable[FieldName, AddrSet] = GlobalTable[FieldName, AddrSet]("static")
 
     // Whether the class initialization state and the static field table are global states, like a global store
@@ -619,9 +625,6 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       override def remainder(dividend: Double, divisor: Double): Double = dividend % divisor
 
     override val bytecodeOps: BytecodeOps[Value, ReferenceType] = implicitly
-
-    override def mayThrow(c: ClassType)(using site: Site): Unit =
-      joinAll(Seq(() => (), () => throwClass(site)(c)))(using joinUnit)
 
     override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
       new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(

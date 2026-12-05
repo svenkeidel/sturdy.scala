@@ -255,7 +255,11 @@ object ConcreteInterpreter extends Interpreter:
     override val staticAlloc: CAllocatorIntIncrement[Site] = CAllocatorIntIncrement[Site]
     override val store: CStore[Addr, Value] = CStore(initStore)
 
-    override val classInitializationState: ConcreteSymbolTable[Unit, ClassType, InitializationResult] = ConcreteSymbolTable()
+    override type InitState = InitializationResult
+    override def initState(result: InitializationResult): InitState = result
+    override def ifInitializationFailed(state: InitState)(failed: => Unit)(using Site): Unit =
+      if state == InitializationResult.Failure then failed
+    override val classInitializationState: ConcreteSymbolTable[Unit, ClassType, InitState] = ConcreteSymbolTable()
     override val staticFieldTable: ConcreteSymbolTable[Unit, FieldName, Addr] = ConcreteSymbolTable()
 
     override implicit val project: Project[URL] = proj
@@ -270,9 +274,6 @@ object ConcreteInterpreter extends Interpreter:
 
     override val bytecodeOps: BytecodeOps[Value, TypeRep] = implicitly
 
-    // the concrete interpreter never joins initialization results
-    override def mayThrow(c: ClassType)(using Site): Unit =
-      throw IllegalStateException(s"the concrete interpreter cannot decide whether to throw $c")
     override val objectOps: ObjectOps[FieldName, Addr, Value, ObjType, Value, Site, Mth, StaticMth, Value, InvokeContext, FieldAccessContext, MayJoin.NoJoin] =
       LiftedObjectOps[FieldName, Addr, Value, ObjType, Value, Site, Mth, StaticMth, Value, InvokeContext, FieldAccessContext, MayJoin.NoJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
         using ConcreteObjectOps(using objFieldAlloc, store, project, failure, this.throwClass)

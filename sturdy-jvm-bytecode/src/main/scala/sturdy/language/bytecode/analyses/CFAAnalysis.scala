@@ -103,7 +103,6 @@ object CFAAnalysis extends Interpreter, Exceptions:
     override val bytecodeOps: BytecodeOps[Value, ReferenceType] = ???
     override val objectOps: ObjectOps[FieldIdent, AddrSet, Value, ClassFile, Value, Site, Method, StaticMth, Value, InvokeContext, FieldAccessContext, J] = ???
     override val arrayOps: ArrayOps[AddrSet, Value, Value, Value, ArrayType, ArrayOpContext, J] = ???
-    override def mayThrow(c: ClassType)(using Site): Unit = ???
 
     override val joinUnit: WithJoin[Unit] = implicitly
     override val jvV: WithJoin[Value] = implicitly
@@ -126,7 +125,13 @@ object CFAAnalysis extends Interpreter, Exceptions:
       case site => failure.fail(BytecodeFailure.IncorrectSiteVariant(site), "expected Site.StaticInitialization")
     override val store: Store[AddrSet, Value, J] = AStoreThreaded[abstractions.Addr, Addr, Value](Map())
     override val frame: DecidableMutableCallFrame[FrameData, FrameData, Value, Site] = JoinableDecidableCallFrame(0, List())
-    override val classInitializationState: DecidableSymbolTable[Unit, ClassType, InitializationResult] = JoinableDecidableSymbolTable[Unit, ClassType, InitializationResult]()
+    override type InitState = AbstractInitState
+    override def initState(result: InitializationResult): InitState = result match
+      case InitializationResult.Ongoing => AbstractInitState.Ongoing
+      case InitializationResult.Success => AbstractInitState.Success
+      case InitializationResult.Failure => AbstractInitState.Failure
+    override def ifInitializationFailed(state: InitState)(failed: => Unit)(using Site): Unit = AbstractInitState.ifFailed(state)(failed)
+    override val classInitializationState: DecidableSymbolTable[Unit, ClassType, InitState] = JoinableDecidableSymbolTable[Unit, ClassType, InitState]()
     override val staticFieldTable: DecidableSymbolTable[Unit, FieldIdent, AddrSet] = JoinableDecidableSymbolTable[Unit, FieldName, AddrSet]()
 
     override def exceptionHandler(mth: Method)(using Fixed): Exc => Unit =
