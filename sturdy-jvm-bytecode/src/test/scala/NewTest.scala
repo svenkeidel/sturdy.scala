@@ -6,8 +6,8 @@ import sturdy.effect.SturdyException
 
 import java.io.{DataInputStream, FileInputStream}
 import java.nio.file.Paths
-import sturdy.language.bytecode.ConcreteInterpreter
 import sturdy.language.bytecode.abstractions.Site.External
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 
 import scala.language.postfixOps
 

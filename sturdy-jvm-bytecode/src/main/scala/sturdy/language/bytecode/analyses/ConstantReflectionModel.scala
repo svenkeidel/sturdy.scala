@@ -41,7 +41,7 @@ import java.net.URL
 // Operations on reflective objects that are unknown to the analysis (e.g., a Method returned by a library method or a
 // class loaded by an unknown name) return an unknown value and may throw any exception. As for other library methods,
 // their side effects on the analyzed program (e.g., the invoked method or static initializer) are not analyzed.
-class ReflectionModel(interp: ConstantAnalysis.Instance) extends ReflectionModels[ConstantAnalysis.Value](interp.project):
+class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends ReflectionModels[ConstantAnalysis.Value](interp.project):
   import ConstantAnalysis.*
   import interp.{arrayOps, catchThrown, createArray, createObject, createThrowable, ensureInitialization, makeStringObj, objAlloc, objectOps, project, readStaticField, store, throwClassWithMessage, throwValue, writeStaticField}
 

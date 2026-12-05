@@ -11,6 +11,7 @@ import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.{AFallible, CFailureException, CollectedFailures}
 import sturdy.language.bytecode.abstractions.{Addr, ExceptionTarget, Site}
 import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.{FixIn, JvmExcept}
 import sturdy.values.{Join, Topped, given}
 
@@ -361,7 +362,7 @@ object NjrTests:
   //   - the service providers that ServiceLoader instantiates at Site.ServiceProvider (the class is compared above)
   private def describesObject(interp: ConcreteInterpreter.Instance, c: CValue, concreteSite: Site, abstractSite: Site): Boolean =
     abstractSite match
-      case Site.StringLiteral(s) => s == interp.natives.hostString(c)
+      case Site.StringLiteral(s) => s == interp.jdkModels.hostString(c)
       case Site.ClassObject(t) => try interp.typeOfClassObject(c) == t catch case _: IllegalArgumentException => false
       case Site.ReflectiveMember(m) => reflectedMember(interp, c).contains(m)
       case Site.BoxedConstant(bt, v) => boxedValue(interp, c, bt).contains(v)
@@ -392,9 +393,9 @@ object NjrTests:
   // the class member reflected by a concrete java.lang.reflect.Method, Constructor or Field object
   private def reflectedMember(interp: ConcreteInterpreter.Instance, c: CValue): Option[org.opalj.br.ClassMember] =
     try
-      val cls = interp.natives.typeOf(c).asClassType
-      val clazz = interp.typeOfClassObject(interp.natives.readField(c, abstractions.FieldIdent(cls, "clazz", ClassType.Class))).asClassType
-      val slot = interp.natives.readField(c, abstractions.FieldIdent(cls, "slot", org.opalj.br.IntegerType)).asInt32(using interp.failure)
+      val cls = interp.jdkModels.typeOf(c).asClassType
+      val clazz = interp.typeOfClassObject(interp.jdkModels.readField(c, abstractions.FieldIdent(cls, "clazz", ClassType.Class))).asClassType
+      val slot = interp.jdkModels.readField(c, abstractions.FieldIdent(cls, "slot", org.opalj.br.IntegerType)).asInt32(using interp.failure)
       interp.project.classFile(clazz).flatMap: cf =>
         if cls == ClassType("java/lang/reflect/Field") then cf.fields.lift(slot) else cf.methods.lift(slot)
     catch case _: Exception => None
@@ -402,8 +403,8 @@ object NjrTests:
   // the value of a concrete box of the primitive type
   private def boxedValue(interp: ConcreteInterpreter.Instance, c: CValue, bt: org.opalj.br.BaseType): Option[Long] =
     try
-      val cls = interp.natives.typeOf(c).asClassType
-      interp.natives.readField(c, abstractions.FieldIdent(cls, "value", bt)) match
+      val cls = interp.jdkModels.typeOf(c).asClassType
+      interp.jdkModels.readField(c, abstractions.FieldIdent(cls, "value", bt)) match
         case CValue.Int32(i) => Some(i.toLong)
         case CValue.Int64(l) => Some(l)
         case _ => None
@@ -412,7 +413,7 @@ object NjrTests:
   def showConcrete(interp: ConcreteInterpreter.Instance, c: CValue): String = c match
     case CValue.ReferenceValue(ConcreteInterpreter.RefValue.Object((site, n), cls, _)) =>
       val content = if cls.thisType == ClassType.String then
-        try s" \"${String.valueOf(interp.natives.hostString(c)).take(40)}\"" catch case _: Throwable => ""
+        try s" \"${String.valueOf(interp.jdkModels.hostString(c)).take(40)}\"" catch case _: Throwable => ""
       else ""
       s"${cls.thisType.toJava}$content@${showSite(site)}#$n"
     case CValue.ReferenceValue(ConcreteInterpreter.RefValue.Array((site, n), _, arrayType, size)) =>
@@ -609,7 +610,7 @@ object NjrTests:
       val interp = CheckingInterpreter(proj, analysis)
       interpreter = Some(interp)
       given Site = Site.External
-      interp.stack.push(interp.natives.newArray(ClassType.String, Seq()))
+      interp.stack.push(interp.jdkModels.newArray(ClassType.String, Seq()))
       try
         interp.invokeExternal(main)
         ConcreteOutcome.Returns
@@ -618,8 +619,8 @@ object NjrTests:
         case CFailureException(interp.AbortEval.Native(m), _) =>
           ConcreteOutcome.Unsupported(s"native method ${m.classFile.thisType.toJava}.${m.name}")
         case ConcreteSturdyException(JvmExcept.ThrowObject(exc: CValue @unchecked, _, _)) =>
-          val message = try Option(interp.natives.hostString(interp.natives.readField(exc, abstractions.FieldIdent.ThrowableDetailMessage))) catch case _: Throwable => None
-          val excType = interp.natives.typeOf(exc)
+          val message = try Option(interp.jdkModels.hostString(interp.jdkModels.readField(exc, abstractions.FieldIdent.ThrowableDetailMessage))) catch case _: Throwable => None
+          val excType = interp.jdkModels.typeOf(exc)
           val raisedAt = interp.vmExceptionCallStacks.find(_._1 == excType).flatMap(_._2.headOption).map(m => s" (raised in ${m.toJava})").getOrElse("")
           ConcreteOutcome.Throws(excType, s"${excType.toJava}${message.map(": " + _).getOrElse("")}$raisedAt".take(300))
         case e: UnsupportedOperationException => ConcreteOutcome.Unsupported(String.valueOf(e.getMessage).take(200))

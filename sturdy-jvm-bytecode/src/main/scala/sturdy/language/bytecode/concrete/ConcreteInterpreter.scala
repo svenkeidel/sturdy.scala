@@ -1,8 +1,8 @@
-package sturdy.language.bytecode
+package sturdy.language.bytecode.concrete
 
 import org.opalj.br.*
-import org.opalj.br.instructions.Instruction
 import org.opalj.br.analyses.Project
+import org.opalj.br.instructions.Instruction
 import sturdy.data.{*, given}
 import sturdy.effect.allocation.{Allocator, CAllocatorIntIncrement}
 import sturdy.effect.callframe.ConcreteCallFrame
@@ -13,10 +13,12 @@ import sturdy.effect.store.{CStore, Store}
 import sturdy.effect.symboltable.ConcreteSymbolTable
 import sturdy.fix
 import sturdy.fix.ConcreteFixpoint
-import sturdy.language.bytecode.abstractions.{ArrayOpContext, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Site, StaticMethodDeclaration, getIdent}
+import sturdy.language.bytecode.abstractions.*
 import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveMethod, selectMethodForInvocation}
+import sturdy.language.bytecode.concrete.ConcreteInterpreter as ConcreteObjectOps
 import sturdy.language.bytecode.generic.*
 import sturdy.language.bytecode.util.ClassTypeValues
+import sturdy.language.bytecode.Interpreter
 import sturdy.values.arrays.*
 import sturdy.values.booleans.ConcreteBooleanBranching
 import sturdy.values.config
@@ -345,16 +347,16 @@ object ConcreteInterpreter extends Interpreter:
       finally callStack.pop()
 
     // models of native methods and of JDK methods that rely on VM initialization
-    lazy val natives: ConcreteJDKModels = ConcreteJDKModels(this)
+    lazy val jdkModels: ConcreteJDKModels = ConcreteJDKModels(this)
 
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
-      natives.invoke(mth, args)
+      jdkModels.invoke(mth, args)
 
     override protected def classInitialized(classType: ClassType)(using Fixed, Site): Unit =
-      natives.classInitialized(classType)
+      jdkModels.classInitialized(classType)
 
     override protected def requiresInitialization(classType: ClassType): Boolean =
-      !natives.modeledClasses.contains(classType.fqn)
+      !jdkModels.modeledClasses.contains(classType.fqn)
 
     // class objects are unique per type
     private val classObjects = scala.collection.mutable.Map[Type, Value]()

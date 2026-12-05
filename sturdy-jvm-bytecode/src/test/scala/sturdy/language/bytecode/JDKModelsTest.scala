@@ -6,6 +6,7 @@ import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.RealPrograms.*
 import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 
 // Soundness tests of the models of library methods of the constant analysis (analyses.ConstantJDKModels, the
@@ -53,7 +54,7 @@ class JDKModelsTest extends AnyFunSuite:
           try interp.invokeExternal(m)
           catch
             case ConcreteSturdyException(JvmExcept.ThrowObject(exc: ConcreteInterpreter.Value @unchecked, _, _)) =>
-              fail(s"the concrete interpreter throws ${interp.natives.typeOf(exc).toJava}")
+              fail(s"the concrete interpreter throws ${interp.jdkModels.typeOf(exc).toJava}")
             case CFailureException(kind, message) => fail(s"the concrete interpreter fails: $kind: $message")
         val violations = interp.violations.values.toSeq
         assert(violations.isEmpty, "\n" + violations.take(10).map((v, n) =>
@@ -67,9 +68,8 @@ class JDKModelsTest extends AnyFunSuite:
   // the dispatch is shared: each JDK method has at most one operation, and each method of an interface names a method
   // of the JDK (a misspelled descriptor would leave the method without a model)
   test("the interfaces of the models cover disjoint sets of methods of the JDK"):
-    val natives = ConcreteInterpreter.Instance(project, Map()).natives
-    val interfaces = Seq("JDKModels" -> natives, "ReflectionModels" -> natives.reflection,
-      "UnsafeModels" -> natives.unsafe, "VarHandleModels" -> natives.varHandles)
+    val jdkModels = ConcreteInterpreter.Instance(project, Map()).jdkModels
+    val interfaces = Seq("JDKModels" -> jdkModels, "ReflectionModels" -> jdkModels.reflection, "UnsafeModels" -> jdkModels.unsafe, "VarHandleModels" -> jdkModels.varHandles)
     for (n1, i1) <- interfaces; (n2, i2) <- interfaces if n1 < n2 do
       val shared = i1.modeledMethods intersect i2.modeledMethods
       assert(shared.isEmpty, s"$n1 and $n2 share operations for ${shared.mkString(", ")}")

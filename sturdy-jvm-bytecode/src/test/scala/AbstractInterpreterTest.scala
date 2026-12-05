@@ -7,8 +7,8 @@ import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.{DataInputStream, FileInputStream}
 import java.nio.file.Paths
-import sturdy.language.bytecode.ConcreteInterpreter
 import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 
 class AbstractInterpreterTest extends AnyFunSuite:
   test("abstract interpreter test"):

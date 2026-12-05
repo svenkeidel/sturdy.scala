@@ -8,6 +8,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.except.ConcreteSturdyException
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.abstractions.Site
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 
 import java.io.File
@@ -81,9 +82,9 @@ object RealPrograms:
       catch
         case CFailureException(interp.AbortEval.Exit(_), _) => Outcome.Finished
         case ConcreteSturdyException(JvmExcept.ThrowObject(exc: ConcreteInterpreter.Value, _, _)) =>
-          val message = try Option(interp.natives.hostString(interp.natives.readField(exc, abstractions.FieldIdent.ThrowableDetailMessage))) catch case _: Throwable => None
+          val message = try Option(interp.jdkModels.hostString(interp.jdkModels.readField(exc, abstractions.FieldIdent.ThrowableDetailMessage))) catch case _: Throwable => None
           val vmExceptions = interp.vmExceptionCallStacks.map((c, stack) => s"${c.toJava} at\n    ${stack.take(12).map(_.toJava).mkString("\n    ")}")
-          Outcome.UncaughtException(s"${interp.natives.typeOf(exc).toJava}${message.map(": " + _).getOrElse("")}\nlast exceptions raised by the JVM:\n  ${vmExceptions.mkString("\n  ")}")
+          Outcome.UncaughtException(s"${interp.jdkModels.typeOf(exc).toJava}${message.map(": " + _).getOrElse("")}\nlast exceptions raised by the JVM:\n  ${vmExceptions.mkString("\n  ")}")
         case t: Throwable => Outcome.Error(t, interp.failureCallStack.map(_.toJava))
     (interp.stdout.toString, outcome)
 

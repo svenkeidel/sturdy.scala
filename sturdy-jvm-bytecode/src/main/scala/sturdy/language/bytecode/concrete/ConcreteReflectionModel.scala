@@ -1,12 +1,13 @@
-package sturdy.language.bytecode
+package sturdy.language.bytecode.concrete
 
 import org.opalj.br.*
 import sturdy.data.noJoin
-import sturdy.language.bytecode.ConcreteInterpreter.{RefValue, Value}
 import sturdy.language.bytecode.abstractions.{FieldIdent, Site, getIdent}
 import sturdy.language.bytecode.algorithms.java6.selectVirtualMethod
-import sturdy.language.bytecode.generic.{ReflectionLookup, ReflectionModels}
+import sturdy.language.bytecode.concrete.ConcreteInterpreter.{RefValue, Value}
+import sturdy.language.bytecode.concrete.{ConcreteInterpreter, ConcreteJDKModels}
 import sturdy.language.bytecode.generic.ReflectionLookup.*
+import sturdy.language.bytecode.generic.{ReflectionLookup, ReflectionModels}
 
 // Model of the reflection API (java.lang.Class, java.lang.reflect) for the concrete interpreter: the concrete instance
 // of the interface generic.ReflectionModels, whose operations the constant analysis implements in
@@ -21,7 +22,7 @@ import sturdy.language.bytecode.generic.ReflectionLookup.*
 // returnType, parameterTypes, modifiers, ...), so that methods like getName, getParameterTypes, toString or equals
 // are interpreted from the bytecode of the JDK. The member that an object reflects is recovered from these fields.
 // Annotations, generic signatures and the module system are not modeled.
-class ReflectionModel(natives: ConcreteJDKModels) extends ReflectionModels[Value](natives.interp.project):
+class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionModels[Value](natives.interp.project):
   import natives.*
   import natives.interp.{arrayOps, catchThrown, createArray, createObject, ensureInitialization, project, readStaticField, store, throwClass, throwClassWithMessage, throwValue, writeStaticField, given}
 
@@ -283,7 +284,7 @@ class ReflectionModel(natives: ConcreteJDKModels) extends ReflectionModels[Value
   // -------------------------------------------------------------------------------------------------------------
   // arrays
 
-  private def arrayElement(array: Value, index: Value)(using site: Site): (ArrayType, sturdy.language.bytecode.ConcreteInterpreter.Addr) = ref(array) match
+  private def arrayElement(array: Value, index: Value)(using site: Site): (ArrayType, ConcreteInterpreter.Addr) = ref(array) match
     case RefValue.Null => throwNPE
     case RefValue.Array(_, addrs, at, size) =>
       val i = int(index)

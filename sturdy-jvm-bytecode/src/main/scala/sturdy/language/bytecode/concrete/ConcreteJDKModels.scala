@@ -1,12 +1,14 @@
-package sturdy.language.bytecode
+package sturdy.language.bytecode.concrete
 
 import org.opalj.br.*
 import org.opalj.br.analyses.Project
 import sturdy.data.noJoin
-import sturdy.language.bytecode.ConcreteInterpreter.{Addr, RefValue, Value}
 import sturdy.language.bytecode.abstractions.{FieldIdent, Site}
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
+import sturdy.language.bytecode.concrete.ConcreteInterpreter.{Addr, RefValue, Value}
 import sturdy.language.bytecode.generic.JDKModels
 import sturdy.language.bytecode.util.ClassTypeValues
+import sturdy.language.bytecode.{ServiceProviders}
 
 import java.net.URL
 import scala.collection.mutable
@@ -36,9 +38,9 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   private val identityHashes = mutable.Map[Any, Int]()
 
   // the concrete instances of the interfaces of the models of the reflection API, Unsafe and VarHandle
-  lazy val reflection: ReflectionModel = ReflectionModel(this)
-  lazy val unsafe: UnsafeModel = UnsafeModel(this)
-  lazy val varHandles: VarHandleModel = VarHandleModel(this)
+  lazy val reflection: ConcreteReflectionModel = ConcreteReflectionModel(this)
+  lazy val unsafe: ConcreteUnsafeModel = ConcreteUnsafeModel(this)
+  lazy val varHandles: ConcreteVarHandleModel = ConcreteVarHandleModel(this)
 
   def void: Value = Value.Void
 

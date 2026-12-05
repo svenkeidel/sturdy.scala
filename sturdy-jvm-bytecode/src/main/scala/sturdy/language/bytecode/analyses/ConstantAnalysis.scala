@@ -644,7 +644,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         .orElse(libraryModel(mth, args))
 
     // models of the reflection API and of boxing
-    private lazy val reflection = ReflectionModel(this)
+    private lazy val reflection = ConstantReflectionModel(this)
 
     // models of library methods that return objects of the program
     private lazy val models = ConstantJDKModels(this)

@@ -10,6 +10,7 @@ import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.abstractions.Site
 import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 import sturdy.values.Topped
 
@@ -142,7 +143,7 @@ object OpenJdkTests:
       case Some(main) =>
         val interp = ConcreteInterpreter.Instance(proj, Map())
         given Site = Site.External
-        val args = interp.natives.newArray(ClassType.String, run.args.map(interp.createStringObj))
+        val args = interp.jdkModels.newArray(ClassType.String, run.args.map(interp.createStringObj))
         interp.stack.push(args)
         try
           interp.invokeExternal(main)
@@ -154,8 +155,8 @@ object OpenJdkTests:
           case CFailureException(interp.AbortEval.Native(m), _) =>
             Outcome.Unsupported(s"native method ${m.classFile.thisType.toJava}.${m.name}")
           case ConcreteSturdyException(JvmExcept.ThrowObject(exc: ConcreteInterpreter.Value, _, _)) =>
-            val message = try Option(interp.natives.hostString(interp.natives.readField(exc, abstractions.FieldIdent.ThrowableDetailMessage))) catch case _: Throwable => None
-            val excType = interp.natives.typeOf(exc)
+            val message = try Option(interp.jdkModels.hostString(interp.jdkModels.readField(exc, abstractions.FieldIdent.ThrowableDetailMessage))) catch case _: Throwable => None
+            val excType = interp.jdkModels.typeOf(exc)
             // for exceptions raised by the JVM itself, the method that raised it
             val raisedAt = interp.vmExceptionCallStacks.find(_._1 == excType).flatMap(_._2.headOption).map(m => s" (raised in ${m.toJava})").getOrElse("")
             outcome(run, completed = false, s"${excType.toJava}${message.map(": " + _).getOrElse("")}$raisedAt${causes(interp, exc)}")
@@ -169,11 +170,11 @@ object OpenJdkTests:
   private def causes(interp: ConcreteInterpreter.Instance, exc: ConcreteInterpreter.Value, depth: Int = 0): String =
     if depth >= 3 then return ""
     try
-      val cause = interp.natives.readField(exc, abstractions.FieldIdent.ThrowableCause)
-      if interp.natives.isNull(cause) || interp.natives.identityHash(cause) == interp.natives.identityHash(exc) then ""
+      val cause = interp.jdkModels.readField(exc, abstractions.FieldIdent.ThrowableCause)
+      if interp.jdkModels.isNull(cause) || interp.jdkModels.identityHash(cause) == interp.jdkModels.identityHash(exc) then ""
       else
-        val message = Option(interp.natives.hostString(interp.natives.readField(cause, abstractions.FieldIdent.ThrowableDetailMessage)))
-        s"; caused by ${interp.natives.typeOf(cause).toJava}${message.map(": " + _).getOrElse("")}${causes(interp, cause, depth + 1)}"
+        val message = Option(interp.jdkModels.hostString(interp.jdkModels.readField(cause, abstractions.FieldIdent.ThrowableDetailMessage)))
+        s"; caused by ${interp.jdkModels.typeOf(cause).toJava}${message.map(": " + _).getOrElse("")}${causes(interp, cause, depth + 1)}"
     catch case _: Throwable => ""
 
   // ------------------------------------------------------------------------------------------------------------

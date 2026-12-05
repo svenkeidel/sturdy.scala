@@ -32,6 +32,7 @@ abstract class UnsafeModels[V](modelProject: Project[URL]) extends MethodModels[
   def unsafeCompareAndSet(unsafe: V, obj: V, offset: V, expected: V, value: V)(using Site, Fixed): Option[V] = None
   // compareAndExchangeInt, compareAndExchangeLong and compareAndExchangeReference
   def unsafeCompareAndExchange(unsafe: V, obj: V, offset: V, expected: V, value: V)(using Site, Fixed): Option[V] = None
+  def unsafeKnownObjectFieldOffset0(klass: V, field: V): Option[V] = None
 
   private val Unsafe = "jdk/internal/misc/Unsafe"
 
@@ -46,6 +47,7 @@ abstract class UnsafeModels[V](modelProject: Project[URL]) extends MethodModels[
     op(s"$Unsafe.objectFieldOffset1($Cls$Str)J")(a => unsafeObjectFieldOffset1(a(0), a(1), a(2))),
     op(s"$Unsafe.allocateInstance($Cls)$Obj")(a => unsafeAllocateInstance(a(0), a(1))),
     op(s"$Unsafe.fullFence()V")(a => unsafeFullFence(a(0))),
+    op(s"$Unsafe.knownObjectFieldOffset0(Ljava/lang/Class;Ljava/lang/String;)J")(a => unsafeKnownObjectFieldOffset0(a(0),a(1))),
   ) ++ types.flatMap((suffix, d) => Seq("", "Volatile").flatMap(ordering => Seq(
       op(s"$Unsafe.get$suffix$ordering(${Obj}J)$d")(a => unsafeGet(a(0), a(1), a(2))),
       op(s"$Unsafe.put$suffix$ordering(${Obj}J$d)V")(a => unsafePut(a(0), a(1), a(2), a(3))))))

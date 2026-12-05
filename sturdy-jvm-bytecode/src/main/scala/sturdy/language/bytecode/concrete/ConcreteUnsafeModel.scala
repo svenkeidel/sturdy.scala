@@ -1,11 +1,12 @@
-package sturdy.language.bytecode
+package sturdy.language.bytecode.concrete
 
 import org.opalj.br.*
 import sturdy.data.noJoin
-import sturdy.language.bytecode.ConcreteInterpreter.{RefValue, Value}
 import sturdy.language.bytecode.abstractions.{FieldIdent, Site}
-import sturdy.language.bytecode.generic.UnsafeModels
+import sturdy.language.bytecode.concrete.ConcreteInterpreter.{RefValue, Value}
+import sturdy.language.bytecode.concrete.{ConcreteInterpreter, ConcreteJDKModels}
 import sturdy.language.bytecode.generic.MethodModels.Fixed
+import sturdy.language.bytecode.generic.UnsafeModels
 
 import scala.collection.mutable
 
@@ -15,7 +16,7 @@ import scala.collection.mutable
 // The JDK uses Unsafe to access fields (e.g., in atomic classes) and array elements by their memory offset.
 // We assign artificial offsets to fields and model arrays with a base offset of 16 and the element sizes of HotSpot.
 // Only accesses that are aligned with a field or an array element of matching type are supported.
-class UnsafeModel(natives: ConcreteJDKModels) extends UnsafeModels[Value](natives.interp.project):
+class ConcreteUnsafeModel(natives: ConcreteJDKModels) extends UnsafeModels[Value](natives.interp.project):
   import natives.*
   import natives.interp.{store, createObject}
 
@@ -75,6 +76,7 @@ class UnsafeModel(natives: ConcreteJDKModels) extends UnsafeModels[Value](native
     classType(cls) match
       case ct: ClassType => Some(Value.Int64(fieldOffset(ct, fieldName)))
       case t => throw UnsupportedOperationException(s"objectFieldOffset of $t")
+  override def unsafeKnownObjectFieldOffset0(cls: Value, field: Value): Option[Value] = ???
   override def unsafeAllocateInstance(unsafe: Value, cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     classType(cls) match
       case ct: ClassType => Some(createObject(ct))

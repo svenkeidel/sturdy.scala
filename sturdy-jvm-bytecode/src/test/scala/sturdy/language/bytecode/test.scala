@@ -6,6 +6,7 @@ import org.opalj.br.instructions.*
 import org.opalj.io.process
 import org.scalatest.funsuite.AnyFunSuite
 import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 
 import java.io.{DataInputStream, File, FileInputStream}
 import java.nio.file.Paths

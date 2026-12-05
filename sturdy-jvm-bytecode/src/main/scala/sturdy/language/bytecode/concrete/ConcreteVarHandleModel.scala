@@ -1,9 +1,10 @@
-package sturdy.language.bytecode
+package sturdy.language.bytecode.concrete
 
 import org.opalj.br.*
 import sturdy.data.noJoin
-import sturdy.language.bytecode.ConcreteInterpreter.{Addr, RefValue, Value}
 import sturdy.language.bytecode.abstractions.{FieldIdent, Site}
+import sturdy.language.bytecode.concrete.ConcreteInterpreter.{Addr, RefValue, Value}
+import sturdy.language.bytecode.concrete.{ConcreteInterpreter, ConcreteJDKModels}
 import sturdy.language.bytecode.generic.VarHandleModels
 
 import scala.collection.mutable
@@ -14,7 +15,7 @@ import scala.collection.mutable
 // The access methods of VarHandle (get, set, compareAndSet, getAndAdd, ...) are signature polymorphic (JVM spec §2.9.3):
 // the descriptor of the invocation determines the arguments. Since the interpreter is single-threaded, all access
 // modes (plain, opaque, acquire/release, volatile) behave the same.
-class VarHandleModel(natives: ConcreteJDKModels) extends VarHandleModels[Value](natives.interp.project):
+class ConcreteVarHandleModel(natives: ConcreteJDKModels) extends VarHandleModels[Value](natives.interp.project):
   import natives.*
   import natives.interp.{createObject, store, staticFieldTable, ensureInitialization}
   import sturdy.language.bytecode.generic.MethodModels.Fixed

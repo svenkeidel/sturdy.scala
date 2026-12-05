@@ -9,6 +9,7 @@ import sturdy.effect.failure.{AFallible, CollectedFailures}
 import sturdy.language.bytecode.RealPrograms.*
 import sturdy.language.bytecode.abstractions.ExceptionTarget
 import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 import sturdy.values.Topped
 
@@ -112,7 +113,7 @@ object InstructionSoundness:
       try ConcreteOutcome.Returns(interp.invokeExternal(m))
       catch
         case ConcreteSturdyException(JvmExcept.ThrowObject(exc: CValue @unchecked, _, _)) =>
-          ConcreteOutcome.Throws(interp.natives.typeOf(exc))
+          ConcreteOutcome.Throws(interp.jdkModels.typeOf(exc))
         case e: InterruptedException => throw e
         case e: Exception => ConcreteOutcome.Fails(e.toString)
     (interp, outcome)
@@ -232,7 +233,7 @@ object InstructionSoundness:
         case (CValue.ReferenceValue(r), hv) => r match
           case ConcreteInterpreter.RefValue.Null => hv == null
           case ConcreteInterpreter.RefValue.Object(_, cls, _) if hv != null && cls.thisType == ClassType.String =>
-            hv == interp.natives.hostString(v)
+            hv == interp.jdkModels.hostString(v)
           case ConcreteInterpreter.RefValue.Object(_, cls, _) => hv != null && hv.getClass.getName == cls.thisType.toJava
           case ConcreteInterpreter.RefValue.Array(_, _, arrayType, size) =>
             hv != null && hv.getClass.getName == javaName(arrayType) && java.lang.reflect.Array.getLength(hv) == size

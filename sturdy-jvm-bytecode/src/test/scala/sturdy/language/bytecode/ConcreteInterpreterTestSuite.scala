@@ -14,6 +14,7 @@ import org.scalatest.matchers.should.Matchers
 import sturdy.effect.except.ConcreteSturdyException
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.abstractions.Site
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 import sturdy.language.bytecode.util.ClassTypeValues
 

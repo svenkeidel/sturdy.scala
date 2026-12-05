@@ -1,7 +1,7 @@
 import org.opalj.br.analyses.Project
 import org.scalatest.funsuite.AnyFunSuite
-import sturdy.language.bytecode.ConcreteInterpreter
 import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.concrete.ConcreteInterpreter
 
 import java.nio.file.Paths
 
