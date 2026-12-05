@@ -899,4 +899,100 @@ public class LibraryModelTargets {
         int v = m.getOrDefault("abc", 4);
         return m.last.value() * 10 + v;
     }
+
+    // pattern-matching switches (invokedynamic SwitchBootstraps.typeSwitch/enumSwitch); the guards restart the switch
+    private static int classify(Object x) {
+        return switch (x) {
+            case null -> 9;
+            case String s when s.length() > 5 -> 1;
+            case String s -> 2;
+            case Integer i -> 3;
+            case Item it -> it.value();
+            default -> 0;
+        };
+    }
+
+    public static int typeSwitchOnClasses() {
+        Object[] xs = {"abc", 5, new Item(4), null, 2.0, "abcdefg"};
+        int sum = 0;
+        for (Object x : xs) sum = sum * 10 + classify(x);
+        return sum;
+    }
+
+    private static int constant(String s) {
+        return switch (s) {
+            case "a" -> 1;
+            case String t when t.isEmpty() -> 2;
+            case "b" -> 3;
+            default -> 4;
+        };
+    }
+
+    public static int typeSwitchOnStrings() {
+        return constant("a") * 1000 + constant("") * 100 + constant("b") * 10 + constant("c");
+    }
+
+    enum Color { RED, GREEN, BLUE }
+
+    private static int color(Color c) {
+        return switch (c) {
+            case RED -> 1;
+            case Color d when d.ordinal() > 1 -> 2;
+            case GREEN -> 3;
+            default -> 4;
+        };
+    }
+
+    public static int enumSwitchWithGuards() {
+        int nullCase;
+        try {
+            color(null);
+            nullCase = 0;
+        } catch (NullPointerException e) {
+            nullCase = 5;
+        }
+        return color(Color.RED) * 1000 + color(Color.GREEN) * 100 + color(Color.BLUE) * 10 + nullCase;
+    }
+
+    // the pattern of JUnit's assertThrows: returns the exception if the executable throws one of the expected type
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> T expectThrows(Class<T> expected, Runnable r) {
+        try {
+            r.run();
+        } catch (Throwable e) {
+            if (expected.isInstance(e)) return (T) e;
+            throw new AssertionError("unexpected", e);
+        }
+        throw new AssertionError("nothing thrown");
+    }
+
+    public static int expectThrowsFromLibrary() {
+        java.util.Queue<Integer> q = new java.util.ArrayDeque<>();
+        java.util.NoSuchElementException e = expectThrows(java.util.NoSuchElementException.class, () -> q.element());
+        java.util.Iterator<Integer> it = new java.util.ArrayList<Integer>().iterator();
+        expectThrows(java.util.NoSuchElementException.class, it::next);
+        expectThrows(IllegalStateException.class, it::remove);
+        return e != null ? 1 : 0;
+    }
+
+    // JAXP factories: DatatypeFactory.newInstance finds the provider in META-INF/services of the test resources
+    public static final class TestDatatypeFactory extends javax.xml.datatype.DatatypeFactory {
+        static Item last;
+        public TestDatatypeFactory() { }
+        @Override public javax.xml.datatype.Duration newDuration(String s) { last = new Item(s.length()); return null; }
+        @Override public javax.xml.datatype.Duration newDuration(long ms) { return null; }
+        @Override public javax.xml.datatype.Duration newDuration(boolean positive, java.math.BigInteger years, java.math.BigInteger months,
+                java.math.BigInteger days, java.math.BigInteger hours, java.math.BigInteger minutes, java.math.BigDecimal seconds) { return null; }
+        @Override public javax.xml.datatype.XMLGregorianCalendar newXMLGregorianCalendar() { return null; }
+        @Override public javax.xml.datatype.XMLGregorianCalendar newXMLGregorianCalendar(String s) { return null; }
+        @Override public javax.xml.datatype.XMLGregorianCalendar newXMLGregorianCalendar(java.util.GregorianCalendar cal) { return null; }
+        @Override public javax.xml.datatype.XMLGregorianCalendar newXMLGregorianCalendar(java.math.BigInteger year, int month, int day,
+                int hour, int minute, int second, java.math.BigDecimal fractionalSecond, int timezone) { return null; }
+    }
+
+    public static int jaxpFactoryFindsProvider() throws Exception {
+        javax.xml.datatype.DatatypeFactory f = javax.xml.datatype.DatatypeFactory.newInstance();
+        f.newDuration("P1D");
+        return TestDatatypeFactory.last.value() * 10 + (f instanceof TestDatatypeFactory ? 1 : 0);
+    }
 }

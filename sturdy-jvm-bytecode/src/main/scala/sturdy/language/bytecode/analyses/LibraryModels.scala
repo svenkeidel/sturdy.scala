@@ -468,6 +468,56 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
       case _ => None
 
   // -------------------------------------------------------------------------------------------------------------
+  // the factories of JAXP and StAX (DocumentBuilderFactory.newInstance, TransformerFactory.newInstance, ...): the
+  // JDK's FactoryFinder takes the class named by the system property of the factory, then by jaxp.properties (which
+  // names none in the JDK), then the first provider of the factory class that ServiceLoader finds (META-INF/services
+  // of the program: ServiceProviders), and only without one the JDK's implementation. The model returns an instance
+  // of a provider of the program (any of them, since the order of the class path is not modeled), or an unknown
+  // object (the JDK's implementation) if there is none. SchemaFactory and XPathFactory only take providers that
+  // support the schema language or object model, so they may also return the JDK's implementation.
+  // XMLReaderFactory.createXMLReader reads the class name of the reader from the system property and from
+  // META-INF/services/org.xml.sax.driver. The variants with a class name instantiate the named class (unknown if the
+  // name is unknown or not a class of the program). System properties that the program sets are not modeled.
+
+  private val factoryTypes: Map[String, Boolean] = Map( // the factory class -> whether the JDK's implementation may be chosen over the providers
+    "javax/xml/parsers/DocumentBuilderFactory" -> false, "javax/xml/parsers/SAXParserFactory" -> false,
+    "javax/xml/transform/TransformerFactory" -> false, "javax/xml/datatype/DatatypeFactory" -> false,
+    "javax/xml/stream/XMLInputFactory" -> false, "javax/xml/stream/XMLOutputFactory" -> false,
+    "javax/xml/stream/XMLEventFactory" -> false, "javax/xml/validation/SchemaFactory" -> true,
+    "javax/xml/xpath/XPathFactory" -> true)
+  private val SaxDriverService = ClassType("org/xml/sax/driver")
+
+  private def isFactoryLookup(mth: Method): Boolean =
+    val cls = mth.classFile.thisType.fqn
+    (factoryTypes.contains(cls) && Set("newInstance", "newFactory").contains(mth.name) && mth.returnType == mth.classFile.thisType) ||
+      (cls == "org/xml/sax/helpers/XMLReaderFactory" && mth.name == "createXMLReader")
+
+  private def factoryLookup(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Value =
+    val factory = mth.classFile.thisType
+    val service = if factory.fqn == "org/xml/sax/helpers/XMLReaderFactory" then SaxDriverService else factory
+    val declared = declaredExceptions(mth)
+    // the argument with the name of the factory class: newInstance(String, ClassLoader) of javax.xml.parsers,
+    // .transform and .datatype, newInstance(language or object model, String, ClassLoader) of SchemaFactory and
+    // XPathFactory, createXMLReader(String). (The String of the StAX factories names a property, not a class.)
+    val nameIndex: Option[Int] = mth.parameterTypes.toSeq match
+      case Seq(ClassType.String) if service == SaxDriverService => Some(0)
+      case Seq(ClassType.String, _) if !factory.fqn.startsWith("javax/xml/stream/") => Some(0)
+      case Seq(ClassType.String, ClassType.String, _) => Some(1)
+      case _ => None
+    val instances: Seq[() => Value] =
+      nameIndex match
+        case Some(i) =>
+          knownString(args(i).asRef.copy(maybeNull = false)).map(n => ClassType(n.replace('.', '/'))) match
+            case Some(c) if project.classFile(c).exists(cf => !project.isLibraryType(c) && !cf.isAbstract) => Seq(() => provider(c))
+            case _ => Seq(() => unknownObject)
+        case None =>
+          val providers = ServiceProviders.of(project).getOrElse(service, Seq())
+            .filter(p => project.classFile(p).exists(cf => !project.isLibraryType(p) && !cf.isAbstract))
+          providers.map(p => () => provider(p)) ++
+            Option.when(providers.isEmpty || factoryTypes.getOrElse(factory.fqn, true))(() => unknownObject)
+    mayThrow(alternatives(instances), declared*)
+
+  // -------------------------------------------------------------------------------------------------------------
   // java.sql.DriverManager: the registered drivers are stored at a synthetic static location. Drivers are registered
   // with registerDriver (usually by the static initializer of the driver class, e.g., after Class.forName) and, when
   // the driver manager initializes its drivers, are the providers of java.sql.Driver in META-INF/services (the
@@ -732,6 +782,7 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
       case _ if !mth.isStatic && isSubtype(mth.classFile.thisType, ReferenceType) && project.isLibraryType(mth.classFile.thisType) =>
         referenceModel(mth.name, desc, args)
       case _ if mth.isStatic && key.startsWith("java/sql/DriverManager.") => driverManagerModel(mth, args)
+      case _ if mth.isStatic && isFactoryLookup(mth) => Some(factoryLookup(mth, args))
       case _ if mth.isStatic => staticModel(key, args)
       case _ => args.head match
         case Value.ReferenceValue(r) if r.objects.size == 1 && r.arrays.isEmpty && !r.unknown && isContainer(r.objects.head) =>
@@ -950,6 +1001,18 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
       case "java/util/Collections.emptyList()Ljava/util/List;" => Some(owned(ListType))
       case "java/util/Collections.emptySet()Ljava/util/Set;" => Some(owned(SetType))
       case "java/util/Collections.emptyMap()Ljava/util/Map;" => Some(owned(MapType))
+      // Objects.requireNonNull: the argument, or NullPointerException (javac emits it for null checks, e.g., of the
+      // selectors of switches and of the receivers of method references)
+      case "java/util/Objects.requireNonNull(Ljava/lang/Object;)Ljava/lang/Object;" |
+           "java/util/Objects.requireNonNull(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;" => Some(nonNull(args.head)(v => v))
+      case "java/util/Objects.requireNonNull(Ljava/lang/Object;Ljava/util/function/Supplier;)Ljava/lang/Object;" =>
+        // the supplier of the message is called if the argument is null
+        Some(nonNull(args.head)(v => v))
+      case "java/util/Objects.requireNonNullElse(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;" =>
+        val r = args.head.asRef
+        Some(alternatives(
+          Option.when(!r.isDefinitelyNull)(() => Value.ReferenceValue(r.copy(maybeNull = false))).toSeq ++
+            Option.when(r.mayBeNull)(() => nonNull(args(1))(v => v))))
       case "java/util/ServiceLoader.load(Ljava/lang/Class;)Ljava/util/ServiceLoader;" |
            "java/util/ServiceLoader.load(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;" |
            "java/util/ServiceLoader.loadInstalled(Ljava/lang/Class;)Ljava/util/ServiceLoader;" => Some(serviceLoader(args.head))
