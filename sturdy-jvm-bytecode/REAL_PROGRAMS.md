@@ -341,7 +341,8 @@ causes were library methods that change objects of the program: the constructor 
 `String.getChars` writes into an array of the program (the analysis assumed `'\0'`), and library constructors
 initialize the public fields of library objects that the program reads.
 
-**Added:** `analyses/JDKModels.scala`:
+**Added:** `analyses/ConstantJDKModels.scala` (the instance of the analysis of the interface `generic/JDKModels.scala`,
+which has one operation per modeled JDK method; `ConcreteJDKModels.scala` is the instance of the concrete interpreter):
 
 * `Object.clone` (also of collections): a shallow copy allocated at the call site, as in the concrete interpreter.
 * `java.util` collections and maps allocated by the program have abstract contents, stored at synthetic fields of the

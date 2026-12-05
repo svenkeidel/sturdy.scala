@@ -342,7 +342,7 @@ object NjrTests:
           o.oid.addrs.exists:
             case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
             case _ => false)) ||
-          // the class of a view of a library model is the interface that the library method declares (JDKModels)
+          // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels)
           (ConstantAnalysis.isLibraryView(o) && interp.project.classHierarchy.isSubtypeOf(cls.thisType, o.cls.thisType)))
       case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
         ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||

@@ -8,8 +8,9 @@ import sturdy.language.bytecode.RealPrograms.*
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.generic.JvmExcept
 
-// Soundness tests of the models of library methods of the constant analysis (analyses.JDKModels), one test per
-// model. The targets are the public static methods of programs/JDKModelTargets.java; each stores objects of the
+// Soundness tests of the models of library methods of the constant analysis (analyses.ConstantJDKModels, the
+// abstract instance of the interface generic.JDKModels), one test per model: the soundness lemmas of the operations
+// of the interface (the operation of the analysis approximates the one of the concrete interpreter). The targets are the public static methods of programs/JDKModelTargets.java; each stores objects of the
 // program in a library data structure, gets them back and calls a method of the program on them.
 //
 // For each target, the test checks (with the instrumented interpreters of NjrTests) that

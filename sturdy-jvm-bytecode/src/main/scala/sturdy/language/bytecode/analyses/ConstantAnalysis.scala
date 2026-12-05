@@ -186,7 +186,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val objectCalls: Seq[() => Value] = ref.objects.toSeq.map: o =>
         () =>
           if isLibraryView(o) then
-            // the class of a view (see JDKModels) is the interface that the library method declares, the method is
+            // the class of a view (see ConstantJDKModels) is the interface that the library method declares, the method is
             // that of the interface (or of Object), which the models handle
             declaredMethod(o.cls, staticMethod) match
               case Some(mth) => invoke(objectRef(o), mth, args)
@@ -293,7 +293,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case Seq(Addr.Object(site)) => Some(site)
       case _ => None
 
-  // objects that the models of library methods return to give access to the contents of collections (JDKModels)
+  // objects that the models of library methods return to give access to the contents of collections (ConstantJDKModels)
   def isLibraryView(o: AbstractObject): Boolean = objectSite(o) match
     case Some(Site.LibraryView(_, _)) => true
     case _ => false
@@ -644,7 +644,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     private lazy val reflection = ReflectionModel(this)
 
     // models of library methods that return objects of the program
-    private lazy val models = JDKModels(this)
+    private lazy val models = ConstantJDKModels(this)
 
     private def libraryModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       if isTemplateMethod(mth, args) then None
@@ -720,7 +720,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)
           .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
       .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) && LibrarySummaries.hasSummary(m))
-      // the parsers of the XML factories call the handlers of the program (JDKModels)
+      // the parsers of the XML factories call the handlers of the program (ConstantJDKModels)
       .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 
     private class ArgsView(args: Seq[Value], offset: Int) extends LibrarySummaries.Args:

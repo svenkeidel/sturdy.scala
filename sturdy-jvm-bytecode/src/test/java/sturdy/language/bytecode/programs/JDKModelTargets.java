@@ -3,7 +3,7 @@ package sturdy.language.bytecode.programs;
 import java.util.*;
 
 // Targets of JDKModelsTest: every public static method without parameters tests the model of one library method
-// (analyses.JDKModels). The methods store objects of the program (Item) in a library data structure, get them back
+// (analyses.ConstantJDKModels). The methods store objects of the program (Item) in a library data structure, get them back
 // and call a method of the program on them, whose result they return.
 public class JDKModelTargets {
     static final class Item implements Comparable<Item>, Cloneable {

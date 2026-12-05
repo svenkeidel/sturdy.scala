@@ -1,0 +1,1280 @@
+package sturdy.language.bytecode.analyses
+
+import org.opalj.br.*
+import org.opalj.br.analyses.Project
+import sturdy.data.MayJoin.WithJoin
+import sturdy.effect.failure.Failure
+import sturdy.language.bytecode.abstractions.{Addr, AddrSet, FieldIdent, InvokeType, Site, StaticMethodDeclaration, ViewKind}
+import sturdy.language.bytecode.ServiceProviders
+import sturdy.language.bytecode.generic.JDKModels
+import sturdy.language.bytecode.util.ClassTypeValues
+import sturdy.values.Topped
+import sturdy.values.references.PowersetAddr
+
+import java.net.URL
+
+// Models of library methods that return objects of the analyzed program, for the constant analysis: the abstract
+// instance of the interface of the models of JDK methods (generic.JDKModels), whose operations the concrete
+// interpreter implements in ConcreteJDKModels. The operations that the analysis does not model have their default
+// (None): the method is treated like any library method without a model (ConstantAnalysis.libraryModel).
+//
+// Without a model, the result of a library method is an unknown value. When the program calls one of its own methods
+// on such an unknown object, the analysis cannot know which method is called and does not analyze it, which is
+// unsound for programs that store their own objects in library data structures and get them back. The models return
+// the objects of the program that the library methods return:
+//
+// - Object.clone: a shallow copy of the receiver, allocated at the call site.
+// - collections and maps (java.util): every collection or map object that the program allocates has abstract contents,
+//   stored at synthetic fields of the object: the elements of a collection, or the keys and the values of a map. The
+//   models of the methods that add elements (add, put, addAll, ...) join the added values into the contents (weak
+//   updates), the models of the methods that return elements (get, remove, poll, next, ...) return the contents.
+//   Iterators, views (keySet, values, entrySet, subList, unmodifiable wrappers, Arrays.asList) and map entries are
+//   abstract objects allocated at Site.LibraryView(kind, call site) that refer to the object whose contents they
+//   give access to. Their class is the interface that the library method declares (their concrete class is unknown),
+//   so instanceof checks on them are only decided for supertypes of that interface.
+// - the models call the methods of the program that the library methods call: hashCode and equals of the keys of
+//   hash-based collections, compareTo or the comparator of sorted collections and priority queues, equals for
+//   contains/indexOf/remove (in both directions, since the library compares in both directions).
+// - ThreadLocal: the value is stored at a synthetic field of the thread local object; get also returns the initial
+//   value (initialValue, which the program may override, or the supplier of withInitial).
+// - Reference (soft, weak and phantom references): the referent is stored at a synthetic field; get may also return
+//   null, since the garbage collector may clear the reference.
+//
+// - library methods without a model may write the fields that library classes declare in the objects that the program
+//   allocated and passes to them (e.g., the constructor of a library class or of a library superclass), which therefore
+//   become unknown.
+// - arrays: System.arraycopy and Arrays.fill write the copied or given values into the arrays. Other library methods
+//   without a model or summary may write anything into the arrays that they get, unless they only read them (e.g.,
+//   the methods of String except getChars/getBytes, of Arrays except fill/setAll, and of print streams).
+//
+// Soundness assumptions: the contents are only tracked for collections and maps of library classes that the program
+// allocates. If such an object is passed to a library method without a model, the contents become unknown, since the
+// method may add elements to it. Collections that are reachable from the arguments only through other objects are not
+// made unknown. Subclasses of collections in the program are not modeled (their methods may be overridden). Methods
+// of the program that unmodeled library methods call (e.g., the consumer of forEach) are not analyzed.
+//
+// The concrete interpreter executes the bytecode of the JDK for most of these methods; it models their native methods
+// (Object.clone, Reference.get0/refersTo0/clear0) in ConcreteJDKModels. JDKModelsTest tests the soundness of each
+// model against the concrete interpreter, and the concrete interpreter against the JVM.
+class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[ConstantAnalysis.Value](interp.project):
+  import ConstantAnalysis.*
+  import interp.{arrayAlloc, arrayOps, objAlloc, objectOps, project, store}
+
+  private type Fixed = interp.Fixed
+
+  private given WithJoin[Value] = interp.jvV
+  private given WithJoin[Unit] = interp.joinUnit
+  private given Failure = interp.failure
+  private given Project[URL] = interp.project
+
+  private def throwClass(c: ClassType)(using site: Site): Nothing = interp.throwClass(site)(c)
+
+  private def npe(using Site): Nothing = throwClass(ClassType.NullPointerException)
+
+  private val unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
+  private val unknownValue: Value = topOf(ClassType.Object)
+  private val nullValue: Value = Value.ReferenceValue(nullRef)
+  private val void: Value = Value.Void
+  private val topInt: Value = Value.Int32(Topped.Top)
+
+  private def isSubtype(sub: ReferenceType, sup: ReferenceType): Boolean = project.classHierarchy.isSubtypeOf(sub, sup)
+
+  private def alternatives(alts: Seq[() => Value]): Value = joinAll(alts)
+
+  // the value, or one of the exceptions
+  private def mayThrow(v: => Value, exceptions: ClassType*)(using Site): Value =
+    alternatives((() => v) +: exceptions.map(c => () => throwClass(c)))
+
+  // the alternatives of an operation on a reference: one for each abstract object and array, and for unknown objects and null
+  private def onRef(v: Value)(obj: AbstractObject => Value)(arr: AbstractArray => Value)(unknown: => Value)(isNull: => Value): Value =
+    val r = v.asRef
+    val alts = r.objects.toSeq.map(o => () => obj(o)) ++ r.arrays.toSeq.map(a => () => arr(a)) ++
+      Option.when(r.unknown)(() => unknown) ++ Option.when(r.mayBeNull)(() => isNull)
+    if alts.isEmpty then unknown else alternatives(alts)
+
+  // throws a NullPointerException if the value is null, continues with the non-null value otherwise
+  private def nonNull(v: Value)(f: Value => Value)(using Site): Value =
+    val r = v.asRef
+    if r.isDefinitelyNull then npe
+    else if r.mayBeNull then alternatives(Seq(() => f(Value.ReferenceValue(r.copy(maybeNull = false))), () => npe))
+    else f(v)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.Object.clone (a native method; the concrete interpreter models it in ConcreteJDKModels.objectClone)
+
+  // a shallow copy, allocated at the call site like the copy of the concrete interpreter
+  def cloneValue(receiver: Value)(using site: Site): Value =
+    onRef(receiver)(cloneObject)(cloneArray)(unknownObject)(npe)
+
+  // the copy of an array has the same type, length and elements
+  private def cloneArray(a: AbstractArray)(using site: Site): Value =
+    val elements = store.read(a.elements).getOrElse(Value.TopValue)
+    arrayOps.makeArray(site)(arrayAlloc(site), elements, a.arrayType, Value.Int32(a.length))
+
+  // the copy of an object has the same class and field values; objects of classes that do not implement Cloneable
+  // cannot be cloned. Collections are copied with their contents.
+  private def cloneObject(o: AbstractObject)(using site: Site): Value =
+    if !isSubtype(o.cls.thisType, ClassType.Cloneable) then throwClass(ClassTypeValues.CloneNotSupportedException)
+    else
+      val fields = o.fields.toSeq.map: (ident, addr) =>
+        (store.read(addr).getOrElse(topOf(ident.fieldType)), Site.FieldInitialization(site, ident), ident)
+      val copy = objectOps.makeObject(objAlloc(site), o.cls, fields)
+      if isContainer(o) then
+        val source = Value.ReferenceValue(objectRef(o))
+        Seq(Slot.Elements, Slot.Values, Slot.Comparator).foreach(slot => read(source, slot).foreach(write(copy, slot, _)))
+      copy
+
+  // -------------------------------------------------------------------------------------------------------------
+  // contents of collections and maps
+
+  private val CollectionType = ClassType("java/util/Collection")
+  private val ListType = ClassType("java/util/List")
+  private val SetType = ClassType("java/util/Set")
+  private val SortedSetType = ClassType("java/util/SortedSet")
+  private val NavigableSetType = ClassType("java/util/NavigableSet")
+  private val MapType = ClassType("java/util/Map")
+  private val SortedMapType = ClassType("java/util/SortedMap")
+  private val NavigableMapType = ClassType("java/util/NavigableMap")
+  private val EntryType = ClassType("java/util/Map$Entry")
+  private val IteratorType = ClassType("java/util/Iterator")
+  private val ListIteratorType = ClassType("java/util/ListIterator")
+  private val EnumerationType = ClassType("java/util/Enumeration")
+  private val DictionaryType = ClassType("java/util/Dictionary")
+  private val StackType = ClassType("java/util/Stack")
+  private val VectorType = ClassType("java/util/Vector")
+  private val HashtableType = ClassType("java/util/Hashtable")
+  private val PriorityQueueType = ClassType("java/util/PriorityQueue")
+  private val ComparatorType = ClassType("java/util/Comparator")
+  private val ComparableType = ClassType("java/lang/Comparable")
+
+  private val NoSuchElementException = ClassType("java/util/NoSuchElementException")
+  private val ConcurrentModificationException = ClassType("java/util/ConcurrentModificationException")
+  private val EmptyStackException = ClassType("java/util/EmptyStackException")
+  private val IndexOutOfBoundsException = ClassType("java/lang/IndexOutOfBoundsException")
+  private val UnsupportedOperationException = ClassType("java/lang/UnsupportedOperationException")
+  private val IllegalStateException = ClassType("java/lang/IllegalStateException")
+  private val IllegalArgumentException = ClassType("java/lang/IllegalArgumentException")
+
+  // the slots of the contents: the elements of a collection (the keys of a map), the values of a map, and the
+  // comparator of a sorted collection
+  private enum Slot:
+    case Elements, Values, Comparator
+
+  private def slotIdent(slot: Slot): FieldIdent = slot match
+    case Slot.Elements => FieldIdent(ClassType.Object, "$elements", ClassType.Object)
+    case Slot.Values => FieldIdent(ClassType.Object, "$values", ClassType.Object)
+    case Slot.Comparator => FieldIdent(ClassType.Object, "$comparator", ClassType.Object)
+
+  // the object whose contents a view gives access to
+  private val Backing = FieldIdent(ClassType.Object, "$backing", ClassType.Object)
+
+  private def sites(o: AbstractObject): Set[Site] = o.oid.addrs.collect { case Addr.Object(s) => s }
+
+  private def fieldAddr(o: AbstractObject, ident: FieldIdent): AddrSet = PowersetAddr(sites(o).map(s => Addr.Field(s, ident)))
+
+  def viewKind(o: AbstractObject): Option[ViewKind] = sites(o).toSeq match
+    case Seq(Site.LibraryView(kind, _)) => Some(kind)
+    case _ => None
+
+  def isView(o: AbstractObject): Boolean = viewKind(o).isDefined
+
+  private val containerTypes = Seq(CollectionType, MapType, DictionaryType)
+
+  // collections and maps of library classes allocated by the program, and views. Other iterators (e.g., Scanner,
+  // StringTokenizer) are not containers: their elements do not come from methods that add elements.
+  def isContainer(o: AbstractObject): Boolean =
+    isView(o) || (project.isLibraryType(o.cls.thisType) && containerTypes.exists(t => isSubtype(o.cls.thisType, t)))
+
+  // where the contents of a slot of a value are stored
+  private enum Source:
+    case Stored(addr: AddrSet)
+    // the entries of a map (they are created when they are read)
+    case Entries(map: Value)
+    // the contents are unknown
+    case Unknown
+
+  private def backing(o: AbstractObject): Value = store.read(fieldAddr(o, Backing)).getOrElse(unknownValue)
+
+  private def sources(v: Value, slot: Slot, depth: Int = 0): Seq[Source] =
+    if depth > 8 then return Seq(Source.Unknown)
+    v match
+      case Value.ReferenceValue(r) =>
+        Option.when(r.unknown)(Source.Unknown).toSeq ++
+          r.arrays.toSeq.flatMap(a => if slot == Slot.Elements then Seq(Source.Stored(a.elements)) else Seq()) ++
+          r.objects.toSeq.flatMap(o => objectSources(o, slot, depth))
+      case _ => Seq(Source.Unknown)
+
+  private def objectSources(o: AbstractObject, slot: Slot, depth: Int): Seq[Source] =
+    def viewed(s: Slot) = sources(backing(o), s, depth + 1)
+    viewKind(o) match
+      case None => if isContainer(o) then Seq(Source.Stored(fieldAddr(o, slotIdent(slot)))) else Seq(Source.Unknown)
+      case Some(ViewKind.Owned) => Seq(Source.Stored(fieldAddr(o, slotIdent(slot))))
+      case Some(ViewKind.Map) => viewed(slot)
+      case Some(ViewKind.Entry) => if slot == Slot.Comparator then Seq() else viewed(slot)
+      case Some(ViewKind.Elements) => if slot == Slot.Values then Seq() else viewed(slot)
+      case Some(ViewKind.Values) => slot match
+        case Slot.Elements => viewed(Slot.Values)
+        case Slot.Values => Seq()
+        case Slot.Comparator => Seq()
+      case Some(ViewKind.Entries) => slot match
+        case Slot.Elements => Seq(Source.Entries(backing(o)))
+        case _ => Seq()
+
+  // the contents of a slot, None if the slot is empty
+  private def read(v: Value, slot: Slot)(using site: Site): Option[Value] =
+    val values = sources(v, slot).flatMap:
+      case Source.Stored(addr) => store.read(addr) match
+        case sturdy.data.JOptionA.Some(x) => Some(x)
+        case sturdy.data.JOptionA.NoneSome(x) => Some(x)
+        case sturdy.data.JOptionA.None() => None
+      case Source.Entries(map) => Some(view(ViewKind.Entry, map, EntryType))
+      case Source.Unknown => Some(unknownValue)
+    values.reduceOption((v1, v2) => alternatives(Seq(() => v1, () => v2)))
+
+  // adds the value to the contents of a slot
+  private def write(target: Value, slot: Slot, v: Value): Unit =
+    sources(target, slot).foreach:
+      case Source.Stored(addr) => store.write(addr, v)
+      case _ => ()
+
+  // the contents of a collection or map may become anything (e.g., when it is passed to an unmodeled library method)
+  def makeUnknown(v: Value): Unit = v match
+    case Value.ReferenceValue(r) =>
+      val containers = r.objects.filter(isContainer)
+      if containers.nonEmpty then
+        val target = Value.ReferenceValue(AbstractReference(containers, Set(), false, false))
+        write(target, Slot.Elements, unknownValue)
+        write(target, Slot.Values, unknownValue)
+    case _ => ()
+
+  // a library method without a model may write the fields that library classes declare in the objects that the
+  // program allocated and that the method gets (e.g., the constructor of a library class or of the library superclass
+  // of a class of the program initializes its fields): these fields become unknown. The objects that the models
+  // allocate (class objects, reflective objects, boxes, views) are not changed by unmodeled methods.
+  def writeLibraryFields(args: Seq[Value]): Unit = args.foreach:
+    case Value.ReferenceValue(r) =>
+      r.objects.filter(o => sites(o).exists(isProgramAllocation)).foreach(_.fields.foreach: (ident, addr) =>
+        if project.isLibraryType(ident.declaringClass) then store.write(addr, topOf(ident.fieldType)))
+    case _ => ()
+
+  private def isProgramAllocation(site: Site): Boolean = site match
+    case Site.Instruction(mth, _) => !project.isLibraryType(mth.classFile.thisType)
+    case _ => false
+
+  // library classes whose methods only read the arrays that they get (except for the given methods)
+  private val readsArrays: Map[String, Set[String]] = Map(
+    "java/lang/String" -> Set("getChars", "getBytes"),
+    "java/util/Arrays" -> Set("fill", "setAll", "parallelSetAll", "parallelPrefix"),
+    "java/io/PrintStream" -> Set(),
+    "java/io/PrintWriter" -> Set(),
+    "java/io/OutputStream" -> Set(),
+    "java/io/Writer" -> Set(),
+    "java/lang/Math" -> Set(),
+    "java/lang/StrictMath" -> Set())
+
+  // a library method without a model or summary may write anything into the arrays that it gets, unless it is known
+  // to only read them
+  def writeArrayArguments(mth: Method, args: Seq[Value]): Unit =
+    val readOnly = readsArrays.get(mth.classFile.thisType.fqn).exists(writing => !writing.contains(mth.name))
+    if !readOnly then args.foreach:
+      case Value.ReferenceValue(r) => r.arrays.foreach(a => store.write(a.elements, topOf(a.arrayType.componentType)))
+      case _ => ()
+
+  // System.arraycopy: the destination arrays get the elements of the source arrays
+  private def arraycopy(src: Value, srcPos: Value, dest: Value, destPos: Value, length: Value)(using site: Site): Value =
+    nonNull(src)(src => nonNull(dest): dest =>
+      val srcArrays = src.asRef.arrays
+      val destArrays = dest.asRef.arrays
+      val srcElements = srcArrays.toSeq.flatMap(a => store.read(a.elements).toOption) ++
+        Option.when(src.asRef.unknown || src.asRef.objects.nonEmpty)(Value.TopValue)
+      destArrays.foreach(d => srcElements.foreach(e => store.write(d.elements, e)))
+      // the copy fails if the arrays are not arrays of compatible types or the ranges are not within the arrays
+      val storeChecks = for s <- srcArrays.toSeq.map(_.arrayType.componentType); d <- destArrays.toSeq.map(_.arrayType.componentType) yield
+        if s.isBaseType || d.isBaseType then (if s == d then Some(false) else Some(true))
+        else if isSubtype(s.asReferenceType, d.asReferenceType) then Some(false) else None
+      val unknownTypes = src.asRef.unknown || dest.asRef.unknown || src.asRef.objects.nonEmpty || dest.asRef.objects.nonEmpty
+      val mayFailStore = unknownTypes || storeChecks.exists(!_.contains(false))
+      val inBounds = (srcPos, destPos, length) match
+        case (Value.Int32(Topped.Actual(sp)), Value.Int32(Topped.Actual(dp)), Value.Int32(Topped.Actual(n))) if sp >= 0 && dp >= 0 && n >= 0 =>
+          val fits = (arrays: Set[AbstractArray], pos: Int) => arrays.forall(a => a.length match
+            case Topped.Actual(l) => pos.toLong + n <= l
+            case Topped.Top => false)
+          fits(srcArrays, sp) && fits(destArrays, dp) && !src.asRef.unknown && !dest.asRef.unknown
+        case _ => false
+      val exceptions = Option.when(mayFailStore)(ClassType.ArrayStoreException).toSeq ++
+        Option.when(!inBounds)(ClassType.ArrayIndexOutOfBoundsException).toSeq
+      mayThrow(void, exceptions*))
+
+  // Arrays.fill(array, [from, to,] value)
+  private def fill(array: Value, value: Value, ranged: Boolean)(using site: Site): Value =
+    nonNull(array): a =>
+      a.asRef.arrays.foreach(arr => store.write(arr.elements, value))
+      val exceptions = (if ranged then Seq(IllegalArgumentException, ClassType.ArrayIndexOutOfBoundsException) else Seq()) ++
+        (if a.asRef.arrays.exists(!_.arrayType.componentType.isBaseType) then Seq(ClassType.ArrayStoreException) else Seq())
+      mayThrow(void, exceptions*)
+
+  // an element of a slot, or one of the exceptions if the slot is empty
+  private def element(v: Value, slot: Slot, exceptions: ClassType*)(using Site): Value =
+    read(v, slot) match
+      case Some(e) => mayThrow(e, exceptions*)
+      case None if exceptions.nonEmpty => alternatives(exceptions.map(c => () => throwClass(c)))
+      case None => unknownValue
+
+  private def elementOrNull(v: Value, slot: Slot)(using Site): Value =
+    read(v, slot).map(e => alternatives(Seq(() => e, () => nullValue))).getOrElse(nullValue)
+
+  // a view of the contents of the backing object, allocated at the call site
+  private def view(kind: ViewKind, backingValue: Value, cls: ClassType)(using site: Site): Value =
+    val v = interp.createObject(cls)(using Site.LibraryView(kind, site))
+    v.asRef.objects.foreach(o => store.write(fieldAddr(o, Backing), backingValue))
+    v
+
+  // a collection with its own contents, allocated at the call site
+  private def owned(cls: ClassType)(using site: Site): Value =
+    interp.createObject(cls)(using Site.LibraryView(ViewKind.Owned, site))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // calls of methods of the program by library methods
+
+  private def isProgramObject(o: AbstractObject): Boolean = !project.isLibraryType(o.cls.thisType)
+
+  // calls the method on the objects of the program that the receiver may be (the methods of library objects are
+  // library methods, which are not analyzed). The result is ignored, the exceptions are propagated.
+  private def callBack(receiver: Value, declaringClass: ClassType, name: String, descriptor: String, args: Seq[Value],
+                       invokeType: InvokeType = InvokeType.Virtual)(using site: Site, fixed: Fixed): Unit = receiver match
+    case Value.ReferenceValue(r) =>
+      val objects = r.objects.filter(isProgramObject)
+      if objects.nonEmpty then
+        val callingClass = project.classFile(ClassType.Object).get
+        objectOps.invokeMethod(site, invokeType, callingClass)(
+          StaticMethodDeclaration(declaringClass, name, MethodDescriptor(descriptor)),
+          Value.ReferenceValue(AbstractReference(objects, Set(), false, false)), args)(interp.invokeWrapper)
+    case _ => ()
+
+  // calls the method on the receiver (dispatching as an invoke instruction of the library) and returns its result
+  private def callResult(receiver: Value, declaringClass: ClassType, name: String, descriptor: String, args: Seq[Value],
+                         invokeType: InvokeType = InvokeType.Virtual)(using site: Site, fixed: Fixed): Value =
+    val callingClass = project.classFile(ClassType.Object).get
+    objectOps.invokeMethod(site, invokeType, callingClass)(
+      StaticMethodDeclaration(declaringClass, name, MethodDescriptor(descriptor)), receiver, args)(interp.invokeWrapper)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.ThreadLocal: the value of a thread local object is stored at a synthetic field of the object (the
+  // analyzed program has a single thread). get returns the stored value or the initial value (the result of
+  // initialValue, which the program may override, or of the supplier of ThreadLocal.withInitial).
+
+  private val ThreadLocalType = ClassType("java/lang/ThreadLocal")
+  private val SuppliedThreadLocalType = ClassType("java/lang/ThreadLocal$SuppliedThreadLocal")
+  private val ThreadLocalValue = FieldIdent(ThreadLocalType, "$value", ClassType.Object)
+  private val ThreadLocalSupplier = FieldIdent(ThreadLocalType, "$supplier", ClassType.Object)
+
+  override def threadLocalGet(threadLocal: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val receiver = threadLocal.asRef.objects
+    val initial = callResult(threadLocal, ThreadLocalType, "initialValue", "()Ljava/lang/Object;", Seq())
+    receiver.foreach(o => store.write(fieldAddr(o, ThreadLocalValue), initial))
+    Some(alternatives(receiver.toSeq.map(o => () => store.read(fieldAddr(o, ThreadLocalValue)).getOrElse(initial)) :+ (() => initial)))
+
+  override def threadLocalSet(threadLocal: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    threadLocal.asRef.objects.foreach(o => store.write(fieldAddr(o, ThreadLocalValue), value))
+    Some(void)
+
+  override def threadLocalRemove(threadLocal: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def threadLocalInit(threadLocal: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def threadLocalInitialValue(threadLocal: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+
+  override def suppliedThreadLocalInitialValue(threadLocal: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val suppliers = threadLocal.asRef.objects.toSeq.map(o => store.read(fieldAddr(o, ThreadLocalSupplier)).getOrElse(unknownValue))
+    Some(alternatives(suppliers.map(s => () => callResult(s, ClassType("java/util/function/Supplier"), "get", "()Ljava/lang/Object;", Seq(), InvokeType.Interface))))
+
+  override def threadLocalWithInitial(supplier: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(supplier): s =>
+      val tl = interp.createObject(SuppliedThreadLocalType)
+      tl.asRef.objects.foreach(o => store.write(fieldAddr(o, ThreadLocalSupplier), s))
+      tl)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // library methods that call methods of the program any number of times and in any order (e.g., the handlers of
+  // a parser, the drivers of the driver manager): the calls are repeated until the heap no longer changes, so every
+  // call sees the effects of the others (with a flow-sensitive heap; with a global heap, the rounds do the same).
+  // Each call may happen or not: its exceptions propagate, and the calls after it still happen. The heap only grows
+  // (weak updates) and has a finite height, so the repetition terminates.
+
+  private def untilStable[A](calls: => A): Seq[A] =
+    val results = scala.collection.mutable.ArrayBuffer[A]()
+    var before = store.getState
+    var changed = true
+    while changed do
+      results += calls
+      val after = store.getState
+      changed = after != before
+      before = after
+    results.toSeq
+
+  // the call happens or not
+  private def maybe(call: => Unit)(using Site): Unit =
+    alternatives(Seq(() => { call; void }, () => void))
+
+  private def readStatic(addr: AddrSet): Option[Value] = store.read(addr) match
+    case sturdy.data.JOptionA.Some(x) => Some(x)
+    case sturdy.data.JOptionA.NoneSome(x) => Some(x)
+    case sturdy.data.JOptionA.None() => None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.ServiceLoader: a service loader is a collection (Site.LibraryView(Owned)) whose elements are the
+  // providers of the service: an instance of each provider class that the program declares in META-INF/services
+  // (ServiceProviders), allocated at Site.ServiceProvider(class) and initialized with its constructor without
+  // parameters (each constructor call may happen or not, its exceptions propagate out of load), and, if the service
+  // is a library type (e.g., a provider interface of the JDK), unknown objects (the providers of the JDK's modules).
+  // The concrete ServiceLoader instantiates the providers lazily, while iterating, and wraps the exceptions of the
+  // constructors in ServiceConfigurationError: the model instantiates them at load and next may throw
+  // ServiceConfigurationError. If the service class is unknown, the providers are unknown.
+
+  private val ServiceLoaderType = ClassType("java/util/ServiceLoader")
+  private val ServiceConfigurationError = ClassType("java/util/ServiceConfigurationError")
+
+  private def serviceLoader(serviceClass: Value)(using site: Site, fixed: Fixed): Value =
+    nonNull(serviceClass): c =>
+      val r = c.asRef
+      val services = if r.unknown || r.arrays.nonEmpty then None
+        else Some(r.objects.toSeq.map(classObjectType)).filter(_.forall(_.isDefined)).map(_.flatten)
+      val loader = owned(ServiceLoaderType)
+      val providers: Seq[() => Value] = services match
+        case None => Seq(() => unknownObject)
+        case Some(ts) => ts.flatMap:
+          case ct: ClassType =>
+            ServiceProviders.of(project).getOrElse(ct, Seq()).filter(p => project.classFile(p).isDefined).map(p => () => provider(p)) ++
+              Option.when(project.isLibraryType(ct))(() => unknownObject)
+          case _ => Seq()
+      providers.foreach(p => write(loader, Slot.Elements, p()))
+      loader
+
+  // an instance of the provider class, initialized with its constructor
+  private def provider(cls: ClassType)(using site: Site, fixed: Fixed): Value =
+    val obj = interp.createObject(cls)(using Site.ServiceProvider(cls))
+    project.classFile(cls).flatMap(_.findMethod("<init>", MethodDescriptor.NoArgsAndReturnVoid)) match
+      case Some(init) =>
+        alternatives(Seq(
+          () => { interp.ensureInitialization(init)(cls); callBack(obj, cls, "<init>", "()V", Seq(), InvokeType.Special(false)); void },
+          () => void))
+      case None => ()
+    obj
+
+  override def serviceLoaderLoad(service: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(serviceLoader(service))
+  override def serviceLoaderLoad(service: Value, loader: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(serviceLoader(service))
+  override def serviceLoaderLoadInstalled(service: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(serviceLoader(service))
+  override def serviceLoaderLoadFromLayer(layer: Value, service: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(serviceLoader(service))
+
+  // the operation on a service loader of the model (a collection of its providers)
+  private def onServiceLoader(v: Value)(f: Value => Value): Option[Value] =
+    onContainer(v)(o => Option.when(o.cls.thisType == ServiceLoaderType)(f(Value.ReferenceValue(objectRef(o)))))
+
+  override def serviceLoaderIterator(loader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onServiceLoader(loader)(self => mayThrow(view(ViewKind.Elements, self, IteratorType), ServiceConfigurationError))
+
+  override def serviceLoaderReload(loader: Value)(using site: Site, fixed: Fixed): Option[Value] = onServiceLoader(loader)(_ => void)
+
+  override def iterableForEach(iterable: Value, consumer: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onServiceLoader(iterable): self =>
+      nonNull(consumer): c =>
+        read(self, Slot.Elements).foreach(e => alternatives(Seq(
+          () => { callBack(c, ClassType("java/util/function/Consumer"), "accept", "(Ljava/lang/Object;)V", Seq(e), InvokeType.Interface); void },
+          () => void)))
+        mayThrow(void, ServiceConfigurationError)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // the factories of JAXP and StAX (DocumentBuilderFactory.newInstance, TransformerFactory.newInstance, ...): the
+  // JDK's FactoryFinder takes the class named by the system property of the factory, then by jaxp.properties (which
+  // names none in the JDK), then the first provider of the factory class that ServiceLoader finds (META-INF/services
+  // of the program: ServiceProviders), and only without one the JDK's implementation. The model returns an instance
+  // of a provider of the program (any of them, since the order of the class path is not modeled), or an unknown
+  // object (the JDK's implementation) if there is none. SchemaFactory and XPathFactory only take providers that
+  // support the schema language or object model, so they may also return the JDK's implementation.
+  // XMLReaderFactory.createXMLReader reads the class name of the reader from the system property and from
+  // META-INF/services/org.xml.sax.driver. The variants with a class name instantiate the named class (unknown if the
+  // name is unknown or not a class of the program). The values that the program sets for the system properties of
+  // the factories (System.setProperty) are stored at synthetic static locations (weak updates: a property may also
+  // be unset again or set on the command line, so the lookup still considers the providers and the JDK's
+  // implementation); the lookup also instantiates the classes they name.
+
+  private val factoryTypes: Map[String, Boolean] = Map( // the factory class -> whether the JDK's implementation may be chosen over the providers
+    "javax/xml/parsers/DocumentBuilderFactory" -> false, "javax/xml/parsers/SAXParserFactory" -> false,
+    "javax/xml/transform/TransformerFactory" -> false, "javax/xml/datatype/DatatypeFactory" -> false,
+    "javax/xml/stream/XMLInputFactory" -> false, "javax/xml/stream/XMLOutputFactory" -> false,
+    "javax/xml/stream/XMLEventFactory" -> false, "javax/xml/validation/SchemaFactory" -> true,
+    "javax/xml/xpath/XPathFactory" -> true)
+  private val SaxDriverService = ClassType("org/xml/sax/driver")
+
+  private val SystemType = ClassType("java/lang/System")
+  private val factoryProperties: Set[String] = factoryTypes.keySet.map(_.replace('/', '.')) + "org.xml.sax.driver"
+  private def propertyAddr(property: String): AddrSet =
+    PowersetAddr(Set(Addr.Static(FieldIdent(SystemType, "$property:" + property, ClassType.String))))
+
+  // System.setProperty(key, value): records the value if the key may be the property of a factory
+  private def recordFactoryProperty(key: Value, value: Value): Unit =
+    val keys = key match
+      case Value.ReferenceValue(r) => knownString(r.copy(maybeNull = false)) match
+        case Some(k) => Set(k).intersect(factoryProperties)
+        case None => factoryProperties
+      case _ => factoryProperties
+    keys.foreach(k => store.write(propertyAddr(k), value))
+
+  // the classes of the program that the program may have set as the system property of the factory, and whether it
+  // may have set another value (an unknown string or a class that is not in the program)
+  private def propertyClasses(property: String): (Seq[ClassType], Boolean) =
+    readStatic(propertyAddr(property)) match
+      case Some(Value.ReferenceValue(r)) =>
+        val names = r.objects.toSeq.map(literal)
+        val classes = names.flatten.map(n => ClassType(n.replace('.', '/')))
+          .filter(c => project.classFile(c).exists(cf => !project.isLibraryType(c) && !cf.isAbstract))
+        (classes.distinct, r.unknown || r.arrays.nonEmpty || names.exists(_.isEmpty) || classes.size < names.flatten.size)
+      case Some(_) => (Seq(), true)
+      case None => (Seq(), false)
+
+  // the lookup of the factory by the static method of the factory class (with its name and the parameter types of its
+  // descriptor); className is the argument that names the class of the factory, if the method has one
+  private def factory(factoryClass: String, name: String, params: String, className: Option[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val factory = ClassType(factoryClass)
+    val returnType = if factoryClass == "org/xml/sax/helpers/XMLReaderFactory" then "Lorg/xml/sax/XMLReader;" else s"L$factoryClass;"
+    val declared = project.classFile(factory).flatMap(_.findMethod(name, MethodDescriptor(s"($params)$returnType"))).toSeq.flatMap(declaredExceptions)
+    val service = if factoryClass == "org/xml/sax/helpers/XMLReaderFactory" then SaxDriverService else factory
+    val instances: Seq[() => Value] =
+      className match
+        case Some(n) =>
+          knownString(n.asRef.copy(maybeNull = false)).map(n => ClassType(n.replace('.', '/'))) match
+            case Some(c) if project.classFile(c).exists(cf => !project.isLibraryType(c) && !cf.isAbstract) => Seq(() => provider(c))
+            case _ => Seq(() => unknownObject)
+        case None =>
+          val providers = ServiceProviders.of(project).getOrElse(service, Seq())
+            .filter(p => project.classFile(p).exists(cf => !project.isLibraryType(p) && !cf.isAbstract))
+          val (named, other) = propertyClasses(if service == SaxDriverService then "org.xml.sax.driver" else factory.toJava)
+          (named ++ providers).distinct.map(p => () => provider(p)) ++
+            Option.when(other || providers.isEmpty || factoryTypes.getOrElse(factory.fqn, true))(() => unknownObject)
+    Some(mayThrow(alternatives(instances), declared*))
+
+  private val DBF = "javax/xml/parsers/DocumentBuilderFactory"
+  private val SPF = "javax/xml/parsers/SAXParserFactory"
+  private val TF = "javax/xml/transform/TransformerFactory"
+  private val DF = "javax/xml/datatype/DatatypeFactory"
+  private val XIF = "javax/xml/stream/XMLInputFactory"
+  private val XOF = "javax/xml/stream/XMLOutputFactory"
+  private val XEF = "javax/xml/stream/XMLEventFactory"
+  private val SF = "javax/xml/validation/SchemaFactory"
+  private val XPF = "javax/xml/xpath/XPathFactory"
+  private val XRF = "org/xml/sax/helpers/XMLReaderFactory"
+  private val NameAndLoader = "Ljava/lang/String;Ljava/lang/ClassLoader;"
+  private val Str = "Ljava/lang/String;"
+
+  // the variants with the name of the factory class instantiate the named class (the String of the StAX factories
+  // names a property, not a class)
+  override def documentBuilderFactoryNewInstance()(using site: Site, fixed: Fixed): Option[Value] = factory(DBF, "newInstance", "", None)
+  override def documentBuilderFactoryNewInstance(factoryClassName: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(DBF, "newInstance", NameAndLoader, Some(factoryClassName))
+  override def saxParserFactoryNewInstance()(using site: Site, fixed: Fixed): Option[Value] = factory(SPF, "newInstance", "", None)
+  override def saxParserFactoryNewInstance(factoryClassName: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(SPF, "newInstance", NameAndLoader, Some(factoryClassName))
+  override def transformerFactoryNewInstance()(using site: Site, fixed: Fixed): Option[Value] = factory(TF, "newInstance", "", None)
+  override def transformerFactoryNewInstance(factoryClassName: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(TF, "newInstance", NameAndLoader, Some(factoryClassName))
+  override def datatypeFactoryNewInstance()(using site: Site, fixed: Fixed): Option[Value] = factory(DF, "newInstance", "", None)
+  override def datatypeFactoryNewInstance(factoryClassName: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(DF, "newInstance", NameAndLoader, Some(factoryClassName))
+  override def xmlInputFactoryNewInstance()(using site: Site, fixed: Fixed): Option[Value] = factory(XIF, "newInstance", "", None)
+  override def xmlInputFactoryNewInstance(factoryId: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(XIF, "newInstance", NameAndLoader, None)
+  override def xmlInputFactoryNewFactory()(using site: Site, fixed: Fixed): Option[Value] = factory(XIF, "newFactory", "", None)
+  override def xmlInputFactoryNewFactory(factoryId: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(XIF, "newFactory", NameAndLoader, None)
+  override def xmlOutputFactoryNewInstance()(using site: Site, fixed: Fixed): Option[Value] = factory(XOF, "newInstance", "", None)
+  override def xmlOutputFactoryNewFactory()(using site: Site, fixed: Fixed): Option[Value] = factory(XOF, "newFactory", "", None)
+  override def xmlOutputFactoryNewFactory(factoryId: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(XOF, "newFactory", NameAndLoader, None)
+  override def xmlEventFactoryNewInstance()(using site: Site, fixed: Fixed): Option[Value] = factory(XEF, "newInstance", "", None)
+  override def xmlEventFactoryNewInstance(factoryId: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(XEF, "newInstance", NameAndLoader, None)
+  override def xmlEventFactoryNewFactory()(using site: Site, fixed: Fixed): Option[Value] = factory(XEF, "newFactory", "", None)
+  override def xmlEventFactoryNewFactory(factoryId: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(XEF, "newFactory", NameAndLoader, None)
+  override def schemaFactoryNewInstance(schemaLanguage: Value)(using site: Site, fixed: Fixed): Option[Value] = factory(SF, "newInstance", Str, None)
+  override def schemaFactoryNewInstance(schemaLanguage: Value, factoryClassName: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(SF, "newInstance", Str + NameAndLoader, Some(factoryClassName))
+  override def xPathFactoryNewInstance()(using site: Site, fixed: Fixed): Option[Value] = factory(XPF, "newInstance", "", None)
+  override def xPathFactoryNewInstance(uri: Value)(using site: Site, fixed: Fixed): Option[Value] = factory(XPF, "newInstance", Str, None)
+  override def xPathFactoryNewInstance(uri: Value, factoryClassName: Value, classLoader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(XPF, "newInstance", Str + NameAndLoader, Some(factoryClassName))
+  override def xmlReaderFactoryCreateXMLReader()(using site: Site, fixed: Fixed): Option[Value] = factory(XRF, "createXMLReader", "", None)
+  override def xmlReaderFactoryCreateXMLReader(className: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    factory(XRF, "createXMLReader", Str, Some(className))
+
+  override def systemSetProperty(key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    recordFactoryProperty(key, value)
+    None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.sql.DriverManager: the registered drivers are stored at a synthetic static location. Drivers are registered
+  // with registerDriver (usually by the static initializer of the driver class, e.g., after Class.forName) and, when
+  // the driver manager initializes its drivers, are the providers of java.sql.Driver in META-INF/services (the
+  // service loader model). getConnection calls connect of the registered drivers, each of which may happen or not
+  // (an earlier driver may connect), and returns a connection that a driver returns (not null) or throws
+  // SQLException (no driver connects; the SQLExceptions of connect are caught, its other exceptions propagate).
+  // getDriver calls acceptsURL and returns a registered driver. Deregistering keeps the driver (a weak update).
+  // Unknown drivers (e.g., unknown objects, drivers of the JDK) connect with unknown connections.
+
+  private val DriverManagerType = ClassType("java/sql/DriverManager")
+  private val DriverType = ClassType("java/sql/Driver")
+  private val SQLException = ClassType("java/sql/SQLException")
+  private val Drivers: AddrSet = PowersetAddr(Set(Addr.Static(FieldIdent(DriverManagerType, "$drivers", ClassType.Object))))
+
+  private def registeredDrivers()(using site: Site, fixed: Fixed): Option[Value] =
+    ServiceProviders.of(project).getOrElse(DriverType, Seq()).filter(p => project.classFile(p).isDefined)
+      .foreach(p => store.write(Drivers, provider(p)))
+    readStatic(Drivers)
+
+  // calls the method on the registered drivers (until the heap is stable, each call may happen or not); the results
+  // of the calls
+  private def callDrivers(name: String, descriptor: String, args: Seq[Value])(using site: Site, fixed: Fixed): Seq[Value] =
+    registeredDrivers().toSeq.flatMap: drivers =>
+      val r = drivers.asRef
+      val programDrivers = r.objects.filter(isProgramObject)
+      val results = scala.collection.mutable.ArrayBuffer[Value]()
+      if programDrivers.nonEmpty then untilStable:
+        programDrivers.foreach: d =>
+          maybe(results += callResult(Value.ReferenceValue(objectRef(d)), DriverType, name, descriptor, args, InvokeType.Interface))
+      results.toSeq ++
+        Option.when(r.unknown || r.objects.exists(o => !isProgramObject(o)))(topOf(MethodDescriptor(descriptor).returnType))
+
+  private def connection(url: Value, info: Value)(using site: Site, fixed: Fixed): Option[Value] = Some:
+    if url.asRef.isDefinitelyNull then throwClass(SQLException)
+    else
+      val connections = callDrivers("connect", "(Ljava/lang/String;Ljava/util/Properties;)Ljava/sql/Connection;", Seq(url, info))
+        .map(c => () => c match
+          case Value.ReferenceValue(r) if r.objects.nonEmpty || r.arrays.nonEmpty || r.unknown => Value.ReferenceValue(r.copy(maybeNull = false))
+          // the driver does not connect
+          case _ => throwClass(SQLException))
+      alternatives(connections :+ (() => throwClass(SQLException)))
+
+  private def registerDriver(driver: Value)(using Site): Option[Value] =
+    Some(nonNull(driver): d =>
+      store.write(Drivers, d)
+      void)
+
+  override def driverManagerRegisterDriver(driver: Value)(using site: Site, fixed: Fixed): Option[Value] = registerDriver(driver)
+  override def driverManagerRegisterDriver(driver: Value, action: Value)(using site: Site, fixed: Fixed): Option[Value] = registerDriver(driver)
+  override def driverManagerDeregisterDriver(driver: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def driverManagerGetConnection(url: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    connection(url, Value.ReferenceValue(topRef.copy(maybeNull = false)))
+  override def driverManagerGetConnection(url: Value, info: Value)(using site: Site, fixed: Fixed): Option[Value] = connection(url, info)
+  override def driverManagerGetConnection(url: Value, user: Value, password: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    connection(url, Value.ReferenceValue(topRef.copy(maybeNull = false)))
+  override def driverManagerGetDriver(url: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    callDrivers("acceptsURL", "(Ljava/lang/String;)Z", Seq(url))
+    Some(alternatives(registeredDrivers().map(d => () => Value.ReferenceValue(d.asRef.copy(maybeNull = false))).toSeq :+ (() => throwClass(SQLException))))
+  override def driverManagerGetDrivers()(using site: Site, fixed: Fixed): Option[Value] =
+    val list = owned(ListType)
+    registeredDrivers().foreach(write(list, Slot.Elements, _))
+    Some(view(ViewKind.Elements, list, EnumerationType))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // XML parsers (SAX and DOM, java.xml): the parsers call the handlers of the program (content, error, DTD, lexical
+  // and declaration handlers, entity resolvers) while they parse. The parsers are library objects that the factories
+  // create (SAXParserFactory.newInstance, ...), which are unknown objects, so the handlers that the program registers
+  // (XMLReader.setContentHandler, setProperty with the lexical handler, DocumentBuilder.setErrorHandler,
+  // SAXParser.parse with a DefaultHandler, ...) are stored at a single synthetic static location, regardless of the
+  // parser. The parse methods call every handler method of every registered handler that implements its interface,
+  // with unknown arguments, in any order and any number of times: the calls are repeated until the heap no longer
+  // changes (the parser may call the methods repeatedly). Exceptions of the handlers propagate out of parse
+  // (e.g., ErrorHandler.fatalError rethrows the SAXParseException); parse also may throw the exceptions that it
+  // declares (SAXException, IOException) and IllegalArgumentException (for null inputs).
+
+  private val XMLReaderType = ClassType("org/xml/sax/XMLReader")
+  private val SAX1ParserType = ClassType("org/xml/sax/Parser")
+  private val DocumentBuilderType = ClassType("javax/xml/parsers/DocumentBuilder")
+  private val SAXParserType = ClassType("javax/xml/parsers/SAXParser")
+  private val xmlParserTypes = Seq(XMLReaderType, SAX1ParserType, DocumentBuilderType, SAXParserType)
+  private val XmlHandlers: AddrSet = PowersetAddr(Set(Addr.Static(FieldIdent(XMLReaderType, "$handlers", ClassType.Object))))
+  private val SAXException = ClassType("org/xml/sax/SAXException")
+
+  // the modeled method that a call on an unknown object (e.g., the parser of a factory) resolves to
+  def xmlParserMethod(declaringClass: ClassType, name: String, descriptor: MethodDescriptor): Option[Method] =
+    if !xmlParserTypes.exists(isSubtype(declaringClass, _)) || !(registrations + "setProperty" + "parse").contains(name) then None
+    else project.classFile(declaringClass).flatMap: cf =>
+      (project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project).flatMap(_.findMethod(name, descriptor)) ++
+        declaredMethod(cf, StaticMethodDeclaration(declaringClass, name, descriptor)).iterator).nextOption()
+    .filter(isXmlParser)
+
+  private def isXmlParser(mth: Method): Boolean =
+    !mth.isStatic && project.isLibraryType(mth.classFile.thisType) && xmlParserTypes.exists(isSubtype(mth.classFile.thisType, _))
+
+  private val registrations = Set("setContentHandler", "setErrorHandler", "setDTDHandler", "setEntityResolver", "setDocumentHandler")
+
+  // the methods of the handler interfaces; true if the reference arguments may be null (public and system ids)
+  private val handlerMethods: Seq[(ClassType, String, String, Boolean)] =
+    val content = ClassType("org/xml/sax/ContentHandler")
+    val error = ClassType("org/xml/sax/ErrorHandler")
+    val dtd = ClassType("org/xml/sax/DTDHandler")
+    val resolver = ClassType("org/xml/sax/EntityResolver")
+    val resolver2 = ClassType("org/xml/sax/ext/EntityResolver2")
+    val lexical = ClassType("org/xml/sax/ext/LexicalHandler")
+    val decl = ClassType("org/xml/sax/ext/DeclHandler")
+    val document = ClassType("org/xml/sax/DocumentHandler")
+    val str = "Ljava/lang/String;"
+    Seq(
+      (content, "setDocumentLocator", "(Lorg/xml/sax/Locator;)V", false),
+      (content, "startDocument", "()V", false),
+      (content, "endDocument", "()V", false),
+      (content, "startPrefixMapping", s"($str$str)V", false),
+      (content, "endPrefixMapping", s"($str)V", false),
+      (content, "startElement", s"($str$str${str}Lorg/xml/sax/Attributes;)V", false),
+      (content, "endElement", s"($str$str$str)V", false),
+      (content, "characters", "([CII)V", false),
+      (content, "ignorableWhitespace", "([CII)V", false),
+      (content, "processingInstruction", s"($str$str)V", false),
+      (content, "skippedEntity", s"($str)V", false),
+      (content, "declaration", s"($str$str$str)V", true),
+      (error, "warning", "(Lorg/xml/sax/SAXParseException;)V", false),
+      (error, "error", "(Lorg/xml/sax/SAXParseException;)V", false),
+      (error, "fatalError", "(Lorg/xml/sax/SAXParseException;)V", false),
+      (dtd, "notationDecl", s"($str$str$str)V", true),
+      (dtd, "unparsedEntityDecl", s"($str$str$str$str)V", true),
+      (resolver, "resolveEntity", s"($str$str)Lorg/xml/sax/InputSource;", true),
+      (resolver2, "getExternalSubset", s"($str$str)Lorg/xml/sax/InputSource;", true),
+      (resolver2, "resolveEntity", s"($str$str$str$str)Lorg/xml/sax/InputSource;", true),
+      (lexical, "startDTD", s"($str$str$str)V", true),
+      (lexical, "endDTD", "()V", false),
+      (lexical, "startEntity", s"($str)V", false),
+      (lexical, "endEntity", s"($str)V", false),
+      (lexical, "startCDATA", "()V", false),
+      (lexical, "endCDATA", "()V", false),
+      (lexical, "comment", "([CII)V", false),
+      (decl, "elementDecl", s"($str$str)V", false),
+      (decl, "attributeDecl", s"($str$str$str$str$str)V", true),
+      (decl, "internalEntityDecl", s"($str$str)V", false),
+      (decl, "externalEntityDecl", s"($str$str$str)V", true),
+      (document, "setDocumentLocator", "(Lorg/xml/sax/Locator;)V", false),
+      (document, "startDocument", "()V", false),
+      (document, "endDocument", "()V", false),
+      (document, "startElement", s"(${str}Lorg/xml/sax/AttributeList;)V", false),
+      (document, "endElement", s"($str)V", false),
+      (document, "characters", "([CII)V", false),
+      (document, "ignorableWhitespace", "([CII)V", false),
+      (document, "processingInstruction", s"($str$str)V", false))
+
+  private def registerHandler(handler: Value): Unit = handler match
+    case Value.ReferenceValue(r) if r.objects.exists(isProgramObject) =>
+      store.write(XmlHandlers, Value.ReferenceValue(AbstractReference(r.objects.filter(isProgramObject), Set(), false, false)))
+    case _ => ()
+
+  // calls the handler methods until the heap no longer changes
+  private def callHandlers()(using site: Site, fixed: Fixed): Unit = untilStable:
+    readStatic(XmlHandlers).foreach: handlers =>
+      val objects = handlers.asRef.objects
+      handlerMethods.foreach: (iface, name, desc, nullable) =>
+        val receivers = objects.filter(o => isSubtype(o.cls.thisType, iface))
+        if receivers.nonEmpty then
+          val params = MethodDescriptor(desc).parameterTypes.map: t =>
+            val v = topOf(t)
+            if t.isReferenceType && !nullable then Value.ReferenceValue(v.asRef.copy(maybeNull = false)) else v
+          // each call may happen or not; the exceptions of a call propagate out of parse, the others still happen
+          maybe(callBack(Value.ReferenceValue(AbstractReference(receivers, Set(), false, false)), iface, name, desc, params, InvokeType.Interface))
+
+  private def parse(result: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    callHandlers()
+    Some(mayThrow(result, SAXException, ClassType("java/io/IOException"), IllegalArgumentException))
+
+  private def registration(handler: Value): Option[Value] =
+    registerHandler(handler)
+    Some(void)
+
+  private def unknownDocument: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
+
+  override def xmlReaderSetContentHandler(reader: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(handler)
+  override def xmlReaderSetErrorHandler(reader: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(handler)
+  override def xmlReaderSetDTDHandler(reader: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(handler)
+  override def xmlReaderSetEntityResolver(reader: Value, resolver: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(resolver)
+  // lexical and declaration handlers are properties of XMLReader
+  override def xmlReaderSetProperty(reader: Value, name: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    registerHandler(value)
+    Some(mayThrow(void, ClassType("org/xml/sax/SAXNotRecognizedException"), ClassType("org/xml/sax/SAXNotSupportedException")))
+  override def xmlReaderParse(reader: Value, input: Value)(using site: Site, fixed: Fixed): Option[Value] = parse(void)
+  override def sax1ParserSetDocumentHandler(parser: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(handler)
+  override def sax1ParserSetErrorHandler(parser: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(handler)
+  override def sax1ParserSetDTDHandler(parser: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(handler)
+  override def sax1ParserSetEntityResolver(parser: Value, resolver: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(resolver)
+  override def sax1ParserParse(parser: Value, input: Value)(using site: Site, fixed: Fixed): Option[Value] = parse(void)
+  override def documentBuilderSetErrorHandler(builder: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(handler)
+  override def documentBuilderSetEntityResolver(builder: Value, resolver: Value)(using site: Site, fixed: Fixed): Option[Value] = registration(resolver)
+  override def documentBuilderParse(builder: Value, input: Value)(using site: Site, fixed: Fixed): Option[Value] = parse(unknownDocument)
+  override def documentBuilderParse(builder: Value, input: Value, systemId: Value)(using site: Site, fixed: Fixed): Option[Value] = parse(unknownDocument)
+  // the handler is a DefaultHandler or HandlerBase
+  override def saxParserParse(parser: Value, input: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    registerHandler(handler)
+    parse(void)
+  override def saxParserParse(parser: Value, input: Value, handler: Value, systemId: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    registerHandler(handler)
+    parse(void)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.ref.Reference (soft, weak and phantom references): the referent is stored at a synthetic field. The
+  // garbage collector may clear a reference at any time, so get may also return null. (The concrete interpreter has
+  // no garbage collector and models the native methods refersTo0 and clear0 in ConcreteJDKModels.)
+
+  private val ReferenceType = ClassType("java/lang/ref/Reference")
+  private val Referent = FieldIdent(ReferenceType, "$referent", ClassType.Object)
+
+  private def setReferent(reference: Value, referent: Value): Option[Value] =
+    reference.asRef.objects.foreach(o => store.write(fieldAddr(o, Referent), referent))
+    Some(void)
+
+  override def referenceInit(reference: Value, referent: Value)(using site: Site, fixed: Fixed): Option[Value] = setReferent(reference, referent)
+  override def referenceInit(reference: Value, referent: Value, queue: Value)(using site: Site, fixed: Fixed): Option[Value] = setReferent(reference, referent)
+  // phantom references always return null
+  override def referenceGet(reference: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(alternatives(reference.asRef.objects.toSeq.filterNot(o => isSubtype(o.cls.thisType, ClassType("java/lang/ref/PhantomReference")))
+      .flatMap(o => store.read(fieldAddr(o, Referent)).toOption).map(v => () => v) :+ (() => nullValue)))
+  override def referenceRefersTo(reference: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(topInt)
+  override def referenceEnqueue(reference: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(topInt)
+  override def referenceIsEnqueued(reference: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(topInt)
+  override def referenceClear(reference: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+
+  // -------------------------------------------------------------------------------------------------------------
+
+  // collections that compare their elements: sorted maps and sets, and priority queues
+  private def isSorted(o: AbstractObject): Boolean =
+    isSubtype(o.cls.thisType, SortedMapType) || isSubtype(o.cls.thisType, SortedSetType) || isSubtype(o.cls.thisType, PriorityQueueType)
+
+  private def isHashed(o: AbstractObject): Boolean =
+    !isSorted(o) && (isSubtype(o.cls.thisType, MapType) || isSubtype(o.cls.thisType, SetType) || isSubtype(o.cls.thisType, DictionaryType))
+
+  // the comparisons of a key with the keys of a map or the elements of a set: hashCode and equals for hash-based
+  // collections, compareTo or the comparator for sorted collections, equals for others. The library compares in both
+  // directions (e.g., a sorted map compares the key with its keys, a view of it compares its keys with the bounds).
+  private def compareKey(container: AbstractObject, key: Value)(using site: Site, fixed: Fixed): Unit =
+    val self = Value.ReferenceValue(objectRef(container))
+    val others = read(self, Slot.Elements).getOrElse(key)
+    if isSorted(container) then
+      read(self, Slot.Comparator) match
+        case Some(cmp) =>
+          callBack(cmp, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(key, others), InvokeType.Interface)
+          callBack(cmp, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(others, key), InvokeType.Interface)
+        case None =>
+          callBack(key, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(others), InvokeType.Interface)
+          callBack(others, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(key), InvokeType.Interface)
+    else
+      if isHashed(container) then callBack(key, ClassType.Object, "hashCode", "()I", Seq())
+      callBack(key, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(others))
+      callBack(others, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(key))
+
+  // the keys of sorted maps without comparator, Hashtables and priority queues must not be null
+  private def checkKey(container: AbstractObject, key: Value)(f: => Value)(using Site): Value =
+    val requiresNonNull = (isSorted(container) && read(Value.ReferenceValue(objectRef(container)), Slot.Comparator).isEmpty) ||
+      isSubtype(container.cls.thisType, HashtableType) || isSubtype(container.cls.thisType, PriorityQueueType)
+    val exceptions = if isSorted(container) then Seq(ClassType.ClassCastException) else Seq()
+    if requiresNonNull then nonNull(key)(_ => mayThrow(f, exceptions*)) else mayThrow(f, exceptions*)
+
+  // writes through views and wrappers may be unsupported
+  private def writable(o: AbstractObject)(f: => Value)(using Site): Value =
+    if isView(o) && viewKind(o) != Some(ViewKind.Owned) then mayThrow(f, UnsupportedOperationException) else f
+
+  // -------------------------------------------------------------------------------------------------------------
+  // the dispatch and the operations on the objects of the collections and maps of the model
+
+  // the operations of the interface (generic.JDKModels). Operations on views that are not modeled: the result is
+  // unknown, the method is not analyzed
+  override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    super.invoke(mth, args).orElse:
+      if mth.isStatic then None
+      else onContainer(args.head)(o => Option.when(isView(o)):
+        args.foreach(makeUnknown)
+        topOf(mth.returnType))
+
+  // the operation on a collection or map of the model: the receiver is a single container object (see isContainer)
+  private def onContainer(v: Value)(f: AbstractObject => Option[Value]): Option[Value] = v match
+    case Value.ReferenceValue(r) if r.objects.size == 1 && r.arrays.isEmpty && !r.unknown && isContainer(r.objects.head) => f(r.objects.head)
+    case _ => None
+
+  private def container(v: Value)(f: AbstractObject => Value): Option[Value] = onContainer(v)(o => Some(f(o)))
+
+  private def selfOf(o: AbstractObject): Value = Value.ReferenceValue(objectRef(o))
+
+  // java.lang.Object.clone and System.arraycopy, Arrays.fill
+  override def objectClone(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(cloneValue(obj))
+  override def systemArraycopy(src: Value, srcPos: Value, dest: Value, destPos: Value, length: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(arraycopy(src, srcPos, dest, destPos, length))
+  override def arraysFill(array: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(fill(array, value, ranged = false))
+  override def arraysFill(array: Value, fromIndex: Value, toIndex: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(fill(array, value, ranged = true))
+
+  // the constructors
+  // the initial capacity must be at least the minimum
+  private def checkCapacity(initialCapacity: Value, min: Int)(using Site): Value = initialCapacity match
+    case Value.Int32(Topped.Actual(n)) if n >= min => void
+    case _ => mayThrow(void, IllegalArgumentException)
+
+  private def capacity(c: Value, initialCapacity: Value, min: Int)(using Site): Option[Value] = container(c)(_ => checkCapacity(initialCapacity, min))
+
+  override def containerInit(c: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c)(_ => void)
+  override def containerInit(c: Value, initialCapacity: Value)(using site: Site, fixed: Fixed): Option[Value] = capacity(c, initialCapacity, 0)
+  override def containerInit(c: Value, initialCapacity: Value, loadFactor: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    capacity(c, initialCapacity, 0)
+  override def containerInit(c: Value, initialCapacity: Value, loadFactor: Value, accessOrder: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    capacity(c, initialCapacity, 0)
+  override def containerInitFromCollection(c: Value, source: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    val self = selfOf(o)
+    nonNull(source): s =>
+      read(s, Slot.Elements).foreach(write(self, Slot.Elements, _))
+      read(s, Slot.Comparator).foreach(write(self, Slot.Comparator, _))
+      if isSorted(o) || isHashed(o) then read(s, Slot.Elements).foreach(compareKey(o, _))
+      void
+  override def containerInitFromMap(c: Value, source: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    val self = selfOf(o)
+    nonNull(source): m =>
+      read(m, Slot.Elements).foreach(write(self, Slot.Elements, _))
+      read(m, Slot.Values).foreach(write(self, Slot.Values, _))
+      read(m, Slot.Comparator).foreach(write(self, Slot.Comparator, _))
+      read(m, Slot.Elements).foreach(compareKey(o, _))
+      void
+  override def containerInitComparator(c: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    write(selfOf(o), Slot.Comparator, comparator)
+    void
+  override def containerInitComparator(c: Value, initialCapacity: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    container(c): o =>
+      write(selfOf(o), Slot.Comparator, comparator)
+      checkCapacity(initialCapacity, 1)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // collections
+
+  // adds the element to the collection
+  private def add(o: AbstractObject, v: Value, result: => Value, exceptions: ClassType*)(using Site, Fixed): Value = writable(o):
+    if isSorted(o) || isHashed(o) then compareKey(o, v)
+    write(selfOf(o), Slot.Elements, v)
+    if isSorted(o) then checkKey(o, v)(mayThrow(result, exceptions*)) else mayThrow(result, exceptions*)
+
+  private def adds(c: Value, v: Value, result: => Value, exceptions: ClassType*)(using Site, Fixed): Option[Value] =
+    container(c)(add(_, v, result, exceptions*))
+
+  // an element of the collection, or one of the exceptions
+  private def get(c: Value, exceptions: AbstractObject => Seq[ClassType])(using Site): Option[Value] =
+    container(c)(o => element(selfOf(o), Slot.Elements, exceptions(o)*))
+
+  private def getOrNull(c: Value)(using Site): Option[Value] = container(c)(o => elementOrNull(selfOf(o), Slot.Elements))
+
+  private def indexException(o: AbstractObject): ClassType =
+    if isSubtype(o.cls.thisType, VectorType) then ClassType.ArrayIndexOutOfBoundsException else IndexOutOfBoundsException
+
+  // compares the element with the elements of the collection (contains, indexOf, ...)
+  private def search(c: Value, e: Value)(using Site, Fixed): Option[Value] = container(c): o =>
+    compareKey(o, e)
+    if isSorted(o) then checkKey(o, e)(topInt) else topInt
+
+  private def addAll(c: Value, source: Value, exceptions: AbstractObject => Seq[ClassType])(using Site, Fixed): Option[Value] = container(c): o =>
+    nonNull(source): s =>
+      read(s, Slot.Elements) match
+        case Some(e) => add(o, e, topInt, exceptions(o)*)
+        case None => mayThrow(topInt, exceptions(o)*)
+
+  private def compareAll(c: Value, other: Value)(using Site, Fixed): Option[Value] = container(c): o =>
+    nonNull(other): s =>
+      read(s, Slot.Elements).foreach(compareKey(o, _))
+      topInt
+
+  private def viewOf(c: Value, kind: ViewKind, cls: ClassType, exceptions: ClassType*)(using Site): Option[Value] =
+    container(c)(o => mayThrow(view(kind, selfOf(o), cls), exceptions*))
+
+  private def closest(c: Value, e: Value)(using Site, Fixed): Option[Value] = container(c): o =>
+    compareKey(o, e)
+    checkKey(o, e)(elementOrNull(selfOf(o), Slot.Elements))
+
+  private def subSet(c: Value, bounds: Value*)(using Site, Fixed): Option[Value] = container(c): o =>
+    bounds.foreach(compareKey(o, _))
+    mayThrow(view(ViewKind.Elements, selfOf(o), SortedSetType), IllegalArgumentException, ClassType.NullPointerException, ClassType.ClassCastException)
+
+  private def cloned(c: Value)(using Site): Option[Value] = onContainer(c)(o => Option.when(!isView(o))(cloneObject(o)))
+
+  private def unknownInt(c: Value): Option[Value] = container(c)(_ => topInt)
+  private def nothing(c: Value): Option[Value] = container(c)(_ => void)
+
+  override def collectionAdd(c: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(c, e, topInt)
+  override def queueOffer(queue: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(queue, e, topInt)
+  override def dequeOfferFirst(deque: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(deque, e, topInt)
+  override def dequeOfferLast(deque: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(deque, e, topInt)
+  override def vectorAddElement(vector: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(vector, e, void)
+  override def sequencedAddFirst(c: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(c, e, void)
+  override def sequencedAddLast(c: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(c, e, void)
+  override def dequePush(deque: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(deque, e, void)
+  override def stackPush(stack: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(stack, e, e)
+  override def listAdd(list: Value, index: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    container(list)(o => add(o, e, void, indexException(o)))
+  override def vectorInsertElementAt(vector: Value, e: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    adds(vector, e, void, ClassType.ArrayIndexOutOfBoundsException)
+  override def listSet(list: Value, index: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = container(list): o =>
+    val old = element(selfOf(o), Slot.Elements, indexException(o))
+    add(o, e, old)
+  override def vectorSetElementAt(vector: Value, e: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    adds(vector, e, void, ClassType.ArrayIndexOutOfBoundsException)
+  override def collectionAddAll(c: Value, source: Value)(using site: Site, fixed: Fixed): Option[Value] = addAll(c, source, _ => Seq())
+  override def listAddAll(list: Value, index: Value, source: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    addAll(list, source, o => Seq(indexException(o)))
+
+  override def listGet(list: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = get(list, o => Seq(indexException(o)))
+  override def listRemoveAt(list: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = get(list, o => Seq(indexException(o)))
+  override def vectorElementAt(vector: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    get(vector, _ => Seq(ClassType.ArrayIndexOutOfBoundsException))
+  override def sequencedGetFirst(c: Value)(using site: Site, fixed: Fixed): Option[Value] = get(c, _ => Seq(NoSuchElementException))
+  override def sequencedGetLast(c: Value)(using site: Site, fixed: Fixed): Option[Value] = get(c, _ => Seq(NoSuchElementException))
+  override def sequencedRemoveFirst(c: Value)(using site: Site, fixed: Fixed): Option[Value] = get(c, _ => Seq(NoSuchElementException))
+  override def sequencedRemoveLast(c: Value)(using site: Site, fixed: Fixed): Option[Value] = get(c, _ => Seq(NoSuchElementException))
+  override def queueElement(queue: Value)(using site: Site, fixed: Fixed): Option[Value] = get(queue, _ => Seq(NoSuchElementException))
+  override def queueRemove(queue: Value)(using site: Site, fixed: Fixed): Option[Value] = get(queue, _ => Seq(NoSuchElementException))
+  override def vectorFirstElement(vector: Value)(using site: Site, fixed: Fixed): Option[Value] = get(vector, _ => Seq(NoSuchElementException))
+  override def vectorLastElement(vector: Value)(using site: Site, fixed: Fixed): Option[Value] = get(vector, _ => Seq(NoSuchElementException))
+  override def sortedSetFirst(set: Value)(using site: Site, fixed: Fixed): Option[Value] = get(set, _ => Seq(NoSuchElementException))
+  override def sortedSetLast(set: Value)(using site: Site, fixed: Fixed): Option[Value] = get(set, _ => Seq(NoSuchElementException))
+  override def dequePop(deque: Value)(using site: Site, fixed: Fixed): Option[Value] = get(deque, _ => Seq(NoSuchElementException))
+  override def stackPop(stack: Value)(using site: Site, fixed: Fixed): Option[Value] = get(stack, _ => Seq(EmptyStackException))
+  override def stackPeek(stack: Value)(using site: Site, fixed: Fixed): Option[Value] = get(stack, _ => Seq(EmptyStackException))
+  override def queuePeek(queue: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(queue)
+  override def queuePoll(queue: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(queue)
+  override def collectionPollFirst(c: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(c)
+  override def collectionPollLast(c: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(c)
+  override def dequePeekFirst(deque: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(deque)
+  override def dequePeekLast(deque: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(deque)
+  override def navigableSetCeiling(set: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = closest(set, e)
+  override def navigableSetFloor(set: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = closest(set, e)
+  override def navigableSetHigher(set: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = closest(set, e)
+  override def navigableSetLower(set: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = closest(set, e)
+
+  override def collectionIterator(c: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(c, ViewKind.Elements, IteratorType)
+  override def dequeDescendingIterator(deque: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(deque, ViewKind.Elements, IteratorType)
+  override def listListIterator(list: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(list, ViewKind.Elements, ListIteratorType)
+  override def listListIterator(list: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    viewOf(list, ViewKind.Elements, ListIteratorType, IndexOutOfBoundsException)
+  override def vectorElements(vector: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(vector, ViewKind.Elements, EnumerationType)
+  override def listSubList(list: Value, fromIndex: Value, toIndex: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    viewOf(list, ViewKind.Elements, ListType, IndexOutOfBoundsException, IllegalArgumentException)
+  override def sortedSetHeadSet(set: Value, toElement: Value)(using site: Site, fixed: Fixed): Option[Value] = subSet(set, toElement)
+  override def sortedSetTailSet(set: Value, fromElement: Value)(using site: Site, fixed: Fixed): Option[Value] = subSet(set, fromElement)
+  override def sortedSetSubSet(set: Value, fromElement: Value, toElement: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    subSet(set, fromElement, toElement)
+  override def navigableSetDescendingSet(set: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(set, ViewKind.Elements, NavigableSetType)
+
+  override def collectionToArray(c: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    arrayOps.makeArray(site)(arrayAlloc(site), elementOrNull(selfOf(o), Slot.Elements), ArrayType(ClassType.Object), topInt)
+  // the elements are stored in the given array if they fit, otherwise in a new array of the same type
+  override def collectionToArray(c: Value, array: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    nonNull(array): a =>
+      val elements = elementOrNull(selfOf(o), Slot.Elements)
+      write(a, Slot.Elements, elements)
+      val copies = a.asRef.arrays.toSeq.map(arr => () => arrayOps.makeArray(site)(arrayAlloc(site), elements, arr.arrayType, topInt))
+      mayThrow(alternatives((() => a) +: copies), ClassType.ArrayStoreException)
+
+  override def collectionContains(c: Value, o: Value)(using site: Site, fixed: Fixed): Option[Value] = search(c, o)
+  override def collectionRemove(c: Value, o: Value)(using site: Site, fixed: Fixed): Option[Value] = search(c, o)
+  override def vectorRemoveElement(vector: Value, o: Value)(using site: Site, fixed: Fixed): Option[Value] = search(vector, o)
+  override def listIndexOf(list: Value, o: Value)(using site: Site, fixed: Fixed): Option[Value] = search(list, o)
+  override def listLastIndexOf(list: Value, o: Value)(using site: Site, fixed: Fixed): Option[Value] = search(list, o)
+  override def collectionContainsAll(c: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = compareAll(c, other)
+  override def collectionRemoveAll(c: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = compareAll(c, other)
+  override def collectionRetainAll(c: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = compareAll(c, other)
+  override def stackSearch(stack: Value, o: Value)(using site: Site, fixed: Fixed): Option[Value] = container(stack): s =>
+    compareKey(s, o)
+    topInt
+
+  override def collectionClone(c: Value)(using site: Site, fixed: Fixed): Option[Value] = cloned(c)
+  override def collectionSize(c: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(c)
+  override def collectionHashCode(c: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(c)
+  override def collectionIsEmpty(c: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(c)
+  override def vectorCapacity(vector: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(vector)
+  override def stackEmpty(stack: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(stack)
+  override def collectionClear(c: Value)(using site: Site, fixed: Fixed): Option[Value] = nothing(c)
+  override def vectorRemoveAllElements(vector: Value)(using site: Site, fixed: Fixed): Option[Value] = nothing(vector)
+  override def collectionTrimToSize(c: Value)(using site: Site, fixed: Fixed): Option[Value] = nothing(c)
+  override def collectionEnsureCapacity(c: Value, minCapacity: Value)(using site: Site, fixed: Fixed): Option[Value] = nothing(c)
+  override def vectorRemoveElementAt(vector: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    container(vector)(_ => mayThrow(void, ClassType.ArrayIndexOutOfBoundsException))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // maps
+
+  private def isHashtable(o: AbstractObject): Boolean = isSubtype(o.cls.thisType, HashtableType)
+
+  // the result of an operation that looks up the key in the map
+  private def lookup(map: Value, key: Value)(result: AbstractObject => Value)(using Site, Fixed): Option[Value] = container(map): o =>
+    compareKey(o, key)
+    checkKey(o, key)(result(o))
+
+  private def put(map: Value, key: Value, value: Value)(using Site, Fixed): Option[Value] = container(map): o =>
+    writable(o):
+      val self = selfOf(o)
+      compareKey(o, key)
+      checkKey(o, key):
+        val old = elementOrNull(self, Slot.Values)
+        write(self, Slot.Elements, key)
+        write(self, Slot.Values, value)
+        // a Hashtable does not allow null values
+        if isHashtable(o) then nonNull(value)(_ => old) else old
+
+  private def containsValue(map: Value, value: Value)(using Site, Fixed): Option[Value] = container(map): o =>
+    read(selfOf(o), Slot.Values).foreach(v => callBack(value, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(v)))
+    if isHashtable(o) then nonNull(value)(_ => topInt) else topInt
+
+  private def entryOrNull(o: AbstractObject)(using Site): Value =
+    val self = selfOf(o)
+    if read(self, Slot.Elements).isEmpty then nullValue else alternatives(Seq(() => view(ViewKind.Entry, self, EntryType), () => nullValue))
+
+  private def subMap(map: Value, bounds: Value*)(using Site, Fixed): Option[Value] = container(map): o =>
+    bounds.foreach(compareKey(o, _))
+    mayThrow(view(ViewKind.Map, selfOf(o), SortedMapType), IllegalArgumentException, ClassType.NullPointerException, ClassType.ClassCastException)
+
+  override def mapPut(map: Value, key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = put(map, key, value)
+  override def mapPutIfAbsent(map: Value, key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = put(map, key, value)
+  override def mapGet(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(o => elementOrNull(selfOf(o), Slot.Values))
+  override def mapRemove(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(o => elementOrNull(selfOf(o), Slot.Values))
+  override def mapGetOrDefault(map: Value, key: Value, defaultValue: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    lookup(map, key)(o => alternatives(read(selfOf(o), Slot.Values).map(v => () => v).toSeq :+ (() => defaultValue)))
+  override def mapContainsKey(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(_ => topInt)
+  override def mapContainsValue(map: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = containsValue(map, value)
+  override def hashtableContains(table: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = containsValue(table, value)
+  override def mapPutAll(map: Value, source: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map): o =>
+    val self = selfOf(o)
+    nonNull(source): m =>
+      writable(o):
+        read(m, Slot.Elements).foreach: k =>
+          compareKey(o, k)
+          write(self, Slot.Elements, k)
+        read(m, Slot.Values).foreach(write(self, Slot.Values, _))
+        void
+  override def mapKeySet(map: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(map, ViewKind.Elements, SetType)
+  override def navigableMapNavigableKeySet(map: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(map, ViewKind.Elements, NavigableSetType)
+  override def navigableMapDescendingKeySet(map: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(map, ViewKind.Elements, NavigableSetType)
+  override def dictionaryKeys(dictionary: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(dictionary, ViewKind.Elements, EnumerationType)
+  override def mapValues(map: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(map, ViewKind.Values, CollectionType)
+  override def dictionaryElements(dictionary: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(dictionary, ViewKind.Values, EnumerationType)
+  override def mapEntrySet(map: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(map, ViewKind.Entries, SetType)
+  override def sortedMapFirstKey(map: Value)(using site: Site, fixed: Fixed): Option[Value] = get(map, _ => Seq(NoSuchElementException))
+  override def sortedMapLastKey(map: Value)(using site: Site, fixed: Fixed): Option[Value] = get(map, _ => Seq(NoSuchElementException))
+  override def navigableMapFloorKey(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(o => elementOrNull(selfOf(o), Slot.Elements))
+  override def navigableMapCeilingKey(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(o => elementOrNull(selfOf(o), Slot.Elements))
+  override def navigableMapHigherKey(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(o => elementOrNull(selfOf(o), Slot.Elements))
+  override def navigableMapLowerKey(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(o => elementOrNull(selfOf(o), Slot.Elements))
+  override def navigableMapFirstEntry(map: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map)(entryOrNull)
+  override def navigableMapLastEntry(map: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map)(entryOrNull)
+  override def navigableMapPollFirstEntry(map: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map)(entryOrNull)
+  override def navigableMapPollLastEntry(map: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map)(entryOrNull)
+  override def navigableMapFloorEntry(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(entryOrNull)
+  override def navigableMapCeilingEntry(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(entryOrNull)
+  override def navigableMapHigherEntry(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(entryOrNull)
+  override def navigableMapLowerEntry(map: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = lookup(map, key)(entryOrNull)
+  override def sortedMapHeadMap(map: Value, toKey: Value)(using site: Site, fixed: Fixed): Option[Value] = subMap(map, toKey)
+  override def sortedMapTailMap(map: Value, fromKey: Value)(using site: Site, fixed: Fixed): Option[Value] = subMap(map, fromKey)
+  override def sortedMapSubMap(map: Value, fromKey: Value, toKey: Value)(using site: Site, fixed: Fixed): Option[Value] = subMap(map, fromKey, toKey)
+  override def navigableMapDescendingMap(map: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(map, ViewKind.Map, NavigableMapType)
+  override def mapClone(map: Value)(using site: Site, fixed: Fixed): Option[Value] = cloned(map)
+  override def mapSize(map: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(map)
+  override def mapHashCode(map: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(map)
+  override def mapIsEmpty(map: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(map)
+  override def mapClear(map: Value)(using site: Site, fixed: Fixed): Option[Value] = nothing(map)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // iterators, enumerations and entries
+
+  private def next(it: Value)(using Site): Option[Value] = get(it, _ => Seq(NoSuchElementException, ConcurrentModificationException))
+
+  private def modify(it: Value, e: Value)(using Site): Option[Value] = container(it): o =>
+    write(selfOf(o), Slot.Elements, e)
+    mayThrow(void, IllegalStateException, UnsupportedOperationException, ConcurrentModificationException, ClassType.ClassCastException, IllegalArgumentException)
+
+  override def iteratorHasNext(it: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(it)
+  override def listIteratorHasPrevious(it: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(it)
+  override def enumerationHasMoreElements(e: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(e)
+  override def listIteratorNextIndex(it: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(it)
+  override def listIteratorPreviousIndex(it: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(it)
+  override def iteratorNext(it: Value)(using site: Site, fixed: Fixed): Option[Value] = next(it)
+  override def listIteratorPrevious(it: Value)(using site: Site, fixed: Fixed): Option[Value] = next(it)
+  override def enumerationNextElement(e: Value)(using site: Site, fixed: Fixed): Option[Value] = next(e)
+  override def iteratorRemove(it: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    container(it)(_ => mayThrow(void, IllegalStateException, UnsupportedOperationException, ConcurrentModificationException))
+  override def listIteratorSet(it: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = modify(it, e)
+  override def listIteratorAdd(it: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = modify(it, e)
+
+  override def entryGetKey(entry: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry)(o => element(selfOf(o), Slot.Elements))
+  override def entryGetValue(entry: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry)(o => element(selfOf(o), Slot.Values))
+  override def entrySetValue(entry: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry): o =>
+    val self = selfOf(o)
+    val old = element(self, Slot.Values)
+    write(self, Slot.Values, value)
+    mayThrow(old, UnsupportedOperationException)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.Objects, Arrays and Collections
+
+  // Objects.requireNonNull: the argument, or NullPointerException (javac emits it for null checks, e.g., of the
+  // selectors of switches and of the receivers of method references); with a supplier of the message, the supplier
+  // is called if the argument is null
+  override def objectsRequireNonNull(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nonNull(obj)(v => v))
+  override def objectsRequireNonNull(obj: Value, message: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nonNull(obj)(v => v))
+  override def objectsRequireNonNullElse(obj: Value, defaultObj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val r = obj.asRef
+    Some(alternatives(
+      Option.when(!r.isDefinitelyNull)(() => Value.ReferenceValue(r.copy(maybeNull = false))).toSeq ++
+        Option.when(r.mayBeNull)(() => nonNull(defaultObj)(v => v))))
+
+  private def wrapper(c: Value, kind: ViewKind, cls: ClassType)(using Site): Option[Value] = Some(nonNull(c)(view(kind, _, cls)))
+
+  override def arraysAsList(array: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(array, ViewKind.Elements, ListType)
+  override def collectionsUnmodifiableCollection(c: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(c, ViewKind.Elements, CollectionType)
+  override def collectionsSynchronizedCollection(c: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(c, ViewKind.Elements, CollectionType)
+  override def collectionsUnmodifiableList(list: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(list, ViewKind.Elements, ListType)
+  override def collectionsSynchronizedList(list: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(list, ViewKind.Elements, ListType)
+  override def collectionsUnmodifiableSet(set: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(set, ViewKind.Elements, SetType)
+  override def collectionsSynchronizedSet(set: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(set, ViewKind.Elements, SetType)
+  override def collectionsUnmodifiableSortedSet(set: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(set, ViewKind.Elements, SortedSetType)
+  override def collectionsUnmodifiableMap(map: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(map, ViewKind.Map, MapType)
+  override def collectionsSynchronizedMap(map: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(map, ViewKind.Map, MapType)
+  override def collectionsUnmodifiableSortedMap(map: Value)(using site: Site, fixed: Fixed): Option[Value] = wrapper(map, ViewKind.Map, SortedMapType)
+
+  override def collectionsSingletonList(e: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val c = owned(ListType)
+    write(c, Slot.Elements, e)
+    Some(c)
+  override def collectionsSingleton(e: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val c = owned(SetType)
+    write(c, Slot.Elements, e)
+    Some(c)
+  override def collectionsSingletonMap(key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val m = owned(MapType)
+    write(m, Slot.Elements, key)
+    write(m, Slot.Values, value)
+    Some(m)
+  override def collectionsEmptyList()(using site: Site, fixed: Fixed): Option[Value] = Some(owned(ListType))
+  override def collectionsEmptySet()(using site: Site, fixed: Fixed): Option[Value] = Some(owned(SetType))
+  override def collectionsEmptyMap()(using site: Site, fixed: Fixed): Option[Value] = Some(owned(MapType))
+
+  // calls add for every element, which is analyzed with the model of add if the collection is known
+  override def collectionsAddAll(c: Value, elements: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(c)(c => nonNull(elements): a =>
+      read(a, Slot.Elements).foreach(e => c.asRef.objects.filter(isContainer).foreach: o =>
+        if isSorted(o) || isHashed(o) then compareKey(o, e)
+        write(selfOf(o), Slot.Elements, e))
+      if c.asRef.unknown || c.asRef.objects.exists(o => !isContainer(o)) then makeUnknown(a)
+      mayThrow(topInt, UnsupportedOperationException, ClassType.ClassCastException, IllegalArgumentException)))
+
+  override def collectionsSort(list: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(list): l =>
+      read(l, Slot.Elements).foreach(e => callBack(e, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(e), InvokeType.Interface))
+      mayThrow(void, ClassType.ClassCastException, UnsupportedOperationException, IllegalArgumentException))
+  override def collectionsSort(list: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(list): l =>
+      read(l, Slot.Elements).foreach: e =>
+        if comparator.asRef.mayBeNull then callBack(e, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(e), InvokeType.Interface)
+        callBack(comparator, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(e, e), InvokeType.Interface)
+      mayThrow(void, ClassType.ClassCastException, UnsupportedOperationException, IllegalArgumentException))
+  override def collectionsReverse(list: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(list)(_ => mayThrow(void, UnsupportedOperationException)))
+  override def collectionsShuffle(list: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(list)(_ => mayThrow(void, UnsupportedOperationException)))
+  private def extremum(c: Value)(using Site, Fixed): Option[Value] =
+    Some(nonNull(c): c =>
+      read(c, Slot.Elements).foreach(e => callBack(e, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(e), InvokeType.Interface))
+      element(c, Slot.Elements, NoSuchElementException, ClassType.ClassCastException))
+  override def collectionsMax(c: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c)
+  override def collectionsMin(c: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c)

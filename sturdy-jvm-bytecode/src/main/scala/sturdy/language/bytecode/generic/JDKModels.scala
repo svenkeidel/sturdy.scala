@@ -1,0 +1,856 @@
+package sturdy.language.bytecode.generic
+
+import org.opalj.br.*
+import org.opalj.br.analyses.Project
+import sturdy.language.bytecode.abstractions.Site
+
+import java.net.URL
+import scala.collection.mutable
+
+// The interface of the models of JDK methods, shared by the concrete interpreter (ConcreteJDKModels) and the constant
+// analysis (analyses.ConstantJDKModels), in the style of "Compositional Soundness Proofs of Abstract Interpreters"
+// (Keidel, Poulsen, Erdweg, ICFP 2018): the interface has one operation for each modeled JDK method, and both model
+// classes implement the operations on their values. The dispatch from a method to its operation (invoke) is shared,
+// so the soundness of the models decomposes into one soundness lemma per operation: the operation of the analysis
+// approximates the operation of the concrete interpreter.
+//
+// The result of an operation is the result of the method, or None if the instance does not model the method on its
+// arguments: then the method has its own semantics in that instance, i.e., the concrete interpreter executes its
+// bytecode and the analysis treats it like any library method without a model (GenericInterpreter.invokeModel). This
+// is the default of every operation, so each instance only implements the operations that it models. For example,
+// the concrete interpreter models the native methods and the methods that depend on the initialization of the VM, and
+// executes the bytecode of the collections, whose contents the analysis models.
+//
+// An operation of the interface does not expose the abstract domain: its parameters are the arguments of the method
+// (the receiver first), and its result is a value of the method's return type. Overloads of a method share an
+// operation if they only differ in the types of parameters that neither model distinguishes (e.g., the inputs of
+// DocumentBuilder.parse); overloads with a different number of parameters are overloads of the operation. A method of
+// an interface or of a superclass in the JDK (e.g., Collection.add) has one operation for all of its implementations
+// in the JDK.
+abstract class JDKModels[V](modelProject: Project[URL]):
+  import JDKModels.Fixed
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.Object
+
+  def objectHashCode(obj: V)(using Site, Fixed): Option[V] = None
+  def objectGetClass(obj: V)(using Site, Fixed): Option[V] = None
+  def objectClone(obj: V)(using Site, Fixed): Option[V] = None
+  def objectNotify(obj: V)(using Site, Fixed): Option[V] = None
+  def objectNotifyAll(obj: V)(using Site, Fixed): Option[V] = None
+  def objectWait0(obj: V, timeoutMillis: V)(using Site, Fixed): Option[V] = None
+
+  // the registerNatives methods of the classes of the JDK
+  def registerNatives(cls: ClassType)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.System, Runtime, Thread, Throwable
+
+  def systemArraycopy(src: V, srcPos: V, dest: V, destPos: V, length: V)(using Site, Fixed): Option[V] = None
+  def systemIdentityHashCode(obj: V)(using Site, Fixed): Option[V] = None
+  def systemCurrentTimeMillis()(using Site, Fixed): Option[V] = None
+  def systemNanoTime()(using Site, Fixed): Option[V] = None
+  def systemGetenv(name: V)(using Site, Fixed): Option[V] = None
+  def systemSetProperty(key: V, value: V)(using Site, Fixed): Option[V] = None
+  def runtimeAvailableProcessors(runtime: V)(using Site, Fixed): Option[V] = None
+  def threadCurrentThread()(using Site, Fixed): Option[V] = None
+  def throwableFillInStackTrace(throwable: V, dummy: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.ThreadLocal
+
+  def threadLocalInit(threadLocal: V)(using Site, Fixed): Option[V] = None
+  def threadLocalGet(threadLocal: V)(using Site, Fixed): Option[V] = None
+  def threadLocalSet(threadLocal: V, value: V)(using Site, Fixed): Option[V] = None
+  def threadLocalRemove(threadLocal: V)(using Site, Fixed): Option[V] = None
+  def threadLocalInitialValue(threadLocal: V)(using Site, Fixed): Option[V] = None
+  def threadLocalWithInitial(supplier: V)(using Site, Fixed): Option[V] = None
+  def suppliedThreadLocalInitialValue(threadLocal: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.ref.Reference and its subclasses (SoftReference, WeakReference, PhantomReference)
+
+  def referenceInit(reference: V, referent: V)(using Site, Fixed): Option[V] = None
+  def referenceInit(reference: V, referent: V, queue: V)(using Site, Fixed): Option[V] = None
+  def referenceGet(reference: V)(using Site, Fixed): Option[V] = None
+  def referenceRefersTo(reference: V, obj: V)(using Site, Fixed): Option[V] = None
+  def referenceEnqueue(reference: V)(using Site, Fixed): Option[V] = None
+  def referenceIsEnqueued(reference: V)(using Site, Fixed): Option[V] = None
+  def referenceClear(reference: V)(using Site, Fixed): Option[V] = None
+  def referenceGet0(reference: V)(using Site, Fixed): Option[V] = None
+  def referenceRefersTo0(reference: V, obj: V)(using Site, Fixed): Option[V] = None
+  def referenceClear0(reference: V)(using Site, Fixed): Option[V] = None
+  def phantomReferenceRefersTo0(reference: V, obj: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.Class, java.lang.reflect.Array
+
+  def classDesiredAssertionStatus0(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetPrimitiveClass(name: V)(using Site, Fixed): Option[V] = None
+  def classIsArray(cls: V)(using Site, Fixed): Option[V] = None
+  def classIsPrimitive(cls: V)(using Site, Fixed): Option[V] = None
+  def classIsInterface(cls: V)(using Site, Fixed): Option[V] = None
+  def classIsHidden(cls: V)(using Site, Fixed): Option[V] = None
+  def classIsInstance(cls: V, obj: V)(using Site, Fixed): Option[V] = None
+  def classIsAssignableFrom(cls: V, other: V)(using Site, Fixed): Option[V] = None
+  def classGetSuperclass(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetModifiers(cls: V)(using Site, Fixed): Option[V] = None
+  def classInitClassName(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetSimpleName(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetEnumConstantsShared(cls: V)(using Site, Fixed): Option[V] = None
+  def arrayNewArray(componentType: V, length: V)(using Site, Fixed): Option[V] = None
+  def arrayGetLength(array: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // numbers and strings
+
+  def floatFloatToRawIntBits(f: V)(using Site, Fixed): Option[V] = None
+  def floatIntBitsToFloat(bits: V)(using Site, Fixed): Option[V] = None
+  def doubleDoubleToRawLongBits(d: V)(using Site, Fixed): Option[V] = None
+  def doubleLongBitsToDouble(bits: V)(using Site, Fixed): Option[V] = None
+  def stringUTF16IsBigEndian()(using Site, Fixed): Option[V] = None
+  def stringIntern(s: V)(using Site, Fixed): Option[V] = None
+  def stringToUpperCase(s: V)(using Site, Fixed): Option[V] = None
+  def stringToLowerCase(s: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.io.PrintStream (System.out and System.err)
+
+  def printStreamPrintBoolean(out: V, b: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintChar(out: V, c: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintInt(out: V, i: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintLong(out: V, l: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintFloat(out: V, f: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintDouble(out: V, d: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintChars(out: V, chars: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintString(out: V, s: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintObject(out: V, obj: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintln(out: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnBoolean(out: V, b: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnChar(out: V, c: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnInt(out: V, i: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnLong(out: V, l: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnFloat(out: V, f: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnDouble(out: V, d: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnChars(out: V, chars: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnString(out: V, s: V)(using Site, Fixed): Option[V] = None
+  def printStreamPrintlnObject(out: V, obj: V)(using Site, Fixed): Option[V] = None
+  def printStreamWrite(out: V, b: V)(using Site, Fixed): Option[V] = None
+  def printStreamFlush(out: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // method handles and reflection
+
+  def reflectionGetCallerClass()(using Site, Fixed): Option[V] = None
+  def methodHandlesLookup()(using Site, Fixed): Option[V] = None
+  def methodHandlesArrayElementVarHandle(arrayClass: V)(using Site, Fixed): Option[V] = None
+  def lookupFindVarHandle(lookup: V, declaringClass: V, name: V, fieldType: V)(using Site, Fixed): Option[V] = None
+  def lookupFindStaticVarHandle(lookup: V, declaringClass: V, name: V, fieldType: V)(using Site, Fixed): Option[V] = None
+  def methodHandleInvokeWithArguments(handle: V, arguments: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // VM internals
+
+  def cdsIsDumpingClassList0()(using Site, Fixed): Option[V] = None
+  def cdsGetCDSConfigStatus()(using Site, Fixed): Option[V] = None
+  def cdsIsDumpingArchive0()(using Site, Fixed): Option[V] = None
+  def cdsIsSharingEnabled0()(using Site, Fixed): Option[V] = None
+  def cdsGetRandomSeedForDumping()(using Site, Fixed): Option[V] = None
+  def cdsInitializeFromArchive(cls: V)(using Site, Fixed): Option[V] = None
+  def vmGetSavedProperty(key: V)(using Site, Fixed): Option[V] = None
+  def vmInitialize()(using Site, Fixed): Option[V] = None
+  def atomicLongVMSupportsCS8()(using Site, Fixed): Option[V] = None
+  def arraysSupportVectorizedMismatch(a: V, aOffset: V, b: V, bOffset: V, length: V, log2ElementSize: V)(using Site, Fixed): Option[V] = None
+  def sharedSecretsGetJavaLangAccess()(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.ServiceLoader
+
+  def serviceLoaderLoad(service: V)(using Site, Fixed): Option[V] = None
+  def serviceLoaderLoad(service: V, loader: V)(using Site, Fixed): Option[V] = None
+  def serviceLoaderLoadInstalled(service: V)(using Site, Fixed): Option[V] = None
+  def serviceLoaderLoadFromLayer(layer: V, service: V)(using Site, Fixed): Option[V] = None
+  def serviceLoaderIterator(loader: V)(using Site, Fixed): Option[V] = None
+  def serviceLoaderReload(loader: V)(using Site, Fixed): Option[V] = None
+  def serviceLoaderNewLookupIterator(loader: V)(using Site, Fixed): Option[V] = None
+  def iterableForEach(iterable: V, consumer: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.Objects, Arrays and Collections
+
+  def objectsRequireNonNull(obj: V)(using Site, Fixed): Option[V] = None
+  // requireNonNull(Object, String) and requireNonNull(Object, Supplier)
+  def objectsRequireNonNull(obj: V, message: V)(using Site, Fixed): Option[V] = None
+  def objectsRequireNonNullElse(obj: V, defaultObj: V)(using Site, Fixed): Option[V] = None
+  // the overloads of Arrays.fill for each component type
+  def arraysFill(array: V, value: V)(using Site, Fixed): Option[V] = None
+  def arraysFill(array: V, fromIndex: V, toIndex: V, value: V)(using Site, Fixed): Option[V] = None
+  def arraysAsList(array: V)(using Site, Fixed): Option[V] = None
+  def collectionsUnmodifiableCollection(c: V)(using Site, Fixed): Option[V] = None
+  def collectionsSynchronizedCollection(c: V)(using Site, Fixed): Option[V] = None
+  def collectionsUnmodifiableList(list: V)(using Site, Fixed): Option[V] = None
+  def collectionsSynchronizedList(list: V)(using Site, Fixed): Option[V] = None
+  def collectionsUnmodifiableSet(set: V)(using Site, Fixed): Option[V] = None
+  def collectionsSynchronizedSet(set: V)(using Site, Fixed): Option[V] = None
+  def collectionsUnmodifiableSortedSet(set: V)(using Site, Fixed): Option[V] = None
+  def collectionsUnmodifiableMap(map: V)(using Site, Fixed): Option[V] = None
+  def collectionsSynchronizedMap(map: V)(using Site, Fixed): Option[V] = None
+  def collectionsUnmodifiableSortedMap(map: V)(using Site, Fixed): Option[V] = None
+  def collectionsSingletonList(e: V)(using Site, Fixed): Option[V] = None
+  def collectionsSingleton(e: V)(using Site, Fixed): Option[V] = None
+  def collectionsSingletonMap(key: V, value: V)(using Site, Fixed): Option[V] = None
+  def collectionsEmptyList()(using Site, Fixed): Option[V] = None
+  def collectionsEmptySet()(using Site, Fixed): Option[V] = None
+  def collectionsEmptyMap()(using Site, Fixed): Option[V] = None
+  def collectionsAddAll(c: V, elements: V)(using Site, Fixed): Option[V] = None
+  def collectionsSort(list: V)(using Site, Fixed): Option[V] = None
+  def collectionsSort(list: V, comparator: V)(using Site, Fixed): Option[V] = None
+  def collectionsReverse(list: V)(using Site, Fixed): Option[V] = None
+  def collectionsShuffle(list: V)(using Site, Fixed): Option[V] = None
+  def collectionsMax(c: V)(using Site, Fixed): Option[V] = None
+  def collectionsMin(c: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // the constructors of the collections and maps of java.util
+
+  def containerInit(c: V)(using Site, Fixed): Option[V] = None
+  def containerInit(c: V, initialCapacity: V)(using Site, Fixed): Option[V] = None
+  def containerInit(c: V, initialCapacity: V, loadFactor: V)(using Site, Fixed): Option[V] = None
+  def containerInit(c: V, initialCapacity: V, loadFactor: V, accessOrder: V)(using Site, Fixed): Option[V] = None
+  // the constructors with a Collection or a SortedSet
+  def containerInitFromCollection(c: V, source: V)(using Site, Fixed): Option[V] = None
+  // the constructors with a Map or a SortedMap
+  def containerInitFromMap(c: V, source: V)(using Site, Fixed): Option[V] = None
+  def containerInitComparator(c: V, comparator: V)(using Site, Fixed): Option[V] = None
+  def containerInitComparator(c: V, initialCapacity: V, comparator: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.Collection and its subinterfaces (List, Set, SortedSet, NavigableSet, Queue, Deque) and classes
+  // (Vector, Stack)
+
+  def collectionAdd(c: V, e: V)(using Site, Fixed): Option[V] = None
+  def collectionAddAll(c: V, source: V)(using Site, Fixed): Option[V] = None
+  def collectionContains(c: V, o: V)(using Site, Fixed): Option[V] = None
+  def collectionContainsAll(c: V, other: V)(using Site, Fixed): Option[V] = None
+  def collectionRemove(c: V, o: V)(using Site, Fixed): Option[V] = None
+  def collectionRemoveAll(c: V, other: V)(using Site, Fixed): Option[V] = None
+  def collectionRetainAll(c: V, other: V)(using Site, Fixed): Option[V] = None
+  def collectionIterator(c: V)(using Site, Fixed): Option[V] = None
+  def collectionToArray(c: V)(using Site, Fixed): Option[V] = None
+  def collectionToArray(c: V, array: V)(using Site, Fixed): Option[V] = None
+  def collectionSize(c: V)(using Site, Fixed): Option[V] = None
+  def collectionIsEmpty(c: V)(using Site, Fixed): Option[V] = None
+  def collectionHashCode(c: V)(using Site, Fixed): Option[V] = None
+  def collectionClear(c: V)(using Site, Fixed): Option[V] = None
+  // the clone methods of the collection classes (ArrayList.clone, HashSet.clone, ...)
+  def collectionClone(c: V)(using Site, Fixed): Option[V] = None
+  // ArrayList.trimToSize, Vector.trimToSize, ArrayList.ensureCapacity, Vector.ensureCapacity
+  def collectionTrimToSize(c: V)(using Site, Fixed): Option[V] = None
+  def collectionEnsureCapacity(c: V, minCapacity: V)(using Site, Fixed): Option[V] = None
+  def listAdd(list: V, index: V, e: V)(using Site, Fixed): Option[V] = None
+  def listAddAll(list: V, index: V, source: V)(using Site, Fixed): Option[V] = None
+  def listGet(list: V, index: V)(using Site, Fixed): Option[V] = None
+  def listSet(list: V, index: V, e: V)(using Site, Fixed): Option[V] = None
+  def listRemoveAt(list: V, index: V)(using Site, Fixed): Option[V] = None
+  def listIndexOf(list: V, o: V)(using Site, Fixed): Option[V] = None
+  def listLastIndexOf(list: V, o: V)(using Site, Fixed): Option[V] = None
+  def listListIterator(list: V)(using Site, Fixed): Option[V] = None
+  def listListIterator(list: V, index: V)(using Site, Fixed): Option[V] = None
+  def listSubList(list: V, fromIndex: V, toIndex: V)(using Site, Fixed): Option[V] = None
+  // SequencedCollection (List and Deque)
+  def sequencedAddFirst(c: V, e: V)(using Site, Fixed): Option[V] = None
+  def sequencedAddLast(c: V, e: V)(using Site, Fixed): Option[V] = None
+  def sequencedGetFirst(c: V)(using Site, Fixed): Option[V] = None
+  def sequencedGetLast(c: V)(using Site, Fixed): Option[V] = None
+  def sequencedRemoveFirst(c: V)(using Site, Fixed): Option[V] = None
+  def sequencedRemoveLast(c: V)(using Site, Fixed): Option[V] = None
+  def queueOffer(queue: V, e: V)(using Site, Fixed): Option[V] = None
+  def queueElement(queue: V)(using Site, Fixed): Option[V] = None
+  def queueRemove(queue: V)(using Site, Fixed): Option[V] = None
+  def queuePeek(queue: V)(using Site, Fixed): Option[V] = None
+  def queuePoll(queue: V)(using Site, Fixed): Option[V] = None
+  def dequeOfferFirst(deque: V, e: V)(using Site, Fixed): Option[V] = None
+  def dequeOfferLast(deque: V, e: V)(using Site, Fixed): Option[V] = None
+  def dequePush(deque: V, e: V)(using Site, Fixed): Option[V] = None
+  def dequePop(deque: V)(using Site, Fixed): Option[V] = None
+  def dequePeekFirst(deque: V)(using Site, Fixed): Option[V] = None
+  def dequePeekLast(deque: V)(using Site, Fixed): Option[V] = None
+  def dequeDescendingIterator(deque: V)(using Site, Fixed): Option[V] = None
+  // Deque.pollFirst and NavigableSet.pollFirst
+  def collectionPollFirst(c: V)(using Site, Fixed): Option[V] = None
+  // Deque.pollLast and NavigableSet.pollLast
+  def collectionPollLast(c: V)(using Site, Fixed): Option[V] = None
+  def sortedSetFirst(set: V)(using Site, Fixed): Option[V] = None
+  def sortedSetLast(set: V)(using Site, Fixed): Option[V] = None
+  def sortedSetHeadSet(set: V, toElement: V)(using Site, Fixed): Option[V] = None
+  def sortedSetTailSet(set: V, fromElement: V)(using Site, Fixed): Option[V] = None
+  def sortedSetSubSet(set: V, fromElement: V, toElement: V)(using Site, Fixed): Option[V] = None
+  def navigableSetCeiling(set: V, e: V)(using Site, Fixed): Option[V] = None
+  def navigableSetFloor(set: V, e: V)(using Site, Fixed): Option[V] = None
+  def navigableSetHigher(set: V, e: V)(using Site, Fixed): Option[V] = None
+  def navigableSetLower(set: V, e: V)(using Site, Fixed): Option[V] = None
+  def navigableSetDescendingSet(set: V)(using Site, Fixed): Option[V] = None
+  def vectorAddElement(vector: V, e: V)(using Site, Fixed): Option[V] = None
+  def vectorInsertElementAt(vector: V, e: V, index: V)(using Site, Fixed): Option[V] = None
+  def vectorSetElementAt(vector: V, e: V, index: V)(using Site, Fixed): Option[V] = None
+  def vectorElementAt(vector: V, index: V)(using Site, Fixed): Option[V] = None
+  def vectorFirstElement(vector: V)(using Site, Fixed): Option[V] = None
+  def vectorLastElement(vector: V)(using Site, Fixed): Option[V] = None
+  def vectorRemoveElement(vector: V, o: V)(using Site, Fixed): Option[V] = None
+  def vectorRemoveElementAt(vector: V, index: V)(using Site, Fixed): Option[V] = None
+  def vectorRemoveAllElements(vector: V)(using Site, Fixed): Option[V] = None
+  def vectorElements(vector: V)(using Site, Fixed): Option[V] = None
+  def vectorCapacity(vector: V)(using Site, Fixed): Option[V] = None
+  def stackPush(stack: V, e: V)(using Site, Fixed): Option[V] = None
+  def stackPop(stack: V)(using Site, Fixed): Option[V] = None
+  def stackPeek(stack: V)(using Site, Fixed): Option[V] = None
+  def stackEmpty(stack: V)(using Site, Fixed): Option[V] = None
+  def stackSearch(stack: V, o: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.Map and its subinterfaces (SortedMap, NavigableMap) and java.util.Dictionary (Hashtable)
+
+  def mapPut(map: V, key: V, value: V)(using Site, Fixed): Option[V] = None
+  def mapPutIfAbsent(map: V, key: V, value: V)(using Site, Fixed): Option[V] = None
+  def mapPutAll(map: V, source: V)(using Site, Fixed): Option[V] = None
+  def mapGet(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def mapGetOrDefault(map: V, key: V, defaultValue: V)(using Site, Fixed): Option[V] = None
+  def mapRemove(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def mapContainsKey(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def mapContainsValue(map: V, value: V)(using Site, Fixed): Option[V] = None
+  def mapKeySet(map: V)(using Site, Fixed): Option[V] = None
+  def mapValues(map: V)(using Site, Fixed): Option[V] = None
+  def mapEntrySet(map: V)(using Site, Fixed): Option[V] = None
+  def mapSize(map: V)(using Site, Fixed): Option[V] = None
+  def mapIsEmpty(map: V)(using Site, Fixed): Option[V] = None
+  def mapHashCode(map: V)(using Site, Fixed): Option[V] = None
+  def mapClear(map: V)(using Site, Fixed): Option[V] = None
+  // the clone methods of the map classes (HashMap.clone, TreeMap.clone, Hashtable.clone, ...)
+  def mapClone(map: V)(using Site, Fixed): Option[V] = None
+  def sortedMapFirstKey(map: V)(using Site, Fixed): Option[V] = None
+  def sortedMapLastKey(map: V)(using Site, Fixed): Option[V] = None
+  def sortedMapHeadMap(map: V, toKey: V)(using Site, Fixed): Option[V] = None
+  def sortedMapTailMap(map: V, fromKey: V)(using Site, Fixed): Option[V] = None
+  def sortedMapSubMap(map: V, fromKey: V, toKey: V)(using Site, Fixed): Option[V] = None
+  def navigableMapFloorKey(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def navigableMapCeilingKey(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def navigableMapHigherKey(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def navigableMapLowerKey(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def navigableMapFirstEntry(map: V)(using Site, Fixed): Option[V] = None
+  def navigableMapLastEntry(map: V)(using Site, Fixed): Option[V] = None
+  def navigableMapPollFirstEntry(map: V)(using Site, Fixed): Option[V] = None
+  def navigableMapPollLastEntry(map: V)(using Site, Fixed): Option[V] = None
+  def navigableMapFloorEntry(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def navigableMapCeilingEntry(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def navigableMapHigherEntry(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def navigableMapLowerEntry(map: V, key: V)(using Site, Fixed): Option[V] = None
+  def navigableMapNavigableKeySet(map: V)(using Site, Fixed): Option[V] = None
+  def navigableMapDescendingKeySet(map: V)(using Site, Fixed): Option[V] = None
+  def navigableMapDescendingMap(map: V)(using Site, Fixed): Option[V] = None
+  def dictionaryKeys(dictionary: V)(using Site, Fixed): Option[V] = None
+  def dictionaryElements(dictionary: V)(using Site, Fixed): Option[V] = None
+  def hashtableContains(table: V, value: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.Iterator, ListIterator, Enumeration and Map.Entry
+
+  def iteratorHasNext(it: V)(using Site, Fixed): Option[V] = None
+  def iteratorNext(it: V)(using Site, Fixed): Option[V] = None
+  def iteratorRemove(it: V)(using Site, Fixed): Option[V] = None
+  def listIteratorHasPrevious(it: V)(using Site, Fixed): Option[V] = None
+  def listIteratorPrevious(it: V)(using Site, Fixed): Option[V] = None
+  def listIteratorNextIndex(it: V)(using Site, Fixed): Option[V] = None
+  def listIteratorPreviousIndex(it: V)(using Site, Fixed): Option[V] = None
+  def listIteratorSet(it: V, e: V)(using Site, Fixed): Option[V] = None
+  def listIteratorAdd(it: V, e: V)(using Site, Fixed): Option[V] = None
+  def enumerationHasMoreElements(e: V)(using Site, Fixed): Option[V] = None
+  def enumerationNextElement(e: V)(using Site, Fixed): Option[V] = None
+  def entryGetKey(entry: V)(using Site, Fixed): Option[V] = None
+  def entryGetValue(entry: V)(using Site, Fixed): Option[V] = None
+  def entrySetValue(entry: V, value: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.sql.DriverManager
+
+  def driverManagerRegisterDriver(driver: V)(using Site, Fixed): Option[V] = None
+  def driverManagerRegisterDriver(driver: V, action: V)(using Site, Fixed): Option[V] = None
+  def driverManagerDeregisterDriver(driver: V)(using Site, Fixed): Option[V] = None
+  def driverManagerGetConnection(url: V)(using Site, Fixed): Option[V] = None
+  def driverManagerGetConnection(url: V, info: V)(using Site, Fixed): Option[V] = None
+  def driverManagerGetConnection(url: V, user: V, password: V)(using Site, Fixed): Option[V] = None
+  def driverManagerGetDriver(url: V)(using Site, Fixed): Option[V] = None
+  def driverManagerGetDrivers()(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // JAXP and StAX (java.xml): the configuration, the factories and the parsers
+
+  def securitySupportReadConfig(name: V, stax: V)(using Site, Fixed): Option[V] = None
+  def securitySupportGetContextClassLoader()(using Site, Fixed): Option[V] = None
+  def securitySupportGetResourceBundle(bundle: V, locale: V)(using Site, Fixed): Option[V] = None
+  def jdkXmlConfigLoadConfig(config: V, stax: V)(using Site, Fixed): Option[V] = None
+
+  def documentBuilderFactoryNewInstance()(using Site, Fixed): Option[V] = None
+  def documentBuilderFactoryNewInstance(factoryClassName: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def saxParserFactoryNewInstance()(using Site, Fixed): Option[V] = None
+  def saxParserFactoryNewInstance(factoryClassName: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def transformerFactoryNewInstance()(using Site, Fixed): Option[V] = None
+  def transformerFactoryNewInstance(factoryClassName: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def datatypeFactoryNewInstance()(using Site, Fixed): Option[V] = None
+  def datatypeFactoryNewInstance(factoryClassName: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def xmlInputFactoryNewInstance()(using Site, Fixed): Option[V] = None
+  def xmlInputFactoryNewInstance(factoryId: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def xmlInputFactoryNewFactory()(using Site, Fixed): Option[V] = None
+  def xmlInputFactoryNewFactory(factoryId: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def xmlOutputFactoryNewInstance()(using Site, Fixed): Option[V] = None
+  def xmlOutputFactoryNewFactory()(using Site, Fixed): Option[V] = None
+  def xmlOutputFactoryNewFactory(factoryId: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def xmlEventFactoryNewInstance()(using Site, Fixed): Option[V] = None
+  def xmlEventFactoryNewInstance(factoryId: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def xmlEventFactoryNewFactory()(using Site, Fixed): Option[V] = None
+  def xmlEventFactoryNewFactory(factoryId: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def schemaFactoryNewInstance(schemaLanguage: V)(using Site, Fixed): Option[V] = None
+  def schemaFactoryNewInstance(schemaLanguage: V, factoryClassName: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def xPathFactoryNewInstance()(using Site, Fixed): Option[V] = None
+  def xPathFactoryNewInstance(uri: V)(using Site, Fixed): Option[V] = None
+  def xPathFactoryNewInstance(uri: V, factoryClassName: V, classLoader: V)(using Site, Fixed): Option[V] = None
+  def xmlReaderFactoryCreateXMLReader()(using Site, Fixed): Option[V] = None
+  def xmlReaderFactoryCreateXMLReader(className: V)(using Site, Fixed): Option[V] = None
+
+  // the methods of the parsers: org.xml.sax.XMLReader, org.xml.sax.Parser (SAX 1), javax.xml.parsers.DocumentBuilder
+  // and javax.xml.parsers.SAXParser. A class of the JDK that implements both XMLReader and Parser has the operations
+  // of XMLReader for their common methods.
+  def xmlReaderSetContentHandler(reader: V, handler: V)(using Site, Fixed): Option[V] = None
+  def xmlReaderSetErrorHandler(reader: V, handler: V)(using Site, Fixed): Option[V] = None
+  def xmlReaderSetDTDHandler(reader: V, handler: V)(using Site, Fixed): Option[V] = None
+  def xmlReaderSetEntityResolver(reader: V, resolver: V)(using Site, Fixed): Option[V] = None
+  def xmlReaderSetProperty(reader: V, name: V, value: V)(using Site, Fixed): Option[V] = None
+  // parse(InputSource) and parse(String)
+  def xmlReaderParse(reader: V, input: V)(using Site, Fixed): Option[V] = None
+  def sax1ParserSetDocumentHandler(parser: V, handler: V)(using Site, Fixed): Option[V] = None
+  def sax1ParserSetErrorHandler(parser: V, handler: V)(using Site, Fixed): Option[V] = None
+  def sax1ParserSetDTDHandler(parser: V, handler: V)(using Site, Fixed): Option[V] = None
+  def sax1ParserSetEntityResolver(parser: V, resolver: V)(using Site, Fixed): Option[V] = None
+  // parse(InputSource) and parse(String)
+  def sax1ParserParse(parser: V, input: V)(using Site, Fixed): Option[V] = None
+  def documentBuilderSetErrorHandler(builder: V, handler: V)(using Site, Fixed): Option[V] = None
+  def documentBuilderSetEntityResolver(builder: V, resolver: V)(using Site, Fixed): Option[V] = None
+  // parse(InputStream), parse(String), parse(File) and parse(InputSource)
+  def documentBuilderParse(builder: V, input: V)(using Site, Fixed): Option[V] = None
+  def documentBuilderParse(builder: V, input: V, systemId: V)(using Site, Fixed): Option[V] = None
+  // parse(input, handler) with an InputStream, String, File or InputSource and a HandlerBase or DefaultHandler
+  def saxParserParse(parser: V, input: V, handler: V)(using Site, Fixed): Option[V] = None
+  def saxParserParse(parser: V, input: V, handler: V, systemId: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // the shared dispatch from JDK methods to operations
+
+  // the model of the method on the arguments (the receiver first), None if the method has its own semantics
+  def invoke(mth: Method, args: Seq[V])(using Site, Fixed): Option[V] =
+    resolved.getOrElseUpdate(mth, resolve(mth)) match
+      case Some(op) => op(args)
+      case None => None
+
+  private type Op = Seq[V] => (Site, Fixed) ?=> Option[V]
+
+  private val resolved = mutable.HashMap[Method, Option[Op]]()
+
+  private def isSubtype(sub: ClassType, sup: ClassType): Boolean = modelProject.classHierarchy.isSubtypeOf(sub, sup)
+
+  private def resolve(mth: Method): Option[Op] =
+    val cls = mth.classFile.thisType
+    val key = (mth.name, mth.descriptor.toJVMDescriptor)
+    val fullKey = s"${cls.fqn}.${key._1}${key._2}"
+    methodOps.get(fullKey).orElse(stackOps.get(fullKey))
+      .orElse(Option.when(mth.isNative && key == ("registerNatives", "()V"))(_ => registerNatives(cls)))
+      .orElse:
+        // the methods of the classes of the JDK that implement or extend the interfaces and classes of the families
+        if mth.isStatic || !modelProject.isLibraryType(cls) then None
+        else families.iterator.filter(f => f.types.exists(isSubtype(cls, _))).flatMap(_.ops.get(key)).nextOption()
+
+  private def op(key: String)(f: Op): (String, Op) = key -> f
+  private def op(name: String, desc: String)(f: Op): ((String, String), Op) = (name, desc) -> f
+
+  private val Obj = "Ljava/lang/Object;"
+  private val Str = "Ljava/lang/String;"
+  private val Cls = "Ljava/lang/Class;"
+  private val Coll = "Ljava/util/Collection;"
+
+  // the methods of a class or interface of the JDK, by their declaring class, name and descriptor
+  private lazy val methodOps: Map[String, Op] = Map(
+    op(s"java/lang/Object.hashCode()I")(a => objectHashCode(a(0))),
+    op(s"java/lang/Object.getClass()$Cls")(a => objectGetClass(a(0))),
+    op(s"java/lang/Object.clone()$Obj")(a => objectClone(a(0))),
+    op(s"java/lang/Object.notify()V")(a => objectNotify(a(0))),
+    op(s"java/lang/Object.notifyAll()V")(a => objectNotifyAll(a(0))),
+    op(s"java/lang/Object.wait0(J)V")(a => objectWait0(a(0), a(1))),
+
+    op(s"java/lang/System.arraycopy(${Obj}I${Obj}II)V")(a => systemArraycopy(a(0), a(1), a(2), a(3), a(4))),
+    op(s"java/lang/System.identityHashCode($Obj)I")(a => systemIdentityHashCode(a(0))),
+    op(s"java/lang/System.currentTimeMillis()J")(_ => systemCurrentTimeMillis()),
+    op(s"java/lang/System.nanoTime()J")(_ => systemNanoTime()),
+    op(s"java/lang/System.getenv($Str)$Str")(a => systemGetenv(a(0))),
+    op(s"java/lang/System.setProperty($Str$Str)$Str")(a => systemSetProperty(a(0), a(1))),
+    op(s"java/lang/Runtime.availableProcessors()I")(a => runtimeAvailableProcessors(a(0))),
+    op(s"java/lang/Thread.currentThread()Ljava/lang/Thread;")(_ => threadCurrentThread()),
+    op(s"java/lang/Throwable.fillInStackTrace(I)Ljava/lang/Throwable;")(a => throwableFillInStackTrace(a(0), a(1))),
+
+    op(s"java/lang/ThreadLocal.<init>()V")(a => threadLocalInit(a(0))),
+    op(s"java/lang/ThreadLocal.get()$Obj")(a => threadLocalGet(a(0))),
+    op(s"java/lang/ThreadLocal.set($Obj)V")(a => threadLocalSet(a(0), a(1))),
+    op(s"java/lang/ThreadLocal.remove()V")(a => threadLocalRemove(a(0))),
+    op(s"java/lang/ThreadLocal.initialValue()$Obj")(a => threadLocalInitialValue(a(0))),
+    op(s"java/lang/ThreadLocal.withInitial(Ljava/util/function/Supplier;)Ljava/lang/ThreadLocal;")(a => threadLocalWithInitial(a(0))),
+    op(s"java/lang/ThreadLocal$$SuppliedThreadLocal.initialValue()$Obj")(a => suppliedThreadLocalInitialValue(a(0))),
+
+    op(s"java/lang/ref/Reference.get0()$Obj")(a => referenceGet0(a(0))),
+    op(s"java/lang/ref/Reference.refersTo0($Obj)Z")(a => referenceRefersTo0(a(0), a(1))),
+    op(s"java/lang/ref/Reference.clear0()V")(a => referenceClear0(a(0))),
+    op(s"java/lang/ref/PhantomReference.refersTo0($Obj)Z")(a => phantomReferenceRefersTo0(a(0), a(1))),
+
+    op(s"java/lang/Class.desiredAssertionStatus0($Cls)Z")(a => classDesiredAssertionStatus0(a(0))),
+    op(s"java/lang/Class.getPrimitiveClass($Str)$Cls")(a => classGetPrimitiveClass(a(0))),
+    op(s"java/lang/Class.isArray()Z")(a => classIsArray(a(0))),
+    op(s"java/lang/Class.isPrimitive()Z")(a => classIsPrimitive(a(0))),
+    op(s"java/lang/Class.isInterface()Z")(a => classIsInterface(a(0))),
+    op(s"java/lang/Class.isHidden()Z")(a => classIsHidden(a(0))),
+    op(s"java/lang/Class.isInstance($Obj)Z")(a => classIsInstance(a(0), a(1))),
+    op(s"java/lang/Class.isAssignableFrom($Cls)Z")(a => classIsAssignableFrom(a(0), a(1))),
+    op(s"java/lang/Class.getSuperclass()$Cls")(a => classGetSuperclass(a(0))),
+    op(s"java/lang/Class.getModifiers()I")(a => classGetModifiers(a(0))),
+    op(s"java/lang/Class.initClassName()$Str")(a => classInitClassName(a(0))),
+    op(s"java/lang/Class.getSimpleName()$Str")(a => classGetSimpleName(a(0))),
+    op(s"java/lang/Class.getEnumConstantsShared()[$Obj")(a => classGetEnumConstantsShared(a(0))),
+    op(s"java/lang/reflect/Array.newArray(${Cls}I)$Obj")(a => arrayNewArray(a(0), a(1))),
+    op(s"java/lang/reflect/Array.getLength($Obj)I")(a => arrayGetLength(a(0))),
+
+    op(s"java/lang/Float.floatToRawIntBits(F)I")(a => floatFloatToRawIntBits(a(0))),
+    op(s"java/lang/Float.intBitsToFloat(I)F")(a => floatIntBitsToFloat(a(0))),
+    op(s"java/lang/Double.doubleToRawLongBits(D)J")(a => doubleDoubleToRawLongBits(a(0))),
+    op(s"java/lang/Double.longBitsToDouble(J)D")(a => doubleLongBitsToDouble(a(0))),
+    op(s"java/lang/StringUTF16.isBigEndian()Z")(_ => stringUTF16IsBigEndian()),
+    op(s"java/lang/String.intern()$Str")(a => stringIntern(a(0))),
+    op(s"java/lang/String.toUpperCase()$Str")(a => stringToUpperCase(a(0))),
+    op(s"java/lang/String.toLowerCase()$Str")(a => stringToLowerCase(a(0))),
+
+    op(s"java/io/PrintStream.print(Z)V")(a => printStreamPrintBoolean(a(0), a(1))),
+    op(s"java/io/PrintStream.print(C)V")(a => printStreamPrintChar(a(0), a(1))),
+    op(s"java/io/PrintStream.print(I)V")(a => printStreamPrintInt(a(0), a(1))),
+    op(s"java/io/PrintStream.print(J)V")(a => printStreamPrintLong(a(0), a(1))),
+    op(s"java/io/PrintStream.print(F)V")(a => printStreamPrintFloat(a(0), a(1))),
+    op(s"java/io/PrintStream.print(D)V")(a => printStreamPrintDouble(a(0), a(1))),
+    op(s"java/io/PrintStream.print([C)V")(a => printStreamPrintChars(a(0), a(1))),
+    op(s"java/io/PrintStream.print($Str)V")(a => printStreamPrintString(a(0), a(1))),
+    op(s"java/io/PrintStream.print($Obj)V")(a => printStreamPrintObject(a(0), a(1))),
+    op(s"java/io/PrintStream.println()V")(a => printStreamPrintln(a(0))),
+    op(s"java/io/PrintStream.println(Z)V")(a => printStreamPrintlnBoolean(a(0), a(1))),
+    op(s"java/io/PrintStream.println(C)V")(a => printStreamPrintlnChar(a(0), a(1))),
+    op(s"java/io/PrintStream.println(I)V")(a => printStreamPrintlnInt(a(0), a(1))),
+    op(s"java/io/PrintStream.println(J)V")(a => printStreamPrintlnLong(a(0), a(1))),
+    op(s"java/io/PrintStream.println(F)V")(a => printStreamPrintlnFloat(a(0), a(1))),
+    op(s"java/io/PrintStream.println(D)V")(a => printStreamPrintlnDouble(a(0), a(1))),
+    op(s"java/io/PrintStream.println([C)V")(a => printStreamPrintlnChars(a(0), a(1))),
+    op(s"java/io/PrintStream.println($Str)V")(a => printStreamPrintlnString(a(0), a(1))),
+    op(s"java/io/PrintStream.println($Obj)V")(a => printStreamPrintlnObject(a(0), a(1))),
+    op(s"java/io/PrintStream.write(I)V")(a => printStreamWrite(a(0), a(1))),
+    op(s"java/io/PrintStream.flush()V")(a => printStreamFlush(a(0))),
+
+    op(s"jdk/internal/reflect/Reflection.getCallerClass()$Cls")(_ => reflectionGetCallerClass()),
+    op(s"java/lang/invoke/MethodHandles.lookup()Ljava/lang/invoke/MethodHandles$$Lookup;")(_ => methodHandlesLookup()),
+    op(s"java/lang/invoke/MethodHandles.arrayElementVarHandle($Cls)Ljava/lang/invoke/VarHandle;")(a => methodHandlesArrayElementVarHandle(a(0))),
+    op(s"java/lang/invoke/MethodHandles$$Lookup.findVarHandle($Cls$Str$Cls)Ljava/lang/invoke/VarHandle;")(a => lookupFindVarHandle(a(0), a(1), a(2), a(3))),
+    op(s"java/lang/invoke/MethodHandles$$Lookup.findStaticVarHandle($Cls$Str$Cls)Ljava/lang/invoke/VarHandle;")(a => lookupFindStaticVarHandle(a(0), a(1), a(2), a(3))),
+    op(s"java/lang/invoke/MethodHandle.invokeWithArguments([$Obj)$Obj")(a => methodHandleInvokeWithArguments(a(0), a(1))),
+
+    op(s"jdk/internal/misc/CDS.isDumpingClassList0()Z")(_ => cdsIsDumpingClassList0()),
+    op(s"jdk/internal/misc/CDS.getCDSConfigStatus()I")(_ => cdsGetCDSConfigStatus()),
+    op(s"jdk/internal/misc/CDS.isDumpingArchive0()Z")(_ => cdsIsDumpingArchive0()),
+    op(s"jdk/internal/misc/CDS.isSharingEnabled0()Z")(_ => cdsIsSharingEnabled0()),
+    op(s"jdk/internal/misc/CDS.getRandomSeedForDumping()J")(_ => cdsGetRandomSeedForDumping()),
+    op(s"jdk/internal/misc/CDS.initializeFromArchive($Cls)V")(a => cdsInitializeFromArchive(a(0))),
+    op(s"jdk/internal/misc/VM.getSavedProperty($Str)$Str")(a => vmGetSavedProperty(a(0))),
+    op(s"jdk/internal/misc/VM.initialize()V")(_ => vmInitialize()),
+    op(s"java/util/concurrent/atomic/AtomicLong.VMSupportsCS8()Z")(_ => atomicLongVMSupportsCS8()),
+    op(s"jdk/internal/util/ArraysSupport.vectorizedMismatch(${Obj}J${Obj}JII)I")(a => arraysSupportVectorizedMismatch(a(0), a(1), a(2), a(3), a(4), a(5))),
+    op(s"jdk/internal/access/SharedSecrets.getJavaLangAccess()Ljdk/internal/access/JavaLangAccess;")(_ => sharedSecretsGetJavaLangAccess()),
+
+    op(s"java/util/ServiceLoader.load($Cls)Ljava/util/ServiceLoader;")(a => serviceLoaderLoad(a(0))),
+    op(s"java/util/ServiceLoader.load(${Cls}Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;")(a => serviceLoaderLoad(a(0), a(1))),
+    op(s"java/util/ServiceLoader.loadInstalled($Cls)Ljava/util/ServiceLoader;")(a => serviceLoaderLoadInstalled(a(0))),
+    op(s"java/util/ServiceLoader.load(Ljava/lang/ModuleLayer;$Cls)Ljava/util/ServiceLoader;")(a => serviceLoaderLoadFromLayer(a(0), a(1))),
+    op(s"java/util/ServiceLoader.iterator()Ljava/util/Iterator;")(a => serviceLoaderIterator(a(0))),
+    op(s"java/util/ServiceLoader.reload()V")(a => serviceLoaderReload(a(0))),
+    op(s"java/util/ServiceLoader.newLookupIterator()Ljava/util/Iterator;")(a => serviceLoaderNewLookupIterator(a(0))),
+    op(s"java/lang/Iterable.forEach(Ljava/util/function/Consumer;)V")(a => iterableForEach(a(0), a(1))),
+
+    op(s"java/util/Objects.requireNonNull($Obj)$Obj")(a => objectsRequireNonNull(a(0))),
+    op(s"java/util/Objects.requireNonNull($Obj$Str)$Obj")(a => objectsRequireNonNull(a(0), a(1))),
+    op(s"java/util/Objects.requireNonNull(${Obj}Ljava/util/function/Supplier;)$Obj")(a => objectsRequireNonNull(a(0), a(1))),
+    op(s"java/util/Objects.requireNonNullElse($Obj$Obj)$Obj")(a => objectsRequireNonNullElse(a(0), a(1))),
+    op(s"java/util/Arrays.asList([$Obj)Ljava/util/List;")(a => arraysAsList(a(0))),
+    op(s"java/util/Collections.unmodifiableCollection($Coll)$Coll")(a => collectionsUnmodifiableCollection(a(0))),
+    op(s"java/util/Collections.synchronizedCollection($Coll)$Coll")(a => collectionsSynchronizedCollection(a(0))),
+    op(s"java/util/Collections.unmodifiableList(Ljava/util/List;)Ljava/util/List;")(a => collectionsUnmodifiableList(a(0))),
+    op(s"java/util/Collections.synchronizedList(Ljava/util/List;)Ljava/util/List;")(a => collectionsSynchronizedList(a(0))),
+    op(s"java/util/Collections.unmodifiableSet(Ljava/util/Set;)Ljava/util/Set;")(a => collectionsUnmodifiableSet(a(0))),
+    op(s"java/util/Collections.synchronizedSet(Ljava/util/Set;)Ljava/util/Set;")(a => collectionsSynchronizedSet(a(0))),
+    op(s"java/util/Collections.unmodifiableSortedSet(Ljava/util/SortedSet;)Ljava/util/SortedSet;")(a => collectionsUnmodifiableSortedSet(a(0))),
+    op(s"java/util/Collections.unmodifiableMap(Ljava/util/Map;)Ljava/util/Map;")(a => collectionsUnmodifiableMap(a(0))),
+    op(s"java/util/Collections.synchronizedMap(Ljava/util/Map;)Ljava/util/Map;")(a => collectionsSynchronizedMap(a(0))),
+    op(s"java/util/Collections.unmodifiableSortedMap(Ljava/util/SortedMap;)Ljava/util/SortedMap;")(a => collectionsUnmodifiableSortedMap(a(0))),
+    op(s"java/util/Collections.singletonList($Obj)Ljava/util/List;")(a => collectionsSingletonList(a(0))),
+    op(s"java/util/Collections.singleton($Obj)Ljava/util/Set;")(a => collectionsSingleton(a(0))),
+    op(s"java/util/Collections.singletonMap($Obj$Obj)Ljava/util/Map;")(a => collectionsSingletonMap(a(0), a(1))),
+    op(s"java/util/Collections.emptyList()Ljava/util/List;")(_ => collectionsEmptyList()),
+    op(s"java/util/Collections.emptySet()Ljava/util/Set;")(_ => collectionsEmptySet()),
+    op(s"java/util/Collections.emptyMap()Ljava/util/Map;")(_ => collectionsEmptyMap()),
+    op(s"java/util/Collections.addAll(${Coll}[$Obj)Z")(a => collectionsAddAll(a(0), a(1))),
+    op(s"java/util/Collections.sort(Ljava/util/List;)V")(a => collectionsSort(a(0))),
+    op(s"java/util/Collections.sort(Ljava/util/List;Ljava/util/Comparator;)V")(a => collectionsSort(a(0), a(1))),
+    op(s"java/util/Collections.reverse(Ljava/util/List;)V")(a => collectionsReverse(a(0))),
+    op(s"java/util/Collections.shuffle(Ljava/util/List;)V")(a => collectionsShuffle(a(0))),
+    op(s"java/util/Collections.max($Coll)$Obj")(a => collectionsMax(a(0))),
+    op(s"java/util/Collections.min($Coll)$Obj")(a => collectionsMin(a(0))),
+
+    op(s"java/sql/DriverManager.registerDriver(Ljava/sql/Driver;)V")(a => driverManagerRegisterDriver(a(0))),
+    op(s"java/sql/DriverManager.registerDriver(Ljava/sql/Driver;Ljava/sql/DriverAction;)V")(a => driverManagerRegisterDriver(a(0), a(1))),
+    op(s"java/sql/DriverManager.deregisterDriver(Ljava/sql/Driver;)V")(a => driverManagerDeregisterDriver(a(0))),
+    op(s"java/sql/DriverManager.getConnection($Str)Ljava/sql/Connection;")(a => driverManagerGetConnection(a(0))),
+    op(s"java/sql/DriverManager.getConnection(${Str}Ljava/util/Properties;)Ljava/sql/Connection;")(a => driverManagerGetConnection(a(0), a(1))),
+    op(s"java/sql/DriverManager.getConnection($Str$Str$Str)Ljava/sql/Connection;")(a => driverManagerGetConnection(a(0), a(1), a(2))),
+    op(s"java/sql/DriverManager.getDriver($Str)Ljava/sql/Driver;")(a => driverManagerGetDriver(a(0))),
+    op(s"java/sql/DriverManager.getDrivers()Ljava/util/Enumeration;")(_ => driverManagerGetDrivers()),
+
+    op(s"jdk/xml/internal/SecuritySupport.readConfig(${Str}Z)$Str")(a => securitySupportReadConfig(a(0), a(1))),
+    op(s"jdk/xml/internal/SecuritySupport.getContextClassLoader()Ljava/lang/ClassLoader;")(_ => securitySupportGetContextClassLoader()),
+    op(s"jdk/xml/internal/SecuritySupport.getResourceBundle(${Str}Ljava/util/Locale;)Ljava/util/ResourceBundle;")(a => securitySupportGetResourceBundle(a(0), a(1))),
+    op(s"jdk/xml/internal/JdkXmlConfig.loadConfig(Z)V")(a => jdkXmlConfigLoadConfig(a(0), a(1))),
+
+    op(s"javax/xml/parsers/DocumentBuilderFactory.newInstance()Ljavax/xml/parsers/DocumentBuilderFactory;")(_ => documentBuilderFactoryNewInstance()),
+    op(s"javax/xml/parsers/DocumentBuilderFactory.newInstance(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/parsers/DocumentBuilderFactory;")(a => documentBuilderFactoryNewInstance(a(0), a(1))),
+    op(s"javax/xml/parsers/SAXParserFactory.newInstance()Ljavax/xml/parsers/SAXParserFactory;")(_ => saxParserFactoryNewInstance()),
+    op(s"javax/xml/parsers/SAXParserFactory.newInstance(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/parsers/SAXParserFactory;")(a => saxParserFactoryNewInstance(a(0), a(1))),
+    op(s"javax/xml/transform/TransformerFactory.newInstance()Ljavax/xml/transform/TransformerFactory;")(_ => transformerFactoryNewInstance()),
+    op(s"javax/xml/transform/TransformerFactory.newInstance(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/transform/TransformerFactory;")(a => transformerFactoryNewInstance(a(0), a(1))),
+    op(s"javax/xml/datatype/DatatypeFactory.newInstance()Ljavax/xml/datatype/DatatypeFactory;")(_ => datatypeFactoryNewInstance()),
+    op(s"javax/xml/datatype/DatatypeFactory.newInstance(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/datatype/DatatypeFactory;")(a => datatypeFactoryNewInstance(a(0), a(1))),
+    op(s"javax/xml/stream/XMLInputFactory.newInstance()Ljavax/xml/stream/XMLInputFactory;")(_ => xmlInputFactoryNewInstance()),
+    op(s"javax/xml/stream/XMLInputFactory.newInstance(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLInputFactory;")(a => xmlInputFactoryNewInstance(a(0), a(1))),
+    op(s"javax/xml/stream/XMLInputFactory.newFactory()Ljavax/xml/stream/XMLInputFactory;")(_ => xmlInputFactoryNewFactory()),
+    op(s"javax/xml/stream/XMLInputFactory.newFactory(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLInputFactory;")(a => xmlInputFactoryNewFactory(a(0), a(1))),
+    op(s"javax/xml/stream/XMLOutputFactory.newInstance()Ljavax/xml/stream/XMLOutputFactory;")(_ => xmlOutputFactoryNewInstance()),
+    op(s"javax/xml/stream/XMLOutputFactory.newFactory()Ljavax/xml/stream/XMLOutputFactory;")(_ => xmlOutputFactoryNewFactory()),
+    op(s"javax/xml/stream/XMLOutputFactory.newFactory(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLOutputFactory;")(a => xmlOutputFactoryNewFactory(a(0), a(1))),
+    op(s"javax/xml/stream/XMLEventFactory.newInstance()Ljavax/xml/stream/XMLEventFactory;")(_ => xmlEventFactoryNewInstance()),
+    op(s"javax/xml/stream/XMLEventFactory.newInstance(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLEventFactory;")(a => xmlEventFactoryNewInstance(a(0), a(1))),
+    op(s"javax/xml/stream/XMLEventFactory.newFactory()Ljavax/xml/stream/XMLEventFactory;")(_ => xmlEventFactoryNewFactory()),
+    op(s"javax/xml/stream/XMLEventFactory.newFactory(${Str}Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLEventFactory;")(a => xmlEventFactoryNewFactory(a(0), a(1))),
+    op(s"javax/xml/validation/SchemaFactory.newInstance($Str)Ljavax/xml/validation/SchemaFactory;")(a => schemaFactoryNewInstance(a(0))),
+    op(s"javax/xml/validation/SchemaFactory.newInstance($Str${Str}Ljava/lang/ClassLoader;)Ljavax/xml/validation/SchemaFactory;")(a => schemaFactoryNewInstance(a(0), a(1), a(2))),
+    op(s"javax/xml/xpath/XPathFactory.newInstance()Ljavax/xml/xpath/XPathFactory;")(_ => xPathFactoryNewInstance()),
+    op(s"javax/xml/xpath/XPathFactory.newInstance($Str)Ljavax/xml/xpath/XPathFactory;")(a => xPathFactoryNewInstance(a(0))),
+    op(s"javax/xml/xpath/XPathFactory.newInstance($Str${Str}Ljava/lang/ClassLoader;)Ljavax/xml/xpath/XPathFactory;")(a => xPathFactoryNewInstance(a(0), a(1), a(2))),
+    op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader()Lorg/xml/sax/XMLReader;")(_ => xmlReaderFactoryCreateXMLReader()),
+    op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader($Str)Lorg/xml/sax/XMLReader;")(a => xmlReaderFactoryCreateXMLReader(a(0))),
+  ) ++ Seq("Z", "B", "C", "S", "I", "J", "F", "D", Obj).flatMap(t => Seq(
+    op(s"java/util/Arrays.fill([$t$t)V")(a => arraysFill(a(0), a(1))),
+    op(s"java/util/Arrays.fill([${t}II$t)V")(a => arraysFill(a(0), a(1), a(2), a(3)))))
+
+  // a family of methods: the methods of the classes of the JDK that are subtypes of one of the types, by their name
+  // and descriptor
+  private case class Family(types: Seq[ClassType], ops: Map[(String, String), Op])
+
+  private val SaxInput = "Lorg/xml/sax/InputSource;"
+  private val Doc = "Lorg/w3c/dom/Document;"
+
+  private lazy val families: Seq[Family] = Seq(
+    Family(Seq(ClassType("java/lang/ref/Reference")), Map(
+      op("<init>", s"($Obj)V")(a => referenceInit(a(0), a(1))),
+      op("<init>", s"(${Obj}Ljava/lang/ref/ReferenceQueue;)V")(a => referenceInit(a(0), a(1), a(2))),
+      op("get", s"()$Obj")(a => referenceGet(a(0))),
+      op("refersTo", s"($Obj)Z")(a => referenceRefersTo(a(0), a(1))),
+      op("enqueue", "()Z")(a => referenceEnqueue(a(0))),
+      op("isEnqueued", "()Z")(a => referenceIsEnqueued(a(0))),
+      op("clear", "()V")(a => referenceClear(a(0))))),
+
+    Family(Seq(ClassType("org/xml/sax/XMLReader")), Map(
+      op("setContentHandler", "(Lorg/xml/sax/ContentHandler;)V")(a => xmlReaderSetContentHandler(a(0), a(1))),
+      op("setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V")(a => xmlReaderSetErrorHandler(a(0), a(1))),
+      op("setDTDHandler", "(Lorg/xml/sax/DTDHandler;)V")(a => xmlReaderSetDTDHandler(a(0), a(1))),
+      op("setEntityResolver", "(Lorg/xml/sax/EntityResolver;)V")(a => xmlReaderSetEntityResolver(a(0), a(1))),
+      op("setProperty", s"($Str$Obj)V")(a => xmlReaderSetProperty(a(0), a(1), a(2))),
+      op("parse", s"($SaxInput)V")(a => xmlReaderParse(a(0), a(1))),
+      op("parse", s"($Str)V")(a => xmlReaderParse(a(0), a(1))))),
+    Family(Seq(ClassType("org/xml/sax/Parser")), Map(
+      op("setDocumentHandler", "(Lorg/xml/sax/DocumentHandler;)V")(a => sax1ParserSetDocumentHandler(a(0), a(1))),
+      op("setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V")(a => sax1ParserSetErrorHandler(a(0), a(1))),
+      op("setDTDHandler", "(Lorg/xml/sax/DTDHandler;)V")(a => sax1ParserSetDTDHandler(a(0), a(1))),
+      op("setEntityResolver", "(Lorg/xml/sax/EntityResolver;)V")(a => sax1ParserSetEntityResolver(a(0), a(1))),
+      op("parse", s"($SaxInput)V")(a => sax1ParserParse(a(0), a(1))),
+      op("parse", s"($Str)V")(a => sax1ParserParse(a(0), a(1))))),
+    Family(Seq(ClassType("javax/xml/parsers/DocumentBuilder")), Map(
+      op("setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V")(a => documentBuilderSetErrorHandler(a(0), a(1))),
+      op("setEntityResolver", "(Lorg/xml/sax/EntityResolver;)V")(a => documentBuilderSetEntityResolver(a(0), a(1))),
+      op("parse", s"(Ljava/io/InputStream;)$Doc")(a => documentBuilderParse(a(0), a(1))),
+      op("parse", s"(Ljava/io/InputStream;$Str)$Doc")(a => documentBuilderParse(a(0), a(1), a(2))),
+      op("parse", s"($Str)$Doc")(a => documentBuilderParse(a(0), a(1))),
+      op("parse", s"(Ljava/io/File;)$Doc")(a => documentBuilderParse(a(0), a(1))),
+      op("parse", s"($SaxInput)$Doc")(a => documentBuilderParse(a(0), a(1))))),
+    Family(Seq(ClassType("javax/xml/parsers/SAXParser")), Map.from(
+      for input <- Seq("Ljava/io/InputStream;", Str, "Ljava/io/File;", SaxInput)
+          handler <- Seq("Lorg/xml/sax/HandlerBase;", "Lorg/xml/sax/helpers/DefaultHandler;")
+          entry <- Seq(op("parse", s"($input$handler)V")(a => saxParserParse(a(0), a(1), a(2)))) ++
+            Option.when(input == "Ljava/io/InputStream;")(op("parse", s"($input$handler$Str)V")(a => saxParserParse(a(0), a(1), a(2), a(3))))
+      yield entry)),
+
+    // collections, maps, their iterators, enumerations and entries
+    Family(Seq(ClassType("java/util/Map$Entry")), Map(
+      op("getKey", s"()$Obj")(a => entryGetKey(a(0))),
+      op("getValue", s"()$Obj")(a => entryGetValue(a(0))),
+      op("setValue", s"($Obj)$Obj")(a => entrySetValue(a(0), a(1))))),
+    Family(Seq(ClassType("java/util/Iterator"), ClassType("java/util/Enumeration")), Map(
+      op("hasNext", "()Z")(a => iteratorHasNext(a(0))),
+      op("next", s"()$Obj")(a => iteratorNext(a(0))),
+      op("remove", "()V")(a => iteratorRemove(a(0))),
+      op("hasPrevious", "()Z")(a => listIteratorHasPrevious(a(0))),
+      op("previous", s"()$Obj")(a => listIteratorPrevious(a(0))),
+      op("nextIndex", "()I")(a => listIteratorNextIndex(a(0))),
+      op("previousIndex", "()I")(a => listIteratorPreviousIndex(a(0))),
+      op("set", s"($Obj)V")(a => listIteratorSet(a(0), a(1))),
+      op("add", s"($Obj)V")(a => listIteratorAdd(a(0), a(1))),
+      op("hasMoreElements", "()Z")(a => enumerationHasMoreElements(a(0))),
+      op("nextElement", s"()$Obj")(a => enumerationNextElement(a(0))))),
+    Family(Seq(ClassType("java/util/Map"), ClassType("java/util/Dictionary")), constructorOps ++ Map(
+      op("put", s"($Obj$Obj)$Obj")(a => mapPut(a(0), a(1), a(2))),
+      op("putIfAbsent", s"($Obj$Obj)$Obj")(a => mapPutIfAbsent(a(0), a(1), a(2))),
+      op("putAll", "(Ljava/util/Map;)V")(a => mapPutAll(a(0), a(1))),
+      op("get", s"($Obj)$Obj")(a => mapGet(a(0), a(1))),
+      op("getOrDefault", s"($Obj$Obj)$Obj")(a => mapGetOrDefault(a(0), a(1), a(2))),
+      op("remove", s"($Obj)$Obj")(a => mapRemove(a(0), a(1))),
+      op("containsKey", s"($Obj)Z")(a => mapContainsKey(a(0), a(1))),
+      op("containsValue", s"($Obj)Z")(a => mapContainsValue(a(0), a(1))),
+      op("contains", s"($Obj)Z")(a => hashtableContains(a(0), a(1))),
+      op("keySet", "()Ljava/util/Set;")(a => mapKeySet(a(0))),
+      op("values", s"()$Coll")(a => mapValues(a(0))),
+      op("entrySet", "()Ljava/util/Set;")(a => mapEntrySet(a(0))),
+      op("keys", "()Ljava/util/Enumeration;")(a => dictionaryKeys(a(0))),
+      op("elements", "()Ljava/util/Enumeration;")(a => dictionaryElements(a(0))),
+      op("size", "()I")(a => mapSize(a(0))),
+      op("isEmpty", "()Z")(a => mapIsEmpty(a(0))),
+      op("hashCode", "()I")(a => mapHashCode(a(0))),
+      op("clear", "()V")(a => mapClear(a(0))),
+      op("clone", s"()$Obj")(a => mapClone(a(0))),
+      op("firstKey", s"()$Obj")(a => sortedMapFirstKey(a(0))),
+      op("lastKey", s"()$Obj")(a => sortedMapLastKey(a(0))),
+      op("headMap", s"($Obj)Ljava/util/SortedMap;")(a => sortedMapHeadMap(a(0), a(1))),
+      op("tailMap", s"($Obj)Ljava/util/SortedMap;")(a => sortedMapTailMap(a(0), a(1))),
+      op("subMap", s"($Obj$Obj)Ljava/util/SortedMap;")(a => sortedMapSubMap(a(0), a(1), a(2))),
+      op("floorKey", s"($Obj)$Obj")(a => navigableMapFloorKey(a(0), a(1))),
+      op("ceilingKey", s"($Obj)$Obj")(a => navigableMapCeilingKey(a(0), a(1))),
+      op("higherKey", s"($Obj)$Obj")(a => navigableMapHigherKey(a(0), a(1))),
+      op("lowerKey", s"($Obj)$Obj")(a => navigableMapLowerKey(a(0), a(1))),
+      op("firstEntry", "()Ljava/util/Map$Entry;")(a => navigableMapFirstEntry(a(0))),
+      op("lastEntry", "()Ljava/util/Map$Entry;")(a => navigableMapLastEntry(a(0))),
+      op("pollFirstEntry", "()Ljava/util/Map$Entry;")(a => navigableMapPollFirstEntry(a(0))),
+      op("pollLastEntry", "()Ljava/util/Map$Entry;")(a => navigableMapPollLastEntry(a(0))),
+      op("floorEntry", s"($Obj)Ljava/util/Map$$Entry;")(a => navigableMapFloorEntry(a(0), a(1))),
+      op("ceilingEntry", s"($Obj)Ljava/util/Map$$Entry;")(a => navigableMapCeilingEntry(a(0), a(1))),
+      op("higherEntry", s"($Obj)Ljava/util/Map$$Entry;")(a => navigableMapHigherEntry(a(0), a(1))),
+      op("lowerEntry", s"($Obj)Ljava/util/Map$$Entry;")(a => navigableMapLowerEntry(a(0), a(1))),
+      op("navigableKeySet", "()Ljava/util/NavigableSet;")(a => navigableMapNavigableKeySet(a(0))),
+      op("descendingKeySet", "()Ljava/util/NavigableSet;")(a => navigableMapDescendingKeySet(a(0))),
+      op("descendingMap", "()Ljava/util/NavigableMap;")(a => navigableMapDescendingMap(a(0))))),
+    Family(Seq(ClassType("java/util/Collection")), constructorOps ++ Map(
+      op("add", s"($Obj)Z")(a => collectionAdd(a(0), a(1))),
+      op("addAll", s"($Coll)Z")(a => collectionAddAll(a(0), a(1))),
+      op("contains", s"($Obj)Z")(a => collectionContains(a(0), a(1))),
+      op("containsAll", s"($Coll)Z")(a => collectionContainsAll(a(0), a(1))),
+      op("remove", s"($Obj)Z")(a => collectionRemove(a(0), a(1))),
+      op("removeAll", s"($Coll)Z")(a => collectionRemoveAll(a(0), a(1))),
+      op("retainAll", s"($Coll)Z")(a => collectionRetainAll(a(0), a(1))),
+      op("iterator", "()Ljava/util/Iterator;")(a => collectionIterator(a(0))),
+      op("toArray", s"()[$Obj")(a => collectionToArray(a(0))),
+      op("toArray", s"([$Obj)[$Obj")(a => collectionToArray(a(0), a(1))),
+      op("size", "()I")(a => collectionSize(a(0))),
+      op("isEmpty", "()Z")(a => collectionIsEmpty(a(0))),
+      op("hashCode", "()I")(a => collectionHashCode(a(0))),
+      op("clear", "()V")(a => collectionClear(a(0))),
+      op("clone", s"()$Obj")(a => collectionClone(a(0))),
+      op("trimToSize", "()V")(a => collectionTrimToSize(a(0))),
+      op("ensureCapacity", "(I)V")(a => collectionEnsureCapacity(a(0), a(1))),
+      op("add", s"(I$Obj)V")(a => listAdd(a(0), a(1), a(2))),
+      op("addAll", s"(I$Coll)Z")(a => listAddAll(a(0), a(1), a(2))),
+      op("get", s"(I)$Obj")(a => listGet(a(0), a(1))),
+      op("set", s"(I$Obj)$Obj")(a => listSet(a(0), a(1), a(2))),
+      op("remove", s"(I)$Obj")(a => listRemoveAt(a(0), a(1))),
+      op("indexOf", s"($Obj)I")(a => listIndexOf(a(0), a(1))),
+      op("lastIndexOf", s"($Obj)I")(a => listLastIndexOf(a(0), a(1))),
+      op("listIterator", "()Ljava/util/ListIterator;")(a => listListIterator(a(0))),
+      op("listIterator", "(I)Ljava/util/ListIterator;")(a => listListIterator(a(0), a(1))),
+      op("subList", "(II)Ljava/util/List;")(a => listSubList(a(0), a(1), a(2))),
+      op("addFirst", s"($Obj)V")(a => sequencedAddFirst(a(0), a(1))),
+      op("addLast", s"($Obj)V")(a => sequencedAddLast(a(0), a(1))),
+      op("getFirst", s"()$Obj")(a => sequencedGetFirst(a(0))),
+      op("getLast", s"()$Obj")(a => sequencedGetLast(a(0))),
+      op("removeFirst", s"()$Obj")(a => sequencedRemoveFirst(a(0))),
+      op("removeLast", s"()$Obj")(a => sequencedRemoveLast(a(0))),
+      op("offer", s"($Obj)Z")(a => queueOffer(a(0), a(1))),
+      op("element", s"()$Obj")(a => queueElement(a(0))),
+      op("remove", s"()$Obj")(a => queueRemove(a(0))),
+      op("peek", s"()$Obj")(a => queuePeek(a(0))),
+      op("poll", s"()$Obj")(a => queuePoll(a(0))),
+      op("offerFirst", s"($Obj)Z")(a => dequeOfferFirst(a(0), a(1))),
+      op("offerLast", s"($Obj)Z")(a => dequeOfferLast(a(0), a(1))),
+      op("push", s"($Obj)V")(a => dequePush(a(0), a(1))),
+      op("pop", s"()$Obj")(a => dequePop(a(0))),
+      op("peekFirst", s"()$Obj")(a => dequePeekFirst(a(0))),
+      op("peekLast", s"()$Obj")(a => dequePeekLast(a(0))),
+      op("descendingIterator", "()Ljava/util/Iterator;")(a => dequeDescendingIterator(a(0))),
+      op("pollFirst", s"()$Obj")(a => collectionPollFirst(a(0))),
+      op("pollLast", s"()$Obj")(a => collectionPollLast(a(0))),
+      op("first", s"()$Obj")(a => sortedSetFirst(a(0))),
+      op("last", s"()$Obj")(a => sortedSetLast(a(0))),
+      op("headSet", s"($Obj)Ljava/util/SortedSet;")(a => sortedSetHeadSet(a(0), a(1))),
+      op("tailSet", s"($Obj)Ljava/util/SortedSet;")(a => sortedSetTailSet(a(0), a(1))),
+      op("subSet", s"($Obj$Obj)Ljava/util/SortedSet;")(a => sortedSetSubSet(a(0), a(1), a(2))),
+      op("ceiling", s"($Obj)$Obj")(a => navigableSetCeiling(a(0), a(1))),
+      op("floor", s"($Obj)$Obj")(a => navigableSetFloor(a(0), a(1))),
+      op("higher", s"($Obj)$Obj")(a => navigableSetHigher(a(0), a(1))),
+      op("lower", s"($Obj)$Obj")(a => navigableSetLower(a(0), a(1))),
+      op("descendingSet", "()Ljava/util/NavigableSet;")(a => navigableSetDescendingSet(a(0))),
+      op("addElement", s"($Obj)V")(a => vectorAddElement(a(0), a(1))),
+      op("insertElementAt", s"(${Obj}I)V")(a => vectorInsertElementAt(a(0), a(1), a(2))),
+      op("setElementAt", s"(${Obj}I)V")(a => vectorSetElementAt(a(0), a(1), a(2))),
+      op("elementAt", s"(I)$Obj")(a => vectorElementAt(a(0), a(1))),
+      op("firstElement", s"()$Obj")(a => vectorFirstElement(a(0))),
+      op("lastElement", s"()$Obj")(a => vectorLastElement(a(0))),
+      op("removeElement", s"($Obj)Z")(a => vectorRemoveElement(a(0), a(1))),
+      op("removeElementAt", "(I)V")(a => vectorRemoveElementAt(a(0), a(1))),
+      op("removeAllElements", "()V")(a => vectorRemoveAllElements(a(0))),
+      op("elements", "()Ljava/util/Enumeration;")(a => vectorElements(a(0))),
+      op("capacity", "()I")(a => vectorCapacity(a(0))))),
+  )
+
+  // the methods of java.util.Stack (it has no subclasses in the JDK), which override the methods of Deque with the
+  // same names
+  private lazy val stackOps: Map[String, Op] = Map(
+    op(s"java/util/Stack.push($Obj)$Obj")(a => stackPush(a(0), a(1))),
+    op(s"java/util/Stack.pop()$Obj")(a => stackPop(a(0))),
+    op(s"java/util/Stack.peek()$Obj")(a => stackPeek(a(0))),
+    op(s"java/util/Stack.empty()Z")(a => stackEmpty(a(0))),
+    op(s"java/util/Stack.search($Obj)I")(a => stackSearch(a(0), a(1))))
+
+  // the constructors of the collections and maps
+  private def constructorOps: Map[(String, String), Op] = Map(
+    op("<init>", "()V")(a => containerInit(a(0))),
+    op("<init>", "(I)V")(a => containerInit(a(0), a(1))),
+    op("<init>", "(IF)V")(a => containerInit(a(0), a(1), a(2))),
+    op("<init>", "(IFZ)V")(a => containerInit(a(0), a(1), a(2), a(3))),
+    op("<init>", s"($Coll)V")(a => containerInitFromCollection(a(0), a(1))),
+    op("<init>", "(Ljava/util/SortedSet;)V")(a => containerInitFromCollection(a(0), a(1))),
+    op("<init>", "(Ljava/util/Map;)V")(a => containerInitFromMap(a(0), a(1))),
+    op("<init>", "(Ljava/util/SortedMap;)V")(a => containerInitFromMap(a(0), a(1))),
+    op("<init>", "(Ljava/util/Comparator;)V")(a => containerInitComparator(a(0), a(1))),
+    op("<init>", "(ILjava/util/Comparator;)V")(a => containerInitComparator(a(0), a(1), a(2))))
+
+object JDKModels:
+  type Fixed = FixIn => FixOut

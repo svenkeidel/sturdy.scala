@@ -5,22 +5,25 @@ import org.opalj.br.analyses.Project
 import sturdy.data.noJoin
 import sturdy.language.bytecode.ConcreteInterpreter.{Addr, RefValue, Value}
 import sturdy.language.bytecode.abstractions.{FieldIdent, Site}
+import sturdy.language.bytecode.generic.JDKModels
 import sturdy.language.bytecode.util.ClassTypeValues
 
 import java.net.URL
 import scala.collection.mutable
 
-// Models of native methods (and of a few JDK methods that depend on VM-internal initialization) for the concrete interpreter.
+// Models of native methods (and of a few JDK methods that depend on VM-internal initialization) for the concrete
+// interpreter: the concrete instance of the interface of the models of JDK methods (generic.JDKModels), whose
+// operations the constant analysis implements in analyses.ConstantJDKModels.
 //
 // The JDK class library is interpreted from its bytecode. However, native methods have no bytecode, and parts of the
 // JDK are initialized by the VM during startup (System.initPhase1-3), which the interpreter does not execute.
-// This class provides the semantics of these methods. Methods are identified by their declaring class, name and descriptor.
-class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance):
+// This class provides the semantics of these methods. The other operations of the interface have their default
+// (None): the interpreter executes the bytecode of the method. The natives of Unsafe, VarHandle and of the reflection
+// API are modeled by UnsafeModel, VarHandleModel and ReflectionModel, which are not part of the interface.
+class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKModels[Value](interp.project):
   import interp.{*, given}
 
   private given sturdy.effect.failure.Failure = interp.failure
-
-  private type Model = (Seq[Value], Site, Fixed) => Value
 
   // System.out and System.err
   private var sysOut: Option[Value] = None
@@ -161,60 +164,32 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance):
   // the initialization of the method handle infrastructure requires large parts of the VM.
   val modeledClasses: Set[String] = Set("java/lang/invoke/MethodHandles", "java/lang/invoke/MethodHandles$Lookup", "java/lang/invoke/VarHandle")
 
-  def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
-    val cls = mth.classFile.thisType.fqn
-    val key = s"$cls.${mth.name}${mth.descriptor.toJVMDescriptor}"
-    models.get(key) match
-      case Some(model) => Some(model(args, site, fixed))
-      case None =>
-        if cls == "java/io/PrintStream" then printStreamModel(mth, args)
-        else if mth.isNative && mth.name == "registerNatives" then Some(void)
-        else if mth.isNative && cls == "java/lang/StrictMath" then Some(strictMath(mth, args))
-        else if mth.isNative && cls == "jdk/internal/misc/Unsafe" then unsafe.invoke(mth, args)
-        else if cls == "java/lang/invoke/VarHandle" then varHandles.invoke(mth, args)
-        else reflection.invoke(mth, args)
+  // the operations of the interface (generic.JDKModels), then the natives of Unsafe, VarHandle and reflection
+  override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    super.invoke(mth, args).orElse:
+      val cls = mth.classFile.thisType.fqn
+      if mth.isNative && cls == "jdk/internal/misc/Unsafe" then unsafe.invoke(mth, args)
+      else if cls == "java/lang/invoke/VarHandle" then varHandles.invoke(mth, args)
+      else reflection.invoke(mth, args)
 
-  // System.out.print*/println* write to the output buffers of the interpreter
-  private def printStreamModel(mth: Method, args: Seq[Value])(using Site, Fixed): Option[Value] =
+  // System.out.print*/println* write to the output buffers of the interpreter, other print streams execute their
+  // bytecode
+  private def print(out: Value, text: => String, newline: Boolean): Option[Value] =
     val buffer =
-      if sysOut.contains(args.head) then interp.stdout
-      else if sysErr.contains(args.head) then interp.stderr
+      if sysOut.contains(out) then interp.stdout
+      else if sysErr.contains(out) then interp.stderr
       else return None
-    val text: String = mth.name match
-      case "print" | "println" if args.size == 2 =>
-        val arg = args(1)
-        mth.descriptor.parameterType(0) match
-          case BooleanType => (int(arg) != 0).toString
-          case CharType => int(arg).toChar.toString
-          case IntegerType => int(arg).toString
-          case LongType => arg.asInt64.toString
-          case FloatType => arg.asFloat32.toString
-          case DoubleType => arg.asFloat64.toString
-          case ArrayType(CharType) =>
-            if isNull(arg) then throwNPE
-            String(arrayElements(arg).map(c => int(c).toChar).toArray)
-          case ClassType.String => String.valueOf(hostString(arg))
-          case _ => stringValueOf(arg)
-      case "println" if args.size == 1 => ""
-      case "write" if mth.descriptor.toJVMDescriptor == "(I)V" => int(args(1)).toChar.toString
-      case "flush" => return Some(void)
-      case _ => return None
-    val output = if mth.name == "println" then text + "\n" else text
+    val output = if newline then text + "\n" else text
     buffer.append(output)
     if interp.echoOutput then
       if buffer eq interp.stdout then Console.out.print(output) else Console.err.print(output)
     Some(void)
 
-  private def strictMath(mth: Method, args: Seq[Value]): Value =
-    val paramClasses = mth.parameterTypes.map:
-      case DoubleType => java.lang.Double.TYPE
-      case t => throw UnsupportedOperationException(s"unsupported StrictMath method ${mth.toJava}")
-    val hostArgs = args.map(a => java.lang.Double.valueOf(a.asFloat64))
-    val result = classOf[java.lang.StrictMath].getMethod(mth.name, paramClasses*).invoke(null, hostArgs*)
-    Value.Float64(result.asInstanceOf[java.lang.Double].doubleValue())
+  private def charsText(chars: Value)(using Site): String =
+    if isNull(chars) then throwNPE
+    String(arrayElements(chars).map(c => int(c).toChar).toArray)
 
-  private def arraycopy(args: Seq[Value])(using site: Site): Value =
-    val Seq(src, srcPosV, dest, destPosV, lengthV) = args
+  private def arraycopy(src: Value, srcPosV: Value, dest: Value, destPosV: Value, lengthV: Value)(using site: Site): Value =
     if isNull(src) || isNull(dest) then throwNPE
     (ref(src), ref(dest)) match
       case (RefValue.Array(_, srcAddrs, srcType, srcSize), RefValue.Array(_, destAddrs, destType, destSize)) =>
@@ -430,226 +405,212 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance):
 
   private val ReferenceReferent = FieldIdent(ClassType("java/lang/ref/Reference"), "referent", ClassType.Object)
 
-  private val models: Map[String, Model] = Map(
-    // java.lang.Object
-    "java/lang/Object.hashCode()I" -> { (args, _, _) => Value.Int32(identityHash(args.head)) },
-    "java/lang/Object.getClass()Ljava/lang/Class;" -> { (args, site, _) => classObject(typeOf(args.head))(using site) },
-    "java/lang/Object.clone()Ljava/lang/Object;" -> { (args, site, _) => cloneValue(args.head)(using site) },
-    "java/lang/Object.notify()V" -> { (_, _, _) => void },
-    "java/lang/Object.notifyAll()V" -> { (_, _, _) => void },
-    "java/lang/Object.wait0(J)V" -> { (_, _, _) => void },
+  // -------------------------------------------------------------------------------------------------------------
+  // the operations of the interface that the concrete interpreter models
 
-    // java.lang.System
-    "java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V" -> { (args, site, _) => arraycopy(args)(using site) },
-    "java/lang/System.identityHashCode(Ljava/lang/Object;)I" -> { (args, _, _) => Value.Int32(identityHash(args.head)) },
-    "java/lang/System.currentTimeMillis()J" -> { (_, _, _) => Value.Int64(System.currentTimeMillis()) },
-    "java/lang/System.nanoTime()J" -> { (_, _, _) => Value.Int64(System.nanoTime()) },
-    "java/lang/System.getenv(Ljava/lang/String;)Ljava/lang/String;" -> { (_, _, _) => nullValue },
-    "java/lang/Runtime.availableProcessors()I" -> { (_, _, _) => Value.Int32(1) },
+  // java.lang.Object
+  override def objectHashCode(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(identityHash(obj)))
+  override def objectGetClass(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classObject(typeOf(obj)))
+  override def objectClone(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(cloneValue(obj))
+  override def objectNotify(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def objectNotifyAll(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def objectWait0(obj: Value, timeoutMillis: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def registerNatives(cls: ClassType)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
 
-    // java.lang.Thread
-    "java/lang/Thread.currentThread()Ljava/lang/Thread;" -> { (_, site, _) =>
-      mainThread.getOrElse:
-        val t = createMainThread(using site)
-        mainThread = Some(t)
-        t
-    },
+  // java.lang.System, Runtime, Thread, Throwable
+  override def systemArraycopy(src: Value, srcPos: Value, dest: Value, destPos: Value, length: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(arraycopy(src, srcPos, dest, destPos, length))
+  override def systemIdentityHashCode(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(identityHash(obj)))
+  override def systemCurrentTimeMillis()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(System.currentTimeMillis()))
+  override def systemNanoTime()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(System.nanoTime()))
+  override def systemGetenv(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  override def runtimeAvailableProcessors(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(1))
+  override def threadCurrentThread()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(mainThread.getOrElse:
+      val t = createMainThread
+      mainThread = Some(t)
+      t)
+  // we do not record stack traces
+  override def throwableFillInStackTrace(throwable: Value, dummy: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(throwable)
 
-    // java.lang.ref.Reference: the interpreter has no garbage collector, so references are only cleared explicitly
-    "java/lang/ref/Reference.refersTo0(Ljava/lang/Object;)Z" -> { (args, _, _) => bool(readField(args.head, ReferenceReferent) == args(1)) },
-    "java/lang/ref/PhantomReference.refersTo0(Ljava/lang/Object;)Z" -> { (args, _, _) => bool(readField(args.head, ReferenceReferent) == args(1)) },
-    "java/lang/ref/Reference.get0()Ljava/lang/Object;" -> { (args, _, _) => readField(args.head, ReferenceReferent) },
-    "java/lang/ref/Reference.clear0()V" -> { (args, _, _) => writeField(args.head, ReferenceReferent, nullValue); void },
+  // java.lang.ref.Reference: the interpreter has no garbage collector, so references are only cleared explicitly
+  override def referenceRefersTo0(reference: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(readField(reference, ReferenceReferent) == obj))
+  override def phantomReferenceRefersTo0(reference: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(readField(reference, ReferenceReferent) == obj))
+  override def referenceGet0(reference: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(readField(reference, ReferenceReferent))
+  override def referenceClear0(reference: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    writeField(reference, ReferenceReferent, nullValue)
+    Some(void)
 
-    // java.lang.Throwable: we do not record stack traces
-    "java/lang/Throwable.fillInStackTrace(I)Ljava/lang/Throwable;" -> { (args, _, _) => args.head },
+  // java.lang.Class, java.lang.reflect.Array
+  override def classDesiredAssertionStatus0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def classGetPrimitiveClass(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classObject(primitiveType(hostString(name))))
+  override def classIsArray(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(classType(cls).isArrayType))
+  override def classIsPrimitive(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(classType(cls).isBaseType || classType(cls).isVoidType))
+  override def classIsInterface(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(classFileOf(classType(cls)).exists(_.isInterfaceDeclaration)))
+  override def classIsHidden(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def classIsInstance(cls: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(!isNull(obj) && isSubtype(typeOf(obj), classType(cls))))
+  override def classIsAssignableFrom(cls: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(other) then throwNPE
+    Some(bool(isSubtype(classType(other), classType(cls))))
+  override def classGetSuperclass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
+    case _: ArrayType => classObject(ClassType.Object)
+    case ct: ClassType =>
+      classFileOf(ct).filterNot(_.isInterfaceDeclaration).flatMap(_.superclassType).map(classObject(_)).getOrElse(nullValue)
+    case _ => nullValue)
+  override def classGetModifiers(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
+    case ct: ClassType => Value.Int32(classFileOf(ct).map(sturdy.language.bytecode.generic.ReflectionLookup.classModifiers).getOrElse(0))
+    // arrays and primitive types are public, final and abstract
+    case _ => Value.Int32(0x1 | 0x10 | 0x400))
+  override def classInitClassName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val name = makeStringObj(javaName(classType(cls)))
+    writeField(cls, FieldIdent.ClassName, name)
+    Some(name)
+  // getSimpleName relies on reflection data, which requires much of the VM. The JVM caches the simple name. It is only
+  // interned if it is the name of the class (a top-level class in the unnamed package), since it is computed as a
+  // substring of the name otherwise
+  override def classGetSimpleName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val t = classType(cls)
+    val name = simpleName(t)
+    Some(if name == javaName(t) then makeStringObj(name) else simpleNames.getOrElseUpdate(t, newString(name)))
+  // used by Enum.valueOf, normally implemented with reflection
+  override def classGetEnumConstantsShared(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classType(cls) match
+    case ct: ClassType if classFileOf(ct).exists(_.isEnumDeclaration) => invokeStatic(ct, "values", s"()[L${ct.fqn};", Seq())
+    case _ => nullValue)
+  override def arrayNewArray(componentType: Value, length: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val n = int(length)
+    if n < 0 then throwClass(site)(ClassType.NegativeArraySizeException)
+    Some(classType(componentType) match
+      case VoidType => throwClass(site)(ClassType("java/lang/IllegalArgumentException"))
+      case ft: FieldType => createArray(Value.Int32(n), ft)
+      case t => throw IllegalStateException(s"unexpected component type $t"))
+  override def arrayGetLength(array: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(ref(array) match
+    case RefValue.Array(_, _, _, size) => Value.Int32(size)
+    case RefValue.Null => throwNPE
+    case _ => throwClass(site)(ClassType("java/lang/IllegalArgumentException")))
 
-    // java.lang.Class
-    "java/lang/Class.desiredAssertionStatus0(Ljava/lang/Class;)Z" -> { (_, _, _) => bool(false) },
-    "java/lang/Class.getPrimitiveClass(Ljava/lang/String;)Ljava/lang/Class;" -> { (args, site, _) =>
-      classObject(primitiveType(hostString(args.head)))(using site)
-    },
-    "java/lang/Class.isArray()Z" -> { (args, _, _) => bool(classType(args.head).isArrayType) },
-    "java/lang/Class.isPrimitive()Z" -> { (args, _, _) => bool(classType(args.head).isBaseType || classType(args.head).isVoidType) },
-    "java/lang/Class.isInterface()Z" -> { (args, _, _) => bool(classFileOf(classType(args.head)).exists(_.isInterfaceDeclaration)) },
-    "java/lang/Class.isHidden()Z" -> { (_, _, _) => bool(false) },
-    "java/lang/Class.isInstance(Ljava/lang/Object;)Z" -> { (args, _, _) =>
-      bool(!isNull(args(1)) && isSubtype(typeOf(args(1)), classType(args.head)))
-    },
-    "java/lang/Class.isAssignableFrom(Ljava/lang/Class;)Z" -> { (args, site, _) =>
-      if isNull(args(1)) then throwNPE(using site)
-      bool(isSubtype(classType(args(1)), classType(args.head)))
-    },
-    "java/lang/Class.getSuperclass()Ljava/lang/Class;" -> { (args, site, _) =>
-      classType(args.head) match
-        case _: ArrayType => classObject(ClassType.Object)(using site)
-        case ct: ClassType =>
-          classFileOf(ct).filterNot(_.isInterfaceDeclaration).flatMap(_.superclassType).map(classObject(_)(using site)).getOrElse(nullValue)
-        case _ => nullValue
-    },
-    "java/lang/Class.getModifiers()I" -> { (args, _, _) =>
-      classType(args.head) match
-        case ct: ClassType => Value.Int32(classFileOf(ct).map(sturdy.language.bytecode.generic.ReflectionLookup.classModifiers).getOrElse(0))
-        // arrays and primitive types are public, final and abstract
-        case _ => Value.Int32(0x1 | 0x10 | 0x400)
-    },
-    "java/lang/Class.initClassName()Ljava/lang/String;" -> { (args, site, _) =>
-      val name = makeStringObj(javaName(classType(args.head)))(using site)
-      writeField(args.head, FieldIdent.ClassName, name)
-      name
-    },
-    // getSimpleName relies on reflection data, which requires much of the VM
-    // the JVM caches the simple name. it is only interned if it is the name of the class (a top-level class in the
-    // unnamed package), since it is computed as a substring of the name otherwise
-    "java/lang/Class.getSimpleName()Ljava/lang/String;" -> { (args, site, _) =>
-      val t = classType(args.head)
-      val name = simpleName(t)
-      if name == javaName(t) then makeStringObj(name)(using site)
-      else simpleNames.getOrElseUpdate(t, newString(name)(using site))
-    },
-    // used by Enum.valueOf, normally implemented with reflection
-    "java/lang/Class.getEnumConstantsShared()[Ljava/lang/Object;" -> { (args, site, fixed) =>
-      classType(args.head) match
-        case ct: ClassType if classFileOf(ct).exists(_.isEnumDeclaration) =>
-          invokeStatic(ct, "values", s"()[L${ct.fqn};", Seq())(using site, fixed)
-        case _ => nullValue
-    },
-    "java/lang/reflect/Array.newArray(Ljava/lang/Class;I)Ljava/lang/Object;" -> { (args, site, _) =>
-      val length = int(args(1))
-      if length < 0 then throwClass(site)(ClassType.NegativeArraySizeException)
-      classType(args.head) match
-        case VoidType => throwClass(site)(ClassType("java/lang/IllegalArgumentException"))
-        case ft: FieldType => createArray(Value.Int32(length), ft)(using site)
-        case t => throw IllegalStateException(s"unexpected component type $t")
-    },
-    "java/lang/reflect/Array.getLength(Ljava/lang/Object;)I" -> { (args, site, _) =>
-      ref(args.head) match
-        case RefValue.Array(_, _, _, size) => Value.Int32(size)
-        case RefValue.Null => throwNPE(using site)
-        case _ => throwClass(site)(ClassType("java/lang/IllegalArgumentException"))
-    },
+  // bit-level conversions of floating point numbers, strings
+  override def floatFloatToRawIntBits(f: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(java.lang.Float.floatToRawIntBits(f.asFloat32)))
+  override def floatIntBitsToFloat(bits: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Float32(java.lang.Float.intBitsToFloat(int(bits))))
+  override def doubleDoubleToRawLongBits(d: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(java.lang.Double.doubleToRawLongBits(d.asFloat64)))
+  override def doubleLongBitsToDouble(bits: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Float64(java.lang.Double.longBitsToDouble(bits.asInt64)))
+  override def stringUTF16IsBigEndian()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(true))
+  override def stringIntern(s: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(internedStrings.getOrElseUpdate(hostString(s), s))
+  // case conversion depends on the default locale, which is initialized from the system properties
+  override def stringToUpperCase(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val str = hostString(s)
+    val upper = str.toUpperCase(java.util.Locale.ROOT)
+    Some(if upper == str then s else newString(upper))
+  override def stringToLowerCase(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val str = hostString(s)
+    val lower = str.toLowerCase(java.util.Locale.ROOT)
+    Some(if lower == str then s else newString(lower))
 
-    // bit-level conversions of floating point numbers
-    "java/lang/Float.floatToRawIntBits(F)I" -> { (args, _, _) => Value.Int32(java.lang.Float.floatToRawIntBits(args.head.asFloat32)) },
-    "java/lang/Float.intBitsToFloat(I)F" -> { (args, _, _) => Value.Float32(java.lang.Float.intBitsToFloat(int(args.head))) },
-    "java/lang/Double.doubleToRawLongBits(D)J" -> { (args, _, _) => Value.Int64(java.lang.Double.doubleToRawLongBits(args.head.asFloat64)) },
-    "java/lang/Double.longBitsToDouble(J)D" -> { (args, _, _) => Value.Float64(java.lang.Double.longBitsToDouble(args.head.asInt64)) },
+  // java.io.PrintStream
+  override def printStreamPrintBoolean(out: Value, b: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, (int(b) != 0).toString, false)
+  override def printStreamPrintChar(out: Value, c: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, int(c).toChar.toString, false)
+  override def printStreamPrintInt(out: Value, i: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, int(i).toString, false)
+  override def printStreamPrintLong(out: Value, l: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, l.asInt64.toString, false)
+  override def printStreamPrintFloat(out: Value, f: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, f.asFloat32.toString, false)
+  override def printStreamPrintDouble(out: Value, d: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, d.asFloat64.toString, false)
+  override def printStreamPrintChars(out: Value, chars: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, charsText(chars), false)
+  override def printStreamPrintString(out: Value, s: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, String.valueOf(hostString(s)), false)
+  override def printStreamPrintObject(out: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, stringValueOf(obj), false)
+  override def printStreamPrintln(out: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, "", true)
+  override def printStreamPrintlnBoolean(out: Value, b: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, (int(b) != 0).toString, true)
+  override def printStreamPrintlnChar(out: Value, c: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, int(c).toChar.toString, true)
+  override def printStreamPrintlnInt(out: Value, i: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, int(i).toString, true)
+  override def printStreamPrintlnLong(out: Value, l: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, l.asInt64.toString, true)
+  override def printStreamPrintlnFloat(out: Value, f: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, f.asFloat32.toString, true)
+  override def printStreamPrintlnDouble(out: Value, d: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, d.asFloat64.toString, true)
+  override def printStreamPrintlnChars(out: Value, chars: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, charsText(chars), true)
+  override def printStreamPrintlnString(out: Value, s: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, String.valueOf(hostString(s)), true)
+  override def printStreamPrintlnObject(out: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, stringValueOf(obj), true)
+  override def printStreamWrite(out: Value, b: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, int(b).toChar.toString, false)
+  override def printStreamFlush(out: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Option.when(sysOut.contains(out) || sysErr.contains(out))(void)
 
-    // strings
-    "java/lang/StringUTF16.isBigEndian()Z" -> { (_, _, _) => bool(true) },
-    "java/lang/String.intern()Ljava/lang/String;" -> { (args, _, _) =>
-      internedStrings.getOrElseUpdate(hostString(args.head), args.head)
-    },
-    // case conversion depends on the default locale, which is initialized from the system properties
-    "java/lang/String.toUpperCase()Ljava/lang/String;" -> { (args, site, _) =>
-      val s = hostString(args.head)
-      val upper = s.toUpperCase(java.util.Locale.ROOT)
-      if upper == s then args.head else newString(upper)(using site)
-    },
-    "java/lang/String.toLowerCase()Ljava/lang/String;" -> { (args, site, _) =>
-      val s = hostString(args.head)
-      val lower = s.toLowerCase(java.util.Locale.ROOT)
-      if lower == s then args.head else newString(lower)(using site)
-    },
+  // method handles and reflection
+  override def reflectionGetCallerClass()(using site: Site, fixed: Fixed): Option[Value] =
+    // the top of the call stack is getCallerClass itself, followed by the caller-sensitive method and its caller
+    Some(interp.callStack.lift(2).map(m => classObject(m.classFile.thisType)).getOrElse(nullValue))
+  override def methodHandlesLookup()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(createObject(ClassType("java/lang/invoke/MethodHandles$Lookup")))
+  override def methodHandlesArrayElementVarHandle(arrayClass: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(varHandles.arrayHandle(arrayClass))
+  override def lookupFindVarHandle(lookup: Value, declaringClass: Value, name: Value, fieldType: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(varHandles.fieldHandle(name, fieldType, isStatic = false))
+  override def lookupFindStaticVarHandle(lookup: Value, declaringClass: Value, name: Value, fieldType: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(varHandles.fieldHandle(name, fieldType, isStatic = true))
+  override def methodHandleInvokeWithArguments(handle: Value, arguments: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(invokeMethodHandle(handle, arrayElements(arguments)))
 
-    // reflection
-    "jdk/internal/reflect/Reflection.getCallerClass()Ljava/lang/Class;" -> { (_, site, _) =>
-      // the top of the call stack is getCallerClass itself, followed by the caller-sensitive method and its caller
-      interp.callStack.lift(2).map(m => classObject(m.classFile.thisType)(using site)).getOrElse(nullValue)
-    },
-    "java/lang/invoke/MethodHandles.lookup()Ljava/lang/invoke/MethodHandles$Lookup;" -> { (_, site, _) =>
-      createObject(ClassType("java/lang/invoke/MethodHandles$Lookup"))(using site)
-    },
-    "java/lang/invoke/MethodHandles$Lookup.findVarHandle(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;" -> { (args, site, _) =>
-      varHandles.fieldHandle(args(1), args(2), isStatic = false)(using site)
-    },
-    "java/lang/invoke/MethodHandles$Lookup.findStaticVarHandle(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;" -> { (args, site, _) =>
-      varHandles.fieldHandle(args(1), args(2), isStatic = true)(using site)
-    },
-    "java/lang/invoke/MethodHandles.arrayElementVarHandle(Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;" -> { (args, site, _) =>
-      varHandles.arrayHandle(args.head)(using site)
-    },
-    "java/lang/invoke/MethodHandle.invokeWithArguments([Ljava/lang/Object;)Ljava/lang/Object;" -> { (args, site, fixed) =>
-      invokeMethodHandle(args.head, arrayElements(args(1)))(using site, fixed)
-    },
+  // VM internals: no CDS archive is dumped or used, lambda form invokers are not logged
+  override def cdsIsDumpingClassList0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def cdsGetCDSConfigStatus()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(0))
+  override def cdsIsDumpingArchive0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def cdsIsSharingEnabled0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def cdsGetRandomSeedForDumping()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(0))
+  override def cdsInitializeFromArchive(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def vmGetSavedProperty(key: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  override def vmInitialize()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def atomicLongVMSupportsCS8()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(true))
+  // intrinsic that compares array contents with vectorized instructions. returning the complement of the length
+  // signals that no mismatch has been found and lets the caller compare all elements one by one
+  override def arraysSupportVectorizedMismatch(a: Value, aOffset: Value, b: Value, bOffset: Value, length: Value, log2ElementSize: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int32(~int(length)))
+  override def sharedSecretsGetJavaLangAccess()(using site: Site, fixed: Fixed): Option[Value] = Some(sharedJavaLangAccess)
 
-    // JAXP (java.xml) configuration: the JDK loads $java.home/conf/jaxp.properties (with stax, stax.properties if
-    // there is no jaxp.properties) and the file of the system property java.xml.config.file, with the file system:
-    // JDK 21 in SecuritySupport.readConfig into a static cache, JDK 25 in JdkXmlConfig.loadConfig into the jaxpConfig
-    // properties, which SecuritySupport.readConfig reads. The analyzed java.base and java.xml are those of the JDK
-    // that runs the interpreter, so the models load the files of its java.home (they set jdk.xml.* limits);
-    // java.xml.config.file is not a property of the interpreted programs
-    "jdk/xml/internal/SecuritySupport.readConfig(Ljava/lang/String;Z)Ljava/lang/String;" -> { (args, site, _) =>
-      Option(jaxpConfig(args(1) == bool(true)).getProperty(hostString(args.head))).map(newString(_)(using site)).getOrElse(nullValue)
-    },
-    "jdk/xml/internal/JdkXmlConfig.loadConfig(Z)V" -> { (args, site, fixed) =>
-      given Site = site
-      given Fixed = fixed
-      val config = readField(args.head, FieldIdent(ClassType("jdk/xml/internal/JdkXmlConfig"), "jaxpConfig", PropertiesClass))
-      val setProperty = findMethod(PropertiesClass, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;")
-      val loaded = jaxpConfig(args(1) == bool(true))
-      loaded.stringPropertyNames().forEach: name =>
-        interp.invoke(setProperty, Seq(config, makeStringObj(name), makeStringObj(loaded.getProperty(name))))
-      void
-    },
+  // JAXP (java.xml) configuration: the JDK loads $java.home/conf/jaxp.properties (with stax, stax.properties if
+  // there is no jaxp.properties) and the file of the system property java.xml.config.file, with the file system:
+  // JDK 21 in SecuritySupport.readConfig into a static cache, JDK 25 in JdkXmlConfig.loadConfig into the jaxpConfig
+  // properties, which SecuritySupport.readConfig reads. The analyzed java.base and java.xml are those of the JDK
+  // that runs the interpreter, so the models load the files of its java.home (they set jdk.xml.* limits);
+  // java.xml.config.file is not a property of the interpreted programs
+  override def securitySupportReadConfig(name: Value, stax: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Option(jaxpConfig(stax == bool(true)).getProperty(hostString(name))).map(newString(_)).getOrElse(nullValue))
+  override def jdkXmlConfigLoadConfig(config: Value, stax: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val properties = readField(config, FieldIdent(ClassType("jdk/xml/internal/JdkXmlConfig"), "jaxpConfig", PropertiesClass))
+    val setProperty = findMethod(PropertiesClass, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;")
+    val loaded = jaxpConfig(stax == bool(true))
+    loaded.stringPropertyNames().forEach: name =>
+      interp.invoke(setProperty, Seq(properties, makeStringObj(name), makeStringObj(loaded.getProperty(name))))
+    Some(void)
 
-    // the interpreter has a single class namespace: Class.forName finds every class regardless of the loader, and the
-    // class loaders themselves are not initialized (ClassLoader.getSystemClassLoader would initialize the built-in
-    // loaders with their URL class paths). With no context class loader, FactoryFinder.getProviderClass loads the
-    // provider classes with Class.forName and the loader of FactoryFinder (doFallback), which finds the same classes
-    "jdk/xml/internal/SecuritySupport.getContextClassLoader()Ljava/lang/ClassLoader;" -> { (_, _, _) => nullValue },
+  // the interpreter has a single class namespace: Class.forName finds every class regardless of the loader, and the
+  // class loaders themselves are not initialized (ClassLoader.getSystemClassLoader would initialize the built-in
+  // loaders with their URL class paths). With no context class loader, FactoryFinder.getProviderClass loads the
+  // provider classes with Class.forName and the loader of FactoryFinder (doFallback), which finds the same classes
+  override def securitySupportGetContextClassLoader()(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
 
-    // JAXP loads its messages with ResourceBundle.getBundle, which needs the modules of the classes (Class.getModule),
-    // which the interpreter does not model. The bundles of java.xml are either classes (ListResourceBundle), which are
-    // instantiated, or properties files in the module, which are read from the run-time image of the JDK that runs the
-    // interpreter (the analyzed one). The properties of the candidate locales (base, language, language and country)
-    // are loaded in this order into one PropertyResourceBundle, so the most specific value of each key is found, as
-    // with the parent chain of ResourceBundle.getBundle
-    "jdk/xml/internal/SecuritySupport.getResourceBundle(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/ResourceBundle;" -> { (args, site, fixed) =>
-      given Site = site
-      given Fixed = fixed
-      resourceBundle(hostString(args.head), stringValueOf(args(1)))
-    },
+  // JAXP loads its messages with ResourceBundle.getBundle, which needs the modules of the classes (Class.getModule),
+  // which the interpreter does not model. The bundles of java.xml are either classes (ListResourceBundle), which are
+  // instantiated, or properties files in the module, which are read from the run-time image of the JDK that runs the
+  // interpreter (the analyzed one). The properties of the candidate locales (base, language, language and country)
+  // are loaded in this order into one PropertyResourceBundle, so the most specific value of each key is found, as
+  // with the parent chain of ResourceBundle.getBundle
+  override def securitySupportGetResourceBundle(bundle: Value, locale: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(resourceBundle(hostString(bundle), stringValueOf(locale)))
 
-    // ServiceLoader: the providers are looked up in the module layers (ModuleServicesLookupIterator, which needs the
-    // boot loader's native module setup) and with the class path loaders in META-INF/services
-    // (LazyClassPathLookupIterator, which reads resources). The interpreted programs are not modules and the
-    // interpreter does not model the providers of the JDK's modules. The model returns an iterator over the providers
-    // that the program declares in META-INF/services (ServiceProviders), as LazyClassPathLookupIterator creates them:
-    // a ServiceLoader.ProviderImpl with the public constructor without parameters of the provider class, which
-    // Provider.get calls (and wraps its exceptions in ServiceConfigurationError). Providers that are not found, are
-    // not subtypes of the service or have no such constructor (ServiceConfigurationError) are not supported.
-    "java/util/ServiceLoader.newLookupIterator()Ljava/util/Iterator;" -> { (args, site, fixed) =>
-      given Site = site
-      given Fixed = fixed
-      val service = classType(readField(args.head, FieldIdent(ServiceLoaderClass, "service", ClassType.Class)))
-      val providers = service match
-        case ct: ClassType => ServiceProviders.of(project).getOrElse(ct, Seq())
-        case _ => Seq()
-      val list = createObject(ArrayListClass)
-      interp.invoke(findMethod(ArrayListClass, "<init>", "()V"), Seq(list))
-      val add = findMethod(ArrayListClass, "add", "(Ljava/lang/Object;)Z")
-      providers.foreach(p => interp.invoke(add, Seq(list, serviceProvider(args.head, service, p))))
-      interp.invoke(findMethod(ArrayListClass, "iterator", "()Ljava/util/Iterator;"), Seq(list))
-    },
-
-    // VM internals
-    "jdk/internal/misc/CDS.isDumpingClassList0()Z" -> { (_, _, _) => bool(false) },
-    // no CDS archive is dumped or used, lambda form invokers are not logged
-    "jdk/internal/misc/CDS.getCDSConfigStatus()I" -> { (_, _, _) => Value.Int32(0) },
-    "jdk/internal/misc/CDS.isDumpingArchive0()Z" -> { (_, _, _) => bool(false) },
-    "jdk/internal/misc/CDS.isSharingEnabled0()Z" -> { (_, _, _) => bool(false) },
-    "jdk/internal/misc/CDS.getRandomSeedForDumping()J" -> { (_, _, _) => Value.Int64(0) },
-    "jdk/internal/misc/CDS.initializeFromArchive(Ljava/lang/Class;)V" -> { (_, _, _) => void },
-    "jdk/internal/misc/VM.getSavedProperty(Ljava/lang/String;)Ljava/lang/String;" -> { (_, _, _) => nullValue },
-    "jdk/internal/misc/VM.initialize()V" -> { (_, _, _) => void },
-    "java/util/concurrent/atomic/AtomicLong.VMSupportsCS8()Z" -> { (_, _, _) => bool(true) },
-    // intrinsic that compares array contents with vectorized instructions. returning the complement of the
-    // length signals that no mismatch has been found and lets the caller compare all elements one by one
-    "jdk/internal/util/ArraysSupport.vectorizedMismatch(Ljava/lang/Object;JLjava/lang/Object;JII)I" -> { (args, _, _) =>
-      Value.Int32(~int(args(4)))
-    },
-    "jdk/internal/access/SharedSecrets.getJavaLangAccess()Ljdk/internal/access/JavaLangAccess;" -> { (_, site, _) =>
-      sharedJavaLangAccess(using site)
-    },
-  )
+  // ServiceLoader: the providers are looked up in the module layers (ModuleServicesLookupIterator, which needs the
+  // boot loader's native module setup) and with the class path loaders in META-INF/services
+  // (LazyClassPathLookupIterator, which reads resources). The interpreted programs are not modules and the
+  // interpreter does not model the providers of the JDK's modules. The model returns an iterator over the providers
+  // that the program declares in META-INF/services (ServiceProviders), as LazyClassPathLookupIterator creates them:
+  // a ServiceLoader.ProviderImpl with the public constructor without parameters of the provider class, which
+  // Provider.get calls (and wraps its exceptions in ServiceConfigurationError). Providers that are not found, are
+  // not subtypes of the service or have no such constructor (ServiceConfigurationError) are not supported.
+  override def serviceLoaderNewLookupIterator(loader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val service = classType(readField(loader, FieldIdent(ServiceLoaderClass, "service", ClassType.Class)))
+    val providers = service match
+      case ct: ClassType => ServiceProviders.of(project).getOrElse(ct, Seq())
+      case _ => Seq()
+    val list = createObject(ArrayListClass)
+    interp.invoke(findMethod(ArrayListClass, "<init>", "()V"), Seq(list))
+    val add = findMethod(ArrayListClass, "add", "(Ljava/lang/Object;)Z")
+    providers.foreach(p => interp.invoke(add, Seq(list, serviceProvider(loader, service, p))))
+    Some(interp.invoke(findMethod(ArrayListClass, "iterator", "()Ljava/util/Iterator;"), Seq(list)))
