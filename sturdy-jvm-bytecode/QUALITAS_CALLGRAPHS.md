@@ -189,6 +189,127 @@ state differs from the enclosing one, e.g., by a constant argument, is analyzed 
 The analysis of freemind without its `lib/` jars (a harness bug, fixed) had recall 0.011. With them, recall is 0.068
 and precision 0.782; the pooled numbers become P 0.792, R 0.326. The table above already uses the fixed run.
 
+## Changes after the boundary analysis
+
+The boundary analysis above led to changes of the fixpoint algorithm, new models of JDK methods, and an analysis of
+all jars of the class path. Results of the corpus with these changes are at the end of this section.
+
+### Fixpoint algorithm: restarts instead of unfolding (`Opts` 8 and 10)
+
+Method entries and loop heads are fixpoint nodes keyed by their in-state (`StackedStates`). A recursive call whose
+in-state is not covered by the active frame of the method was analyzed in a new frame. With a growing in-state (e.g.,
+the receiver of `BaseTree.toStringTree` in antlr grows by one class per level), the recursion unfolded once per element
+of the ascending chain, and each of these frames iterated the frames above it.
+
+Other Java analysis frameworks do not unfold:
+* Doop and other Datalog-based analyses (Soufflé) compute a least fixpoint over relations. A method is analyzed once
+  per context (k-call-site or k-object sensitivity), and all facts that reach it in that context are joined.
+* WALA and Soot/SPARK build the call graph on the fly with a worklist of call-graph nodes, one per (method,
+  context); new facts at an entry are joined into its node and the node is re-processed.
+* OPAL's fixpoint framework (`PropertyStore`) computes one property per entity and re-runs dependers when a
+  dependee's property grows.
+* TAJS keeps one abstract state per (function, context) and iterates with a worklist; Infer computes one summary per
+  procedure, bottom-up over the strongly connected components of the call graph.
+
+All of them bound the number of contexts a priori and join the in-states within a context. The big-step
+fixpoint of `sturdy.fix` has no worklist: the analysis is a recursive interpreter, and the stack of active frames
+plays its role. The new rule joins per method entry within this design:
+
+* **Restart frames** (`Opts` 8, default). A request of a method entry whose in-state the active frame of that
+  method does not cover restarts that frame: the frames above it are abandoned, and the frame is analyzed again with
+  the join of both in-states. A method has at most one active frame, whose in-state grows like the in-state of a loop
+  head in a worklist algorithm. The number of restarts is bounded by the height of the in-state lattice.
+* **Loop heads.** Restarting loop heads in the same way (`Opts` 9) thrashes when the loops are deep in the stack
+  (batik's DOM event loops: recall of batik-1.19 drops from 0.43 to 0.13). Instead, `Opts` 10 widens the
+  request of a loop head with the in-state of its active frame and pushes a new frame with the joined in-state,
+  keeping the frames above (a stack widening).
+
+Both are proven sound in `sturdy-fixpoint-lean` (`Iteration.lean`): the `Restart` rule of `Iter.solve` may choose
+any frame on the stack and analyze the join instead, and `StackWidening.joinActive` is an instance of the stack
+widening; `Iter.solve_sound` holds for every restart rule and stack widening.
+
+### Analyzing all jars of the class path
+
+The harness analyzes all jars of the class path of a project (`cp` in its `.conf`), not only those of
+`compare_package`; only the JDK is library code, for which the models below are used.
+
+### New models of JDK methods
+
+The models were chosen from the library calls at the FN boundary (callbacks that the analysis misses, receivers
+that it does not know). Their semantics follow the JDK sources (JDK 21 and 25). Each has a target in
+`LibraryModelTargets.java`. `LibraryModelsTest` checks the target in two ways: the constant analysis must
+over-approximate the concrete interpreter, and the concrete interpreter must agree with the JVM.
+
+| Model | Constant analysis | Concrete interpreter |
+|---|---|---|
+| SAX/DOM parsers (`XMLReader`, `SAXParser`, `DocumentBuilder`, `Parser`) | the registered handlers (`setContentHandler`, `setErrorHandler`, the lexical handler property, ...) are called by `parse`, each callback may or may not happen, until the heap is stable | the JDK parser runs (`jaxp.properties`, resource bundles and the context class loader modeled) |
+| `ServiceLoader` | the providers of `META-INF/services` of the program, created by their public no-arg constructors | `newLookupIterator` returns the providers of the program |
+| JAXP/StAX factories (`DocumentBuilderFactory.newInstance`, `TransformerFactory`, `XMLReaderFactory.createXMLReader`, ...) | the class named by the system property (`System.setProperty`, recorded), the providers of the program, or the JDK's implementation | interpreted (`FactoryFinder`) |
+| `DriverManager` | the registered drivers (`registerDriver`, `java.sql.Driver` providers); `getConnection` calls `connect` | interpreted |
+| Template methods (`AbstractCollection`, `AbstractList`, `Map`/`Collection` default methods, `InputStream.read(byte[])`, `DocumentBuilder.parse(InputStream)`, ...) | analyzed when the receiver only points to objects of the program | interpreted |
+| `SwitchBootstraps.typeSwitch`/`enumSwitch` (`invokedynamic` of pattern switches) | interpreted by the generic interpreter | the same |
+| `Objects.requireNonNull` | the argument, or `NullPointerException` | interpreted |
+| `Class.forName` | a name that is one of several string literals gives the classes of all of them | interpreted |
+
+### Results with these changes
+
+All 20 projects, 600 s, default switches (1-5, 7, 8); *R before* is the recall of the table at the top.
+
+| Project | Status (rounds) | P | R | \|A\| | TP | R before |
+|---|---|---|---|---|---|---|
+| antlr-4.13.2 | Timeout (2) | 0.682 | 0.265 | 6,430 | 4,387 | 0.197 |
+| axion-1.0-M2 | Timeout (5) | 0.566 | 0.692 | 6,372 | 3,608 | 0.013 |
+| batik-1.19 | Timeout (2) | 0.598 | 0.507 | 17,733 | 10,602 | 0.034 |
+| batik-1.7 | Timeout (1) | 0.782 | 0.035 | 927 | 725 | 0.036 |
+| checkstyle-14.3.0 | Timeout (2) | 0.705 | 0.087 | 2,065 | 1,456 | 0.005 |
+| commons-collections-4.6.0 | Timeout (1) | 0.949 | 0.762 | 71,082 | 67,429 | 0.722 |
+| freemind-1.0.1 | Completed (4) | 0.781 | 0.069 | 1,914 | 1,495 | 0.068 |
+| hsqldb-2.0.0 | Timeout (1) | 0.729 | 0.283 | 7,888 | 5,747 | 0.227 |
+| hsqldb-2.7.4 | Timeout (1) | 0.713 | 0.276 | 9,119 | 6,504 | 0.276 |
+| htmlunit-5.5.0 | Timeout (1) | 0.956 | 0.107 | 4,367 | 4,175 | 0.107 |
+| jasml-0.10 | Completed (3) | 0.933 | 0.538 | 1,300 | 1,213 | 0.537 |
+| javacc-5.0 | Timeout (3) | 0.649 | 0.679 | 8,779 | 5,694 | 0.646 |
+| javacc-8.1.0 | Timeout (3) | 0.562 | 0.448 | 6,327 | 3,556 | 0.309 |
+| jgrapht-1.5.3 | Timeout (3) | 0.603 | 0.552 | 15,847 | 9,563 | 0.632 |
+| log4j-2.26.1 | Timeout (2) | 0.591 | 0.365 | 6,378 | 3,771 | 0.318 |
+| lucene-10.4.0 | Timeout (1) | 0.514 | 0.517 | 8,935 | 4,596 | 0.408 |
+| proguard-4.9 | Timeout (2) | 0.624 | 0.774 | 15,320 | 9,560 | 0.378 |
+| proguard-7.9.1 | Timeout (1) | 0.530 | 0.703 | 27,788 | 14,733 | 0.190 |
+| xerces-2.10.0 | Timeout (1) | 0.224 | 0.484 | 10,984 | 2,457 | 0.000 |
+| xerces-2.12.2 | Timeout (1) | 0.225 | 0.484 | 10,987 | 2,468 | 0.000 |
+
+Pooled: TP 163,739 of |A| 240,542 and |G| 371,841, precision 0.681 (before 0.792), recall 0.440 (before 0.322).
+
+* Recall grows most where the models open the entry points: axion (`DriverManager`), batik-1.19 and checkstyle (SAX
+  callbacks), xerces (factory lookup by system property, `DocumentBuilder.parse` as a template method), proguard
+  and javacc-8.1.0 (restart frames).
+* Precision drops because of xerces: the analysis now runs through the whole parser, most of which the single test
+  run did not execute (P 0.22; without xerces, pooled precision is 0.727).
+* batik-1.7 does not improve. Its `XMLReaderFactory` now returns its own xerces parser, as at run time, so the
+  analysis analyzes xerces instead of applying the handler model, and does not leave xerces' parser within 600 s:
+  the regular expression matcher (`RegularExpression.matchString`, recursive with 13 call sites in a loop) is
+  restarted for every new receiver set of its `Op` argument. With the handler model on an unknown parser (an
+  intermediate run), recall was 0.455.
+* jgrapht completed 8 rounds before and now times out in round 3 (0.632 → 0.552).
+
+Switches 9 and 10 compared on the same build (pooled TP): 1-5,7,8: 161,330; 1-5,7,8,10: 159,802; 1-5,7,8,9: 90,234
+without commons-collections (batik-1.19 drops to 0.134, while javacc-8.1.0 reaches 0.766 and lucene 0.699). Neither is
+enabled by default.
+
+### Remaining causes at the FN boundary
+
+With these changes, the causes of the boundary call sites (FN edges behind them, closures overlap; in parentheses the
+first run with restart frames, before the factory, system property, template and `forName` models) are: stop at an
+invoke that does not return within the budget 377k (385k), unknown receiver 96k (102k), other targets 72k (88k), stop
+at a branch 70k (75k), library call without callback 39k (46k). The largest library-related ones:
+* freemind: the modes are created by `Class.forName(name).newInstance()` with names read from `freemind.properties`
+  (a resource loaded with `Properties.load` and split with `StringTokenizer`), and the map view is laid out and
+  painted by AWT/Swing (`Container.validateTree`, `BorderLayout.layoutContainer`), ~10k edges each, overlapping.
+  Both would need larger models (resources, key-precise `Properties`, the AWT component hierarchy).
+* reflection with names that are not constant (checkstyle's `PackageObjectFactory` reads the module names from the
+  XML configuration; htmlunit, axion); inherent to the analysis.
+* hsqldb: unknown receivers in the program's own data structures (`ClobData`, `Expression`), not library models.
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.
