@@ -122,21 +122,11 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // may only be accessed after successful initialization
   val staticFieldTable: DecidableSymbolTable[Unit, FieldIdent, Addr]
 
-  // Whether the store is a global state that only grows (abstract interpreters whose store only has weak updates).
-  // A global store is not part of the states of the effect stack: not of the in- and out-states of fixpoint nodes,
-  // not of the states of jumps, returns and exceptions, and not of the joins of alternative computations, whose
-  // writes accumulate in the store. The analysis must then run in rounds until the store does not grow anymore
-  // (see ConstantAnalysis.inRounds and the soundness proof in sturdy-fixpoint-lean).
-  protected def globalStore: Boolean = false
-
-  // Whether the class initialization state and the static field table are global states, like a global store (see
-  // ConstantAnalysis, Opts.globalClassState): they are not part of the states of the effect stack.
-  protected def globalClassState: Boolean = false
-
-  // the effects that belong to the state of the effect stack
-  private def stateEffects(effects: Effect*): EffectList =
-    EffectList(effects.filterNot(e => globalStore && (e eq store) ||
-      globalClassState && ((e eq staticFieldTable) || (e eq classInitializationState)))*)
+  // The generic interpreter is independent of the analysis: which effects belong to the states of the effect stack
+  // (the in- and out-states of fixpoint nodes, the states of jumps, returns and exceptions, and the joins of
+  // alternative computations) is decided by the interpreter that instantiates it. By default, all of them do; an
+  // analysis may keep some of them as global states instead (e.g., the global heap of ConstantAnalysis).
+  protected def stateEffects(effects: Effect*): EffectList = EffectList(effects*)
 
   // needs to be lazy due to the initialization order, do not use the companion object here!
   // the initialization state of the classes belongs to the state, since it determines which static fields exist

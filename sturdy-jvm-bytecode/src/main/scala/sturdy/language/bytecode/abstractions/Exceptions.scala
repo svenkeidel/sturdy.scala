@@ -35,9 +35,9 @@ trait Exceptions extends Interpreter:
     (state1, state2) =>
       keep(state1, lazyEffectStack.value.widenOut[Value](FixIn.Exception)((state1.value, state1.effectState), (state2.value, state2.effectState)))
 
-  // with Opts.keepIdentity, an unchanged exception state is returned as it is
+  // an unchanged exception state is returned as it is
   private def keep(state1: ExceptionState, joined: MaybeChanged[(Value, Any)]): MaybeChanged[ExceptionState] =
-    if sturdy.util.Opts.keepIdentity && !joined.hasChanged && (joined.get._1.asInstanceOf[AnyRef] eq state1.value.asInstanceOf[AnyRef]) &&
+    if !joined.hasChanged && (joined.get._1.asInstanceOf[AnyRef] eq state1.value.asInstanceOf[AnyRef]) &&
         (joined.get._2.asInstanceOf[AnyRef] eq state1.effectState.asInstanceOf[AnyRef]) then MaybeChanged.Unchanged(state1)
     else joined.map(ExceptionState.apply)
 

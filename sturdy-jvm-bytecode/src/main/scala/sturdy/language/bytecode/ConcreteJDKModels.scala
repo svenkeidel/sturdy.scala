@@ -15,7 +15,7 @@ import scala.collection.mutable
 // The JDK class library is interpreted from its bytecode. However, native methods have no bytecode, and parts of the
 // JDK are initialized by the VM during startup (System.initPhase1-3), which the interpreter does not execute.
 // This class provides the semantics of these methods. Methods are identified by their declaring class, name and descriptor.
-class ConcreteNatives(val interp: ConcreteInterpreter.Instance):
+class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance):
   import interp.{*, given}
 
   private given sturdy.effect.failure.Failure = interp.failure

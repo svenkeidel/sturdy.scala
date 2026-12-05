@@ -96,12 +96,12 @@ trait Interpreter:
   def boolean(b: Bool): Value
 
   given CombineValue[W <: Widening](using Combine[I32, W], Combine[I64, W], Combine[F32, W], Combine[F64, W], Combine[RefValue, W]): Combine[Value, W] with
-    // with Opts.keepIdentity, an unchanged value is returned as it is
+    // an unchanged value is returned as it is
     private inline def keep[A](v1: Value, inner1: A, c: MaybeChanged[A], inline wrap: A => Value): MaybeChanged[Value] =
-      if sturdy.util.Opts.keepIdentity && !c.hasChanged && (c.get.asInstanceOf[AnyRef] eq inner1.asInstanceOf[AnyRef]) then MaybeChanged.Unchanged(v1)
+      if !c.hasChanged && (c.get.asInstanceOf[AnyRef] eq inner1.asInstanceOf[AnyRef]) then MaybeChanged.Unchanged(v1)
       else c.map(wrap)
     override def apply(v1: Value, v2: Value): MaybeChanged[Value] = (v1, v2) match
-      case _ if sturdy.util.Opts.keepIdentity && (v1.asInstanceOf[AnyRef] eq v2.asInstanceOf[AnyRef]) => MaybeChanged.Unchanged(v1)
+      case _ if (v1.asInstanceOf[AnyRef] eq v2.asInstanceOf[AnyRef]) => MaybeChanged.Unchanged(v1)
       case (Value.Int32(i1), Value.Int32(i2)) => keep(v1, i1, Combine[I32, W](i1, i2), Value.Int32.apply)
       case (Value.Int64(i1), Value.Int64(i2)) => keep(v1, i1, Combine[I64, W](i1, i2), Value.Int64.apply)
       case (Value.Float32(i1), Value.Float32(i2)) => keep(v1, i1, Combine[F32, W](i1, i2), Value.Float32.apply)

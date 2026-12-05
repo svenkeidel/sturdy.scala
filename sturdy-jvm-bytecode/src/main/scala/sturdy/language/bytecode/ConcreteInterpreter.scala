@@ -344,7 +344,7 @@ object ConcreteInterpreter extends Interpreter:
       finally callStack.pop()
 
     // models of native methods and of JDK methods that rely on VM initialization
-    lazy val natives: ConcreteNatives = ConcreteNatives(this)
+    lazy val natives: ConcreteJDKModels = ConcreteJDKModels(this)
 
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       natives.invoke(mth, args)

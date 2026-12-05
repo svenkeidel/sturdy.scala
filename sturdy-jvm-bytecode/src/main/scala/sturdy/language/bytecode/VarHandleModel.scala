@@ -12,7 +12,7 @@ import scala.collection.mutable
 // The access methods of VarHandle (get, set, compareAndSet, getAndAdd, ...) are signature polymorphic (JVM spec §2.9.3):
 // the descriptor of the invocation determines the arguments. Since the interpreter is single-threaded, all access
 // modes (plain, opaque, acquire/release, volatile) behave the same.
-class VarHandleModel(natives: ConcreteNatives):
+class VarHandleModel(natives: ConcreteJDKModels):
   import natives.*
   import natives.interp.{createObject, store, staticFieldTable, ensureInitialization, Fixed}
 

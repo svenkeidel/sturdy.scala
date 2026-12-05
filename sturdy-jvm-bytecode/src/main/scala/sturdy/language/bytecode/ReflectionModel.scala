@@ -19,7 +19,7 @@ import sturdy.language.bytecode.generic.ReflectionLookup.*
 // returnType, parameterTypes, modifiers, ...), so that methods like getName, getParameterTypes, toString or equals
 // are interpreted from the bytecode of the JDK. The member that an object reflects is recovered from these fields.
 // Annotations, generic signatures and the module system are not modeled.
-class ReflectionModel(natives: ConcreteNatives):
+class ReflectionModel(natives: ConcreteJDKModels):
   import natives.*
   import natives.interp.{arrayOps, catchThrown, createArray, createObject, ensureInitialization, project, readStaticField, store, throwClass, throwClassWithMessage, throwValue, writeStaticField, given}
 

@@ -12,7 +12,7 @@ import scala.collection.mutable
 // The JDK uses Unsafe to access fields (e.g., in atomic classes) and array elements by their memory offset.
 // We assign artificial offsets to fields and model arrays with a base offset of 16 and the element sizes of HotSpot.
 // Only accesses that are aligned with a field or an array element of matching type are supported.
-class UnsafeModel(natives: ConcreteNatives):
+class UnsafeModel(natives: ConcreteJDKModels):
   import natives.*
   import natives.interp.{store, createObject}
 

@@ -8,8 +8,8 @@ import sturdy.language.bytecode.RealPrograms.*
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.generic.JvmExcept
 
-// Soundness tests of the models of library methods of the constant analysis (analyses.LibraryModels), one test per
-// model. The targets are the public static methods of programs/LibraryModelTargets.java; each stores objects of the
+// Soundness tests of the models of library methods of the constant analysis (analyses.JDKModels), one test per
+// model. The targets are the public static methods of programs/JDKModelTargets.java; each stores objects of the
 // program in a library data structure, gets them back and calls a method of the program on them.
 //
 // For each target, the test checks (with the instrumented interpreters of NjrTests) that
@@ -19,8 +19,8 @@ import sturdy.language.bytecode.generic.JvmExcept
 //   - the result of the concrete interpreter is described by the result of the analysis.
 // A second test per target checks that the concrete interpreter, the reference of the soundness test, returns the same
 // result as the JVM.
-object LibraryModelTargets:
-  val className = "LibraryModelTargets"
+object JDKModelTargets:
+  val className = "JDKModelTargets"
 
   def targets: Seq[Method] =
     project.classFile(ClassType(s"$packageName/$className")).get.methods
@@ -30,8 +30,8 @@ object LibraryModelTargets:
   def runOnHost(m: Method): Int =
     Class.forName(s"$packageName/$className".replace('/', '.')).getMethod(m.name).invoke(null).asInstanceOf[Integer]
 
-class LibraryModelsTest extends AnyFunSuite:
-  import LibraryModelTargets.*
+class JDKModelsTest extends AnyFunSuite:
+  import JDKModelTargets.*
 
   // the analysis of the target, with a global heap in rounds (the instance of the final round) or without
   def analyze(m: Method, global: Boolean): (NjrTests.RecordingAnalysis, Option[ConstantAnalysis.Value]) =

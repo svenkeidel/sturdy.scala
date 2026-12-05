@@ -50,9 +50,9 @@ import java.net.URL
 // of the program that unmodeled library methods call (e.g., the consumer of forEach) are not analyzed.
 //
 // The concrete interpreter executes the bytecode of the JDK for these methods; it models their native methods
-// (Object.clone, Reference.get0/refersTo0/clear0) in ConcreteNatives. LibraryModelsTest tests the soundness of each
+// (Object.clone, Reference.get0/refersTo0/clear0) in ConcreteJDKModels. JDKModelsTest tests the soundness of each
 // model against the concrete interpreter, and the concrete interpreter against the JVM.
-class LibraryModels(interp: ConstantAnalysis.Instance):
+class JDKModels(interp: ConstantAnalysis.Instance):
   import ConstantAnalysis.*
   import interp.{arrayAlloc, arrayOps, objAlloc, objectOps, project, store}
 
@@ -96,7 +96,7 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
     else f(v)
 
   // -------------------------------------------------------------------------------------------------------------
-  // java.lang.Object.clone (a native method; the concrete interpreter models it in ConcreteNatives.cloneValue)
+  // java.lang.Object.clone (a native method; the concrete interpreter models it in ConcreteJDKModels.cloneValue)
 
   // a shallow copy, allocated at the call site like the copy of the concrete interpreter
   def cloneValue(receiver: Value)(using site: Site): Value =
@@ -741,7 +741,7 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.ref.Reference (soft, weak and phantom references): the referent is stored at a synthetic field. The
   // garbage collector may clear a reference at any time, so get may also return null. (The concrete interpreter has
-  // no garbage collector and models the native methods refersTo0 and clear0 in ConcreteNatives.)
+  // no garbage collector and models the native methods refersTo0 and clear0 in ConcreteJDKModels.)
 
   private val ReferenceType = ClassType("java/lang/ref/Reference")
   private val Referent = FieldIdent(ReferenceType, "$referent", ClassType.Object)

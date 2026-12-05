@@ -25,7 +25,7 @@ import scala.jdk.CollectionConverters.*
 //
 // All classes of the jars of the class path of the project (the project and its dependencies) are analyzed. The JDK of
 // the conf file (java 8: rt.jar, otherwise the jmods of the java.* modules) is library code, which the analysis does
-// not analyze: it uses the models of LibraryModels and the summaries of LibrarySummaries. With CG_APP_ONLY=1, only the
+// not analyze: it uses the models of JDKModels and the summaries of LibrarySummaries. With CG_APP_ONLY=1, only the
 // classes of the application package of the project (compare_package of the conf file) and of the default package
 // (Entrypoint and the drivers of the benchmarks) are analyzed, and the other jars are library code as well. The call
 // graphs are compared on the compare_package in both cases.

@@ -31,7 +31,7 @@ given CombineEquiArraySeq[V: ClassTag, W <: Widening](using j: Combine[V, W]): C
         changed |= v.hasChanged
         v.get
     }.to(ArraySeq)
-    if (!changed && sturdy.util.Opts.keepIdentity && vs.indices.forall(i => vs(i).asInstanceOf[AnyRef] eq vs1(i).asInstanceOf[AnyRef])) MaybeChanged.Unchanged(vs1)
+    if (!changed && vs.indices.forall(i => vs(i).asInstanceOf[AnyRef] eq vs1(i).asInstanceOf[AnyRef])) MaybeChanged.Unchanged(vs1)
     else MaybeChanged(vs, changed)
 
 given CombineEquiList[V, W <: Widening](using j: Combine[V, W]): Combine[List[V], W] with
@@ -45,7 +45,7 @@ given CombineEquiList[V, W <: Widening](using j: Combine[V, W]): Combine[List[V]
         changed |= v.hasChanged
         v.get
     }.toList
-    if (!changed && sturdy.util.Opts.keepIdentity && vs.lazyZip(vs1).forall((v, v1) => v.asInstanceOf[AnyRef] eq v1.asInstanceOf[AnyRef])) MaybeChanged.Unchanged(vs1)
+    if (!changed && vs.lazyZip(vs1).forall((v, v1) => v.asInstanceOf[AnyRef] eq v1.asInstanceOf[AnyRef])) MaybeChanged.Unchanged(vs1)
     else MaybeChanged(vs, changed)
 
 given CombineEquiVector[V, W <: Widening](using j: Combine[V, W]): Combine[Vector[V], W] with

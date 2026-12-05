@@ -20,7 +20,7 @@ code were problematic.
   reflection API in the constant analysis (sections 11 and 12).
 * `InstructionSoundnessTest` is a property-based soundness test of the constant analysis for every JVM instruction
   (see the section "Property-based soundness tests" below).
-* `LibraryModelsTest` checks the models of library methods that return or change objects of the program (section 13),
+* `JDKModelsTest` checks the models of library methods that return or change objects of the program (section 13),
   one target per model.
 * `NjrSoundnessTest` checks the soundness of the constant analysis on the 293 programs of the NJR-1 corpus (see the
   section "NJR-1 soundness tests" below).
@@ -154,7 +154,7 @@ was intercepted), most of them were `???`, `System.arraycopy` was `???`, and `pr
 representation of its argument. The JDK relies on state that the VM initializes during startup
 (`System.initPhase1`): `System.out` was `null`.
 
-**Added:** `invokeModel` is a hook of the generic interpreter for models of methods. `ConcreteNatives` identifies
+**Added:** `invokeModel` is a hook of the generic interpreter for models of methods. `ConcreteJDKModels` identifies
 methods by class, name and descriptor and models:
 * `System.out`/`System.err` (output is collected in `Instance.stdout`/`stderr`), `System.arraycopy`,
   `identityHashCode`, `nanoTime`, system properties (empty), `lineSeparator`;
@@ -278,7 +278,7 @@ with method handles. The constant analysis treated all of it as opaque library c
 `invoke` returned unknown values, and a reflective call neither executed the invoked method nor had its side effects
 or exceptions; every `ldc` of a class allocated a separate abstract object, so class literals could not be compared.
 
-**Added (concrete interpreter):** `ReflectionModel` (called from `ConcreteNatives`) models the most common operations:
+**Added (concrete interpreter):** `ReflectionModel` (called from `ConcreteJDKModels`) models the most common operations:
 * class lookup: `Class.forName0` (all variants of `forName`: binary names and array descriptors, initialization on
   request, `ClassNotFoundException`), `getInterfaces`, `getDeclaredClasses`, `getDeclaringClass0`,
   `getEnclosingMethod0`; `Class.getModifiers` now uses the flags of the `InnerClasses` attribute for member classes;
@@ -341,7 +341,7 @@ causes were library methods that change objects of the program: the constructor 
 `String.getChars` writes into an array of the program (the analysis assumed `'\0'`), and library constructors
 initialize the public fields of library objects that the program reads.
 
-**Added:** `analyses/LibraryModels.scala`:
+**Added:** `analyses/JDKModels.scala`:
 
 * `Object.clone` (also of collections): a shallow copy allocated at the call site, as in the concrete interpreter.
 * `java.util` collections and maps allocated by the program have abstract contents, stored at synthetic fields of the
@@ -379,7 +379,7 @@ methods create); collections that are reachable from the arguments of an unmodel
 objects keep their contents; methods of the program called by unmodeled library methods (e.g., the consumer of
 `forEach`, `toString` called by `println`) are not analyzed.
 
-`LibraryModelsTest` checks the models with the 88 targets of `programs/LibraryModelTargets.java` (one per model or
+`JDKModelsTest` checks the models with the 88 targets of `programs/JDKModelTargets.java` (one per model or
 exception case). Each target stores objects of the program in a library data structure, gets them back and calls a
 method of the program on them. The test checks, with the instrumented interpreters of the NJR-1 tests, that the analysis
 evaluated every instruction that the concrete interpreter executes (including `hashCode`, `compareTo`, ... called by
@@ -401,7 +401,7 @@ program the library returns, not the values of their fields.
   exception; the JVM interpreters now do this the same way as the WebAssembly interpreter. The redundant object-level
   `except` of `Interpreter` was removed, since the abstract exceptions need the effect stack of an instance.
 * **Name-based native dispatch** (`GenericInterpreterNativeMethods`): matched user methods with the same names and
-  was mostly unimplemented. It was removed in favor of `invokeModel`/`ConcreteNatives`.
+  was mostly unimplemented. It was removed in favor of `invokeModel`/`ConcreteJDKModels`.
 * **Java 6 linking**: modern class files (version ≥ 52) need Java 8/11 semantics; the Java 24 variant in
   `algorithms/java24` is unused and incomplete. The used algorithms in `algorithms/java6` were updated in place (and
   should probably be renamed).
@@ -862,7 +862,8 @@ Suggested changes, in the order of the expected gain per effort:
 
 All seven changes are implemented behind switches (`sturdy.util.Opts`, read from the environment variable
 `STURDY_OPTS`, e.g. `STURDY_OPTS=1-5,7`; at the time of these measurements, none was enabled without it. Since then,
-1-5, 7 and 8 are the default, and `STURDY_OPTS=` with an empty value runs the baseline). `NjrSoundnessTest` was run on all 293
+1-5, 7 and 8 are the default; changes 1-3 are now always enabled and no longer switches, and `STURDY_OPTS=` with an
+empty value disables the others). `NjrSoundnessTest` was run on all 293
 benchmarks for the baseline and five combinations, with `NJR_TIMEOUT=60` and `NJR_WORKERS=3` on a machine with 4
 cores, one run after the other. The timeout is 60 s per analysis.
 
@@ -938,14 +939,15 @@ complete everywhere, 23 fewer timeouts). 6 is the largest single gain (the timeo
 a sound join of the class initialization state first.
 
 1-5,7 was therefore made the default (`sturdy.util.Opts.default`); since then, change 8 (restart frames, see
-`QUALITAS_CALLGRAPHS.md`) is also enabled by default, so the default is now 1-5,7,8. Changes 4 and 5 are proven sound in
+`QUALITAS_CALLGRAPHS.md`) is also enabled by default, so the default is now 1-5,7,8. Changes 1-3 are
+now always enabled and no longer switches, so the default switches are 4,5,7,8. Changes 4 and 5 are proven sound in
 `sturdy-fixpoint-lean` (`Iteration.lean`: per-frame stability and the reads recorded with the cache entries;
 `Rounds.lean`: keeping the entries whose reads did not change across rounds). Change 7 is not covered by the proofs:
 the global tables are reset at the start of every round, so a read early in the final round may see a table that later
 writes of the same round grow.
 
 With the default, the constant analysis tests (`ConstantAnalysisTest`, `ConstantAnalysisProgramsTest`,
-`LibrarySummariesTest`, `ReflectionAnalysisTest`, `InstructionSoundnessTest`, `LibraryModelsTest`: 1012 tests) all
+`LibrarySummariesTest`, `ReflectionAnalysisTest`, `InstructionSoundnessTest`, `JDKModelsTest`: 1012 tests) all
 pass. On the OpenJDK tests (`OpenJdkAbstractTest`, 983 runs, 30 s each), the default and the baseline
 (`STURDY_OPTS=`) give the same results except that two runs that time out in the baseline pass with the default
 (`Character/Supplementary`, `sealedClasses/SealedUnnamedModuleIntfTest`):

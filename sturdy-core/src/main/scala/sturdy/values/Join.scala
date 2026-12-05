@@ -81,10 +81,10 @@ enum MaybeChanged[+A]:
 object MaybeChanged:
   inline def apply[A](a: A, hasChanged: Boolean): MaybeChanged[A] =
     if (hasChanged) MaybeChanged.Changed(a) else MaybeChanged.Unchanged(a)
-  // with Opts.keepIdentity, an unchanged result is `previous` itself, which keeps the identity of unchanged values
+  // an unchanged result is `previous` itself, which keeps the identity of unchanged values
   // (shortcuts of joins and equality that compare identity)
   inline def apply[A](a: A, previous: A): MaybeChanged[A] =
-    if (a == previous) MaybeChanged.Unchanged(if (sturdy.util.Opts.keepIdentity) previous else a) else MaybeChanged.Changed(a)
+    if (a == previous) MaybeChanged.Unchanged(previous) else MaybeChanged.Changed(a)
   def unapply[A](mc: MaybeChanged[A]): (A, Boolean) = mc match
     case Changed(a) => (a, true)
     case Unchanged(a) => (a, false)

@@ -18,7 +18,7 @@ enum Site:
   case BoxedConstant(t: BaseType, value: Long)
   // abstract interpreters: a box of a primitive value that is not cached, allocated at the given site
   case Box(allocation: Site)
-  // abstract interpreters: an object that a model of a library method (analyses.LibraryModels) returns and that
+  // abstract interpreters: an object that a model of a library method (analyses.JDKModels) returns and that
   // gives access to the contents of a collection, map or array, allocated at the call site
   case LibraryView(kind: ViewKind, allocation: Site)
   // abstract interpreters: the instances of a service provider class that ServiceLoader creates

@@ -4,7 +4,7 @@ import org.opalj.br.analyses.Project
 import org.opalj.br.{ArrayType, BaseType, BooleanType, ByteType, CharType, ClassFile, ClassType, DoubleType, Field, FieldType, FloatType, IntegerType, LongType, Method, ReferenceType, ShortType, Type, VoidType}
 import sturdy.data.{*, given}
 import sturdy.data.MayJoin.WithJoin
-import sturdy.effect.{EffectStack, SturdyThrowable, TrySturdy}
+import sturdy.effect.{Effect, EffectList, EffectStack, SturdyThrowable, TrySturdy}
 import sturdy.util.{Lazy, lazily}
 import sturdy.effect.allocation.{AAllocatorFromContext, Allocator}
 import sturdy.effect.callframe.JoinableDecidableCallFrame
@@ -64,14 +64,14 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   override type TypeRep = ReferenceType
   override type AType = ArrayType
 
-  // with Opts.cachedHashes, abstract objects and references compute their hash code once (the hash code of an object
+  // abstract objects and references compute their hash code once (the hash code of an object
   // includes its map of fields), and equality compares the hash codes first
   case class AbstractObject(oid: AddrSet, cls: ClassFile, fields: Map[FieldIdent, AddrSet]):
-    private val cachedHash: Int = if Opts.cachedHashes then MurmurHash3.productHash(this) else 0
-    override def hashCode: Int = if Opts.cachedHashes then cachedHash else MurmurHash3.productHash(this)
+    private val cachedHash: Int = MurmurHash3.productHash(this)
+    override def hashCode: Int = cachedHash
     override def equals(o: Any): Boolean = o match
       case that: AbstractObject =>
-        (this eq that) || ((!Opts.cachedHashes || cachedHash == that.cachedHash) && cls == that.cls && oid == that.oid && fields == that.fields)
+        (this eq that) || (cachedHash == that.cachedHash && cls == that.cls && oid == that.oid && fields == that.fields)
       case _ => false
     override def toString: String = s"${cls.thisType.toJava}@${oid.addrs.mkString(",")}"
 
@@ -79,11 +79,11 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override def toString: String = s"${arrayType.toJava}[$length]@${aid.addrs.mkString(",")}"
 
   case class AbstractReference(objects: Set[AbstractObject], arrays: Set[AbstractArray], maybeNull: Boolean, unknown: Boolean):
-    private val cachedHash: Int = if Opts.cachedHashes then MurmurHash3.productHash(this) else 0
-    override def hashCode: Int = if Opts.cachedHashes then cachedHash else MurmurHash3.productHash(this)
+    private val cachedHash: Int = MurmurHash3.productHash(this)
+    override def hashCode: Int = cachedHash
     override def equals(o: Any): Boolean = o match
       case that: AbstractReference =>
-        (this eq that) || ((!Opts.cachedHashes || cachedHash == that.cachedHash) && maybeNull == that.maybeNull &&
+        (this eq that) || (cachedHash == that.cachedHash && maybeNull == that.maybeNull &&
           unknown == that.unknown && objects == that.objects && arrays == that.arrays)
       case _ => false
     def isDefinitelyNull: Boolean = maybeNull && objects.isEmpty && arrays.isEmpty && !unknown
@@ -115,8 +115,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
   given combineRef[W <: Widening]: Combine[RefValue, W] with
     override def apply(v1: RefValue, v2: RefValue): MaybeChanged[RefValue] =
-      // with Opts.keepIdentity, a reference that is identical to or subsumed by the first one does not change it
-      if Opts.keepIdentity && ((v1 eq v2) || ((!v2.maybeNull || v1.maybeNull) && (!v2.unknown || v1.unknown) &&
+      // a reference that is identical to or subsumed by the first one does not change it
+      if ((v1 eq v2) || ((!v2.maybeNull || v1.maybeNull) && (!v2.unknown || v1.unknown) &&
           v2.objects.subsetOf(v1.objects) && v2.arrays.subsetOf(v1.arrays))) then
         return MaybeChanged.Unchanged(v1)
       val joined = AbstractReference(
@@ -186,7 +186,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val objectCalls: Seq[() => Value] = ref.objects.toSeq.map: o =>
         () =>
           if isLibraryView(o) then
-            // the class of a view (see LibraryModels) is the interface that the library method declares, the method is
+            // the class of a view (see JDKModels) is the interface that the library method declares, the method is
             // that of the interface (or of Object), which the models handle
             declaredMethod(o.cls, staticMethod) match
               case Some(mth) => invoke(objectRef(o), mth, args)
@@ -293,7 +293,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case Seq(Addr.Object(site)) => Some(site)
       case _ => None
 
-  // objects that the models of library methods return to give access to the contents of collections (LibraryModels)
+  // objects that the models of library methods return to give access to the contents of collections (JDKModels)
   def isLibraryView(o: AbstractObject): Boolean = objectSite(o) match
     case Some(Site.LibraryView(_, _)) => true
     case _ => false
@@ -419,11 +419,16 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val interp = Instance(proj, Map(), globalHeap = false)
       Rounds(interp, run(interp), 1)
 
-  // globalHeap: the store is a global state that only grows (see GenericInterpreter.globalStore); the analysis must
-  // then be run in rounds (analyze, inRounds). With globalHeap = false, the heap is flow-sensitive and part of the
-  // states of the fixpoint algorithm.
+  // globalHeap: the store is a global state that only grows (see Instance.stateEffects); the analysis must then be run
+  // in rounds (analyze, inRounds). With globalHeap = false, the heap is flow-sensitive and part of the states of the
+  // fixpoint algorithm.
   class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = true) extends GenericInstance:
-    override protected def globalStore: Boolean = globalHeap
+    // Whether the store is a global state that only grows (its updates are weak). A global store is not part of the
+    // states of the effect stack: not of the in- and out-states of fixpoint nodes, not of the states of jumps,
+    // returns and exceptions, and not of the joins of alternative computations, whose writes accumulate in the
+    // store. The analysis must then run in rounds until the store does not grow anymore (see inRounds and the
+    // soundness proof in sturdy-fixpoint-lean).
+    private def globalStore: Boolean = globalHeap
 
     // the operand frame that remains after a jump, return or exception is meaningless (its handler restores the state
     // carried by the exception); it is cleared, such that it does not mix with the operand frames of alternative
@@ -508,7 +513,13 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override val classInitializationState: GlobalTable[ClassType, InitializationResult] = GlobalTable[ClassType, InitializationResult]("init")
     override val staticFieldTable: GlobalTable[FieldName, AddrSet] = GlobalTable[FieldName, AddrSet]("static")
 
-    override protected def globalClassState: Boolean = globalHeap && Opts.globalClassState
+    // Whether the class initialization state and the static field table are global states, like a global store
+    private def globalClassState: Boolean = globalHeap && Opts.globalClassState
+
+    // the global states are not part of the states of the effect stack
+    override protected def stateEffects(effects: Effect*): EffectList =
+      EffectList(effects.filterNot(e => globalStore && (e eq store) ||
+        globalClassState && ((e eq staticFieldTable) || (e eq classInitializationState)))*)
 
     // With Opts.globalClassState, the class initialization state and the static field table are global within a
     // round, like the heap: writes join with the current entry, and the tables are not part of the states of the
@@ -633,7 +644,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     private lazy val reflection = ReflectionModel(this)
 
     // models of library methods that return objects of the program
-    private lazy val models = LibraryModels(this)
+    private lazy val models = JDKModels(this)
 
     private def libraryModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       if isTemplateMethod(mth, args) then None
@@ -709,7 +720,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)
           .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
       .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) && LibrarySummaries.hasSummary(m))
-      // the parsers of the XML factories call the handlers of the program (LibraryModels)
+      // the parsers of the XML factories call the handlers of the program (JDKModels)
       .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 
     private class ArgsView(args: Seq[Value], offset: Int) extends LibrarySummaries.Args:

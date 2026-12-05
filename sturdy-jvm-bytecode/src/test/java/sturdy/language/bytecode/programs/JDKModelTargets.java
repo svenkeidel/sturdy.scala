@@ -2,10 +2,10 @@ package sturdy.language.bytecode.programs;
 
 import java.util.*;
 
-// Targets of LibraryModelsTest: every public static method without parameters tests the model of one library method
-// (analyses.LibraryModels). The methods store objects of the program (Item) in a library data structure, get them back
+// Targets of JDKModelsTest: every public static method without parameters tests the model of one library method
+// (analyses.JDKModels). The methods store objects of the program (Item) in a library data structure, get them back
 // and call a method of the program on them, whose result they return.
-public class LibraryModelTargets {
+public class JDKModelTargets {
     static final class Item implements Comparable<Item>, Cloneable {
         final int value;
         static int hashCalls = 0;
@@ -1021,8 +1021,8 @@ public class LibraryModelTargets {
     public static final class ForNameB extends ForNameBase { public ForNameB() { } @Override public int value() { return 2; } }
 
     public static int forNameOfSeveralLiterals() throws Exception {
-        String[] names = { "sturdy.language.bytecode.programs.LibraryModelTargets$ForNameA",
-                           "sturdy.language.bytecode.programs.LibraryModelTargets$ForNameB" };
+        String[] names = { "sturdy.language.bytecode.programs.JDKModelTargets$ForNameA",
+                           "sturdy.language.bytecode.programs.JDKModelTargets$ForNameB" };
         int sum = 0;
         for (String n : names)
             sum = sum * 10 + ((ForNameBase) Class.forName(n).getDeclaredConstructor().newInstance()).value();
@@ -1038,7 +1038,7 @@ public class LibraryModelTargets {
 
     public static int jaxpFactoryFromSystemProperty() throws Exception {
         String key = "javax.xml.datatype.DatatypeFactory";
-        System.setProperty(key, "sturdy.language.bytecode.programs.LibraryModelTargets$PropertyDatatypeFactory");
+        System.setProperty(key, "sturdy.language.bytecode.programs.JDKModelTargets$PropertyDatatypeFactory");
         try {
             javax.xml.datatype.DatatypeFactory f = javax.xml.datatype.DatatypeFactory.newInstance();
             f.newDuration("P2D");

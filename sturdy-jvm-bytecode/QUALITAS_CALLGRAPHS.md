@@ -237,7 +237,7 @@ The harness analyzes all jars of the class path of a project (`cp` in its `.conf
 
 The models were chosen from the library calls at the FN boundary (callbacks that the analysis misses, receivers
 that it does not know). Their semantics follow the JDK sources (JDK 21 and 25). Each has a target in
-`LibraryModelTargets.java`. `LibraryModelsTest` checks the target in two ways: the constant analysis must
+`JDKModelTargets.java`. `JDKModelsTest` checks the target in two ways: the constant analysis must
 over-approximate the concrete interpreter, and the concrete interpreter must agree with the JVM.
 
 | Model | Constant analysis | Concrete interpreter |

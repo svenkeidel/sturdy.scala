@@ -76,14 +76,12 @@ class JoinedExcept[Exc, E](using val exceptional: Exceptional[Exc, E, WithJoin])
       exception = joinAlternatives(fExcept, exception)
 
     // Both alternatives start with the snapshot and only add exceptions to it (throws joins into the pending
-    // exceptions, and tries restores them), so the pending exceptions of each alternative subsume the snapshot. With
-    // Opts.exceptJoinShortcut, if one alternative left the snapshot unchanged, the join is the pending exceptions of
+    // exceptions, and tries restores them), so the pending exceptions of each alternative subsume the snapshot. If
+    // one alternative left the snapshot unchanged, the join is the pending exceptions of
     // the other one (with the definiteness of joinDeep).
     private def joinAlternatives(f: JOptionA[E], g: JOptionA[E]): JOptionA[E] =
-      if (sturdy.util.Opts.exceptJoinShortcut) {
-        if (g eq snapshot) return withDefiniteness(f, g, f)
-        if (f eq snapshot) return withDefiniteness(f, g, g)
-      }
+      if (g eq snapshot) return withDefiniteness(f, g, f)
+      if (f eq snapshot) return withDefiniteness(f, g, g)
       f.joinDeep(g)
 
     // the result of f.joinDeep(g) if the joined value is the value of `larger`

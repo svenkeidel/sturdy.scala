@@ -1,2 +1,2 @@
-# the provider of LibraryModelTargets.jaxpFactoryFindsProvider
-sturdy.language.bytecode.programs.LibraryModelTargets$TestDatatypeFactory
+# the provider of JDKModelTargets.jaxpFactoryFindsProvider
+sturdy.language.bytecode.programs.JDKModelTargets$TestDatatypeFactory

@@ -258,7 +258,7 @@ final heap must not write anything new: otherwise reads that happened earlier in
 
 `sturdy-jvm-bytecode` implements the rounds of `round_sound` for the constant analysis:
 
-* `GenericInterpreter.globalStore`: with a global store, the store is not part of the states of the effect stack —
+* `ConstantAnalysis.Instance.globalStore` (`stateEffects`): with a global store, the store is not part of the states of the effect stack —
   not of the in- and out-states of fixpoint nodes, not of the states of jumps, returns and exceptions, and not of the
   joins of alternative computations. All heap updates of the constant analysis are weak, so the writes of all
   alternatives accumulate in the store, which only grows (the global heap `Hg`).
