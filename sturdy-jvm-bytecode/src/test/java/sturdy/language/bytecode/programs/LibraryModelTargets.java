@@ -976,7 +976,7 @@ public class LibraryModelTargets {
     }
 
     // JAXP factories: DatatypeFactory.newInstance finds the provider in META-INF/services of the test resources
-    public static final class TestDatatypeFactory extends javax.xml.datatype.DatatypeFactory {
+    public static class TestDatatypeFactory extends javax.xml.datatype.DatatypeFactory {
         static Item last;
         public TestDatatypeFactory() { }
         @Override public javax.xml.datatype.Duration newDuration(String s) { last = new Item(s.length()); return null; }
@@ -994,5 +994,24 @@ public class LibraryModelTargets {
         javax.xml.datatype.DatatypeFactory f = javax.xml.datatype.DatatypeFactory.newInstance();
         f.newDuration("P1D");
         return TestDatatypeFactory.last.value() * 10 + (f instanceof TestDatatypeFactory ? 1 : 0);
+    }
+
+    // the system property of the factory takes precedence over the providers in META-INF/services
+    public static final class PropertyDatatypeFactory extends TestDatatypeFactory {
+        static Item last;
+        public PropertyDatatypeFactory() { }
+        @Override public javax.xml.datatype.Duration newDuration(String s) { last = new Item(s.length() + 100); return null; }
+    }
+
+    public static int jaxpFactoryFromSystemProperty() throws Exception {
+        String key = "javax.xml.datatype.DatatypeFactory";
+        System.setProperty(key, "sturdy.language.bytecode.programs.LibraryModelTargets$PropertyDatatypeFactory");
+        try {
+            javax.xml.datatype.DatatypeFactory f = javax.xml.datatype.DatatypeFactory.newInstance();
+            f.newDuration("P2D");
+            return PropertyDatatypeFactory.last.value() * 10 + (f instanceof PropertyDatatypeFactory ? 1 : 0);
+        } finally {
+            System.clearProperty(key);
+        }
     }
 }

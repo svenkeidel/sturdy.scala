@@ -477,7 +477,10 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
   // support the schema language or object model, so they may also return the JDK's implementation.
   // XMLReaderFactory.createXMLReader reads the class name of the reader from the system property and from
   // META-INF/services/org.xml.sax.driver. The variants with a class name instantiate the named class (unknown if the
-  // name is unknown or not a class of the program). System properties that the program sets are not modeled.
+  // name is unknown or not a class of the program). The values that the program sets for the system properties of
+  // the factories (System.setProperty) are stored at synthetic static locations (weak updates: a property may also
+  // be unset again or set on the command line, so the lookup still considers the providers and the JDK's
+  // implementation); the lookup also instantiates the classes they name.
 
   private val factoryTypes: Map[String, Boolean] = Map( // the factory class -> whether the JDK's implementation may be chosen over the providers
     "javax/xml/parsers/DocumentBuilderFactory" -> false, "javax/xml/parsers/SAXParserFactory" -> false,
@@ -486,6 +489,32 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
     "javax/xml/stream/XMLEventFactory" -> false, "javax/xml/validation/SchemaFactory" -> true,
     "javax/xml/xpath/XPathFactory" -> true)
   private val SaxDriverService = ClassType("org/xml/sax/driver")
+
+  private val SystemType = ClassType("java/lang/System")
+  private val factoryProperties: Set[String] = factoryTypes.keySet.map(_.replace('/', '.')) + "org.xml.sax.driver"
+  private def propertyAddr(property: String): AddrSet =
+    PowersetAddr(Set(Addr.Static(FieldIdent(SystemType, "$property:" + property, ClassType.String))))
+
+  // System.setProperty(key, value): records the value if the key may be the property of a factory
+  private def recordFactoryProperty(key: Value, value: Value): Unit =
+    val keys = key match
+      case Value.ReferenceValue(r) => knownString(r.copy(maybeNull = false)) match
+        case Some(k) => Set(k).intersect(factoryProperties)
+        case None => factoryProperties
+      case _ => factoryProperties
+    keys.foreach(k => store.write(propertyAddr(k), value))
+
+  // the classes of the program that the program may have set as the system property of the factory, and whether it
+  // may have set another value (an unknown string or a class that is not in the program)
+  private def propertyClasses(property: String): (Seq[ClassType], Boolean) =
+    readStatic(propertyAddr(property)) match
+      case Some(Value.ReferenceValue(r)) =>
+        val names = r.objects.toSeq.map(literal)
+        val classes = names.flatten.map(n => ClassType(n.replace('.', '/')))
+          .filter(c => project.classFile(c).exists(cf => !project.isLibraryType(c) && !cf.isAbstract))
+        (classes.distinct, r.unknown || r.arrays.nonEmpty || names.exists(_.isEmpty) || classes.size < names.flatten.size)
+      case Some(_) => (Seq(), true)
+      case None => (Seq(), false)
 
   private def isFactoryLookup(mth: Method): Boolean =
     val cls = mth.classFile.thisType.fqn
@@ -513,8 +542,9 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
         case None =>
           val providers = ServiceProviders.of(project).getOrElse(service, Seq())
             .filter(p => project.classFile(p).exists(cf => !project.isLibraryType(p) && !cf.isAbstract))
-          providers.map(p => () => provider(p)) ++
-            Option.when(providers.isEmpty || factoryTypes.getOrElse(factory.fqn, true))(() => unknownObject)
+          val (named, other) = propertyClasses(if service == SaxDriverService then "org.xml.sax.driver" else factory.toJava)
+          (named ++ providers).distinct.map(p => () => provider(p)) ++
+            Option.when(other || providers.isEmpty || factoryTypes.getOrElse(factory.fqn, true))(() => unknownObject)
     mayThrow(alternatives(instances), declared*)
 
   // -------------------------------------------------------------------------------------------------------------
@@ -783,6 +813,9 @@ class LibraryModels(interp: ConstantAnalysis.Instance):
         referenceModel(mth.name, desc, args)
       case _ if mth.isStatic && key.startsWith("java/sql/DriverManager.") => driverManagerModel(mth, args)
       case _ if mth.isStatic && isFactoryLookup(mth) => Some(factoryLookup(mth, args))
+      case "java/lang/System.setProperty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;" =>
+        recordFactoryProperty(args(0), args(1))
+        staticModel(key, args)
       case _ if mth.isStatic => staticModel(key, args)
       case _ => args.head match
         case Value.ReferenceValue(r) if r.objects.size == 1 && r.arrays.isEmpty && !r.unknown && isContainer(r.objects.head) =>

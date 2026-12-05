@@ -862,7 +862,7 @@ Suggested changes, in the order of the expected gain per effort:
 
 All seven changes are implemented behind switches (`sturdy.util.Opts`, read from the environment variable
 `STURDY_OPTS`, e.g. `STURDY_OPTS=1-5,7`; at the time of these measurements, none was enabled without it. Since then,
-1-5 and 7 are the default, and `STURDY_OPTS=` with an empty value runs the baseline). `NjrSoundnessTest` was run on all 293
+1-5, 7 and 8 are the default, and `STURDY_OPTS=` with an empty value runs the baseline). `NjrSoundnessTest` was run on all 293
 benchmarks for the baseline and five combinations, with `NJR_TIMEOUT=60` and `NJR_WORKERS=3` on a machine with 4
 cores, one run after the other. The timeout is 60 s per analysis.
 
@@ -937,7 +937,8 @@ In summary, 1-5,7 is the fastest combination without new unsoundness (2.8 times 
 complete everywhere, 23 fewer timeouts). 6 is the largest single gain (the timeouts drop from 78 to 12), but it needs
 a sound join of the class initialization state first.
 
-1-5,7 is therefore the default (`sturdy.util.Opts.default`). Changes 4 and 5 are proven sound in
+1-5,7 was therefore made the default (`sturdy.util.Opts.default`); since then, change 8 (restart frames, see
+`QUALITAS_CALLGRAPHS.md`) is also enabled by default, so the default is now 1-5,7,8. Changes 4 and 5 are proven sound in
 `sturdy-fixpoint-lean` (`Iteration.lean`: per-frame stability and the reads recorded with the cache entries;
 `Rounds.lean`: keeping the entries whose reads did not change across rounds). Change 7 is not covered by the proofs:
 the global tables are reset at the start of every round, so a read early in the final round may see a table that later

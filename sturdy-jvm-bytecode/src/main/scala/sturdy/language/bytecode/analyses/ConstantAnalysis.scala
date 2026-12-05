@@ -282,7 +282,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       withArrays[I32](ctx, ref)(_.length)(topI32)
 
   // the content of interned string literals (see Instance.makeStringObj)
-  private def literal(o: AbstractObject): Option[String] =
+  def literal(o: AbstractObject): Option[String] =
     o.oid.addrs.toSeq match
       case Seq(Addr.Object(Site.StringLiteral(s))) => Some(s)
       case _ => None
@@ -467,6 +467,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
               // with Opts.restartFrames, recursive calls of a method restart its active frame with the joined in-state
               if Opts.restartFrames then iteration.setRestartable:
                 case FixIn.Jump(0, _) => true
+                // with Opts.restartLoops, also the loop heads (the other jump targets)
+                case FixIn.Jump(_, _) => Opts.restartLoops
                 case _ => false
               iteration }
           )
