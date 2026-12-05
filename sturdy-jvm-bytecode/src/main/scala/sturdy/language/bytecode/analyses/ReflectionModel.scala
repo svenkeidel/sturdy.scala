@@ -273,12 +273,17 @@ class ReflectionModel(interp: ConstantAnalysis.Instance):
 
   private def forName(nameV: Value, initialize: Option[Boolean])(using site: Site, fixed: Fixed): Value =
     val r = ref(nameV)
+    def forKnownName(name: String): Value = typeForName(name) match
+      case None => throwClassWithMessage(ClassNotFoundException, name)
+      case Some(t) => decide(initialize)(initialized(t))(classObject(t))
+    // the name may be one of several string literals (e.g., chosen by a condition or read from a collection)
+    val names = r.objects.toSeq.map(literal)
     if r.isDefinitelyNull then npe
     else knownString(r) match
+      case Some(name) => forKnownName(name)
+      case None if !r.unknown && r.arrays.isEmpty && r.objects.nonEmpty && names.forall(_.isDefined) =>
+        alternatives(names.flatten.distinct.map(n => () => forKnownName(n)) ++ Option.when(r.maybeNull)(() => npe))
       case None => unknownResult(ClassType.Class)
-      case Some(name) => typeForName(name) match
-        case None => throwClassWithMessage(ClassNotFoundException, name)
-        case Some(t) => decide(initialize)(initialized(t))(classObject(t))
 
   private def initialized(t: ReferenceType)(using site: Site, fixed: Fixed): Value =
     t match

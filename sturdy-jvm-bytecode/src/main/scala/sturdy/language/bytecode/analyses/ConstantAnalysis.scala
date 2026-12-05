@@ -470,6 +470,9 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
                 // with Opts.restartLoops, also the loop heads (the other jump targets)
                 case FixIn.Jump(_, _) => Opts.restartLoops
                 case _ => false
+              if Opts.joinLoops then iteration.setJoinedPush:
+                case FixIn.Jump(pc, _) => pc != 0 && !Opts.restartLoops
+                case _ => false
               iteration }
           )
         )

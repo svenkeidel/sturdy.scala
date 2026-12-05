@@ -132,6 +132,14 @@ then has at most one frame on the stack, whose in-state grows like the in-state 
 algorithm, and the number of restarts is bounded by the height of the in-states. `Iter.solve_sound` holds for every
 restart rule, and `Iter.solve_isSome` still holds since restarts only target frames on the stack (`grow_live`).
 
+**Loop heads** (`Opts.restartLoops`, `Opts.joinLoops`). Loop heads are fixpoint nodes keyed by their in-state too, so
+a loop whose in-state changes in an iteration unfolds as well. The restart rule may choose the active frame of the
+same loop head (`Opts.restartLoops`: the `Restart` rule chooses any frame on the stack). Alternatively, the stack
+widening `StackWidening.joinActive` (`Opts.joinLoops`) widens a request of a loop head with the in-state of the active
+frame of that loop head (`a ≤ join t a`): a covered request is a recurrent call of that frame, otherwise a new frame
+with the joined in-state is pushed, keeping the frames above the active one. Both are instances of the rules above,
+so `Iter.solve_sound` covers them.
+
 * **`Iter.solve_sound`**, **`Iter.run_sound`**: for *every* iteration strategy, stack widening operator, restart
   rule, widening operator for the cache and stability rule that only marks frames stable that do not depend on recurrent calls
   below them (`Stability.ok`), if the algorithm returns a result, it over-approximates the collecting semantics of the initial call. The proof

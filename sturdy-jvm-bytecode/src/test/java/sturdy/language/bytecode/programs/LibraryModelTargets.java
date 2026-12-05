@@ -996,6 +996,20 @@ public class LibraryModelTargets {
         return TestDatatypeFactory.last.value() * 10 + (f instanceof TestDatatypeFactory ? 1 : 0);
     }
 
+    // Class.forName with a name that is one of several string literals
+    public static class ForNameBase { public ForNameBase() { } public int value() { return 0; } }
+    public static final class ForNameA extends ForNameBase { public ForNameA() { } @Override public int value() { return 1; } }
+    public static final class ForNameB extends ForNameBase { public ForNameB() { } @Override public int value() { return 2; } }
+
+    public static int forNameOfSeveralLiterals() throws Exception {
+        String[] names = { "sturdy.language.bytecode.programs.LibraryModelTargets$ForNameA",
+                           "sturdy.language.bytecode.programs.LibraryModelTargets$ForNameB" };
+        int sum = 0;
+        for (String n : names)
+            sum = sum * 10 + ((ForNameBase) Class.forName(n).getDeclaredConstructor().newInstance()).value();
+        return sum;
+    }
+
     // the system property of the factory takes precedence over the providers in META-INF/services
     public static final class PropertyDatatypeFactory extends TestDatatypeFactory {
         static Item last;

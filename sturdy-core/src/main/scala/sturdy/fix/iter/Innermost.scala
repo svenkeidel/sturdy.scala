@@ -51,6 +51,12 @@ final class Innermost[Dom, Codom, Ctx]
     case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.restartable = p
     case _ => throw IllegalStateException("restarts of frames need StackedStates")
 
+  /** With `Opts.joinLoops`: the nodes whose requests are widened with the in-state of their active frame (see
+   * `StackedStates.joinedPush`). */
+  def setJoinedPush(p: Dom => Boolean): Unit = stack match
+    case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.joinedPush = p
+    case _ => throw IllegalStateException("joined pushes need StackedStates")
+
   /** Runs `f` until a fixed point is reached as soon as something is looping. */
   override def apply(f: Dom => Codom): Dom => Codom =
     @tailrec

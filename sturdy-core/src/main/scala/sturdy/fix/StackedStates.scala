@@ -152,6 +152,14 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   // analyzed again with the join of both in-states (PopResult.Restart). A node then has at most one active frame,
   // whose in-state grows like the in-state of a loop head.
   var restartable: Dom => Boolean = null
+  // With Opts.joinLoops (sturdy-fixpoint-lean, Iteration.lean, `StackWidening`): the nodes (e.g., loop heads) whose
+  // requests are widened with the in-state of their active frame, or null. A request that the active frame covers is
+  // a recurrent call of that frame; otherwise a new frame is pushed with the joined in-state. Unlike a restart, the
+  // frames above the active frame are kept; the in-states of the frames of a node grow along the stack, so their
+  // number is bounded by the height of the lattice.
+  var joinedPush: Dom => Boolean = null
+  private def tracked(dom: Dom): Boolean =
+    (restartable != null && restartable(dom)) || (joinedPush != null && joinedPush(dom))
   // per restartable node, its active frames (in-state and stack height), the most recent first
   private val activeByNode: mutable.HashMap[Dom, List[(state.In, Int)]] = mutable.HashMap()
   // the pending restart: the height of the frame to restart and its new in-state (restartHeight < 0: none)
@@ -231,7 +239,12 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
 
     val widenedIn0 = inStateWidening.push(dom, in).get
     // with Opts.joinedInStates, every node is computed in the widening of all in-states it was requested with
-    val widenedIn = if (sturdy.util.Opts.joinedInStates) summarizeIn(dom, widenedIn0) else widenedIn0
+    val widenedIn1 = if (sturdy.util.Opts.joinedInStates) summarizeIn(dom, widenedIn0) else widenedIn0
+    val widenedIn =
+      if (joinedPush != null && joinedPush(dom)) activeByNode.get(dom) match
+        case Some((activeIn, _) :: _) => state.joinIn[Unit](using unitJoin)(dom)(((), activeIn), ((), widenedIn1)).get._2
+        case _ => widenedIn1
+      else widenedIn1
     val stateFrame = (dom, widenedIn)
     if (storeIntermediateOutput && iterate) {
       Profiler.addData("fix_invalidate", 1)(_ + 1)
@@ -305,7 +318,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         pushDependencyStack()
         if (Fixpoint.DEBUG)
           println(s"${stackHeightIndent}PUSH $stateFrame:$currentOut")
-        if (restartable != null && restartable(dom))
+        if (tracked(dom))
           activeByNode(dom) = (widenedIn, stackHeight) :: activeByNode.getOrElse(dom, Nil)
         stackHeight += 1
         fire(FixpointControlEvent.BeginFixpoint(stateFrame))
@@ -352,7 +365,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     val frameReads = if (readTracker != null) readTracker.end() else null
 
     val newStackHeight = stackHeight - 1
-    if (restartable != null && restartable(dom)) activeByNode.get(dom) match
+    if (tracked(dom)) activeByNode.get(dom) match
       case Some(_ :: Nil) => activeByNode.remove(dom)
       case Some(_ :: rest) => activeByNode(dom) = rest
       case _ => ()
