@@ -14,6 +14,7 @@ import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.{FixIn, JvmExcept}
 import sturdy.values.{Join, Topped, given}
+import sturdy.{IsSound, Soundness}
 
 import java.io.File
 import java.net.URL
@@ -328,29 +329,35 @@ object NjrTests:
   def inGamma[A](c: A, a: Topped[A], same: (A, A) => Boolean = (x: A, y: A) => x == y): Boolean =
     InstructionSoundness.inGamma(c, a, same)
 
-  // whether the concrete value is in the concretization of the abstract value
-  def contains(interp: ConcreteInterpreter.Instance, c: CValue, a: AValue): Boolean = (c, a) match
-    case (_, AValue.TopValue) => true
-    case (CValue.Int32(i), AValue.Int32(t)) => inGamma(i, t)
-    case (CValue.Int64(l), AValue.Int64(t)) => inGamma(l, t)
-    case (CValue.Float32(f), AValue.Float32(t)) => inGamma(f, t, InstructionSoundness.sameFloat)
-    case (CValue.Float64(d), AValue.Float64(t)) => inGamma(d, t, InstructionSoundness.sameDouble)
-    case (CValue.Void, AValue.Void) => true
-    case (CValue.ReferenceValue(r), AValue.ReferenceValue(ar)) => ar.unknown || (r match
-      case ConcreteInterpreter.RefValue.Null => ar.maybeNull
-      case ConcreteInterpreter.RefValue.Object((site, _), cls, _) =>
-        ar.objects.exists(o => (o.cls.thisType == cls.thisType && (o.oid.addrs.contains(Addr.Object(site)) ||
-          o.oid.addrs.exists:
-            case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
-            case _ => false)) ||
-          // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels)
-          (ConstantAnalysis.isLibraryView(o) && interp.project.classHierarchy.isSubtypeOf(cls.thisType, o.cls.thisType)))
-      case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
-        ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||
-          arr.aid.addrs.exists:
-            case Addr.Array(abstractSite) => isModeledLibraryAllocation(interp, site, abstractSite)
-            case _ => false)))
-    case _ => false
+  // whether the concrete value is in the concretization of the abstract value; the concrete interpreter instance is
+  // needed to inspect concrete objects whose abstract allocation site differs from the concrete one (see describesObject)
+  given valueSoundness(using interp: ConcreteInterpreter.Instance): Soundness[CValue, AValue] with
+    override def isSound(c: CValue, a: AValue): IsSound = (c, a) match
+      case (_, AValue.TopValue) => IsSound.Sound
+      case (CValue.Int32(i), AValue.Int32(t)) => IsSound(inGamma(i, t), s"int $i is not described by $t")
+      case (CValue.Int64(l), AValue.Int64(t)) => IsSound(inGamma(l, t), s"long $l is not described by $t")
+      case (CValue.Float32(f), AValue.Float32(t)) => IsSound(inGamma(f, t, InstructionSoundness.sameFloat), s"float $f is not described by $t")
+      case (CValue.Float64(d), AValue.Float64(t)) => IsSound(inGamma(d, t, InstructionSoundness.sameDouble), s"double $d is not described by $t")
+      case (CValue.Void, AValue.Void) => IsSound.Sound
+      case (CValue.ReferenceValue(r), AValue.ReferenceValue(ar)) =>
+        if ar.unknown then IsSound.Sound
+        else r match
+          case ConcreteInterpreter.RefValue.Null => IsSound(ar.maybeNull, "null is not described by a reference that is never null")
+          case ConcreteInterpreter.RefValue.Object((site, _), cls, _) =>
+            IsSound(ar.objects.exists(o => (o.cls.thisType == cls.thisType && (o.oid.addrs.contains(Addr.Object(site)) ||
+              o.oid.addrs.exists:
+                case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
+                case _ => false)) ||
+              // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels)
+              (ConstantAnalysis.isLibraryView(o) && interp.project.classHierarchy.isSubtypeOf(cls.thisType, o.cls.thisType))),
+              s"no abstract object describes the object of class ${cls.thisType.toJava} allocated at $site")
+          case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
+            IsSound(ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||
+              arr.aid.addrs.exists:
+                case Addr.Array(abstractSite) => isModeledLibraryAllocation(interp, site, abstractSite)
+                case _ => false)),
+              s"no abstract array describes the array ${arrayType.toJava}[$size] allocated at $site")
+      case _ => IsSound.NotSound(s"$c and $a are values of different kinds")
 
   // whether the abstract allocation site of an object (of the same class) describes a concrete object allocated at
   // another site. The analysis allocates some objects at sites that identify what they represent:
@@ -486,6 +493,7 @@ object NjrTests:
       case ViolationKind.Outcome => "outcome"
 
   class CheckingInterpreter(proj: Project[URL], analysis: RecordingAnalysis) extends ConcreteInterpreter.Instance(proj, Map()):
+    private given Soundness[CValue, AValue] = valueSoundness(using this)
     // the number of library methods on the call stack
     private var libraryFrames = 0
     // the number of calls of application methods by library methods
@@ -575,10 +583,10 @@ object NjrTests:
             violation(ViolationKind.StackHeight, inst, mth, pc, s"concrete stack height ${operands.size}, abstract ${a.stack.size}")
           else
             operands.lazyZip(a.stack).zipWithIndex.foreach:
-              case ((c, av), i) => if !contains(this, c, av) then
+              case ((c, av), i) => if Soundness.isSound(c, av).isNotSound then
                 violation(ViolationKind.Operand(i), inst, mth, pc, s"operand $i: concrete ${showConcrete(this, c)}, abstract ${showAbstract(av)}")
             locals.lazyZip(a.locals).zipWithIndex.foreach:
-              case ((c, av), i) => if !contains(this, c, av) then
+              case ((c, av), i) => if Soundness.isSound(c, av).isNotSound then
                 violation(ViolationKind.Local(i), inst, mth, pc, s"local $i: concrete ${showConcrete(this, c)}, abstract ${showAbstract(av)}")
 
   enum ConcreteOutcome:

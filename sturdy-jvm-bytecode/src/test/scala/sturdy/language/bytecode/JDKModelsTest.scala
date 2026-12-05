@@ -62,7 +62,9 @@ class JDKModelsTest extends AnyFunSuite:
         assert(interp.checkedExecutions > 0)
         abstractResult match
           case None => fail(s"the concrete interpreter returns $concrete, but the analysis determines that the method never returns")
-          case Some(r) => assert(NjrTests.contains(interp, concrete, r), s"the concrete interpreter returns $concrete, the analysis $r")
+          case Some(r) =>
+            val sound = NjrTests.valueSoundness(using interp).isSound(concrete, r)
+            assert(sound.isSound, s"the concrete interpreter returns $concrete, the analysis $r: $sound")
         info(s"concrete: $concrete, abstract: $abstractResult")
 
   // the dispatch is shared: each JDK method has at most one operation, and each method of an interface names a method
