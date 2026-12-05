@@ -624,7 +624,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
-      reflection.invoke(mth, args).orElse(models.invoke(mth, args)).orElse(libraryModel(mth, args))
+      // template methods on objects of the program are analyzed (see templateClasses), even if a model exists
+      reflection.invoke(mth, args)
+        .orElse(if isTemplateMethod(mth, args) then None else models.invoke(mth, args))
+        .orElse(libraryModel(mth, args))
 
     // models of the reflection API and of boxing
     private lazy val reflection = ReflectionModel(this)
@@ -658,7 +661,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       "java/util/AbstractQueue", "java/util/AbstractMap", "java/util/Collection", "java/util/List", "java/util/Set",
       "java/util/Queue", "java/util/Deque", "java/util/Map", "java/lang/Iterable", "java/util/Iterator",
       "java/util/Enumeration", "java/io/InputStream", "java/io/OutputStream", "java/io/Reader", "java/io/Writer",
-      "java/lang/Number")
+      "java/lang/Number",
+      // the convenience methods of the JAXP parsers (parse(InputStream), parse(File, DefaultHandler), ...) call the
+      // abstract methods that the parser of the program implements (e.g., xerces' DocumentBuilderImpl)
+      "javax/xml/parsers/DocumentBuilder", "javax/xml/parsers/SAXParser")
 
     private def isTemplateMethod(mth: Method, args: Seq[Value]): Boolean =
       !mth.isStatic && !mth.isNative && mth.body.isDefined && templateClasses.contains(mth.classFile.thisType.fqn) && (args.head match

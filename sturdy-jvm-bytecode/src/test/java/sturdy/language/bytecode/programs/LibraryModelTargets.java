@@ -996,6 +996,25 @@ public class LibraryModelTargets {
         return TestDatatypeFactory.last.value() * 10 + (f instanceof TestDatatypeFactory ? 1 : 0);
     }
 
+    // a DocumentBuilder of the program: DocumentBuilder.parse(InputStream) calls its parse(InputSource)
+    public static final class TestDocumentBuilder extends javax.xml.parsers.DocumentBuilder {
+        static Item last;
+        public TestDocumentBuilder() { }
+        @Override public org.w3c.dom.Document parse(org.xml.sax.InputSource is) { last = new Item(is.getByteStream() != null ? 5 : 6); return null; }
+        @Override public boolean isNamespaceAware() { return false; }
+        @Override public boolean isValidating() { return false; }
+        @Override public void setEntityResolver(org.xml.sax.EntityResolver er) { }
+        @Override public void setErrorHandler(org.xml.sax.ErrorHandler eh) { }
+        @Override public org.w3c.dom.Document newDocument() { return null; }
+        @Override public org.w3c.dom.DOMImplementation getDOMImplementation() { return null; }
+    }
+
+    public static int programDocumentBuilderParse() throws Exception {
+        javax.xml.parsers.DocumentBuilder b = new TestDocumentBuilder();
+        b.parse(new java.io.ByteArrayInputStream(new byte[] { 60, 97, 47, 62 }));
+        return TestDocumentBuilder.last.value();
+    }
+
     // Class.forName with a name that is one of several string literals
     public static class ForNameBase { public ForNameBase() { } public int value() { return 0; } }
     public static final class ForNameA extends ForNameBase { public ForNameA() { } @Override public int value() { return 1; } }
