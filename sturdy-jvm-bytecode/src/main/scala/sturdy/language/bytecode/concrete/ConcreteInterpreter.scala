@@ -244,6 +244,14 @@ object ConcreteInterpreter extends Interpreter:
     // system properties of the program in addition to the ones copied from the host (ConcreteJDKModels), e.g. the
     // -D options of its command line; set before the program runs
     val extraSystemProperties: scala.collection.mutable.Map[String, String] = scala.collection.mutable.LinkedHashMap()
+    // the file system of the program (ConcreteFileSystemRoot): the program reads and writes the files in the directory
+    // fileSystemRoot of the host (None: a new temporary directory, deleted when the JVM exits), its working directory
+    // (the system property user.dir) is workingDirectory in the root, and it reads the directories
+    // readOnlyHostDirectories of the host at their own paths; set before the program runs
+    var fileSystemRoot: Option[java.nio.file.Path] = None
+    var workingDirectory: String = "/"
+    val readOnlyHostDirectories: scala.collection.mutable.Buffer[java.nio.file.Path] =
+      scala.collection.mutable.ListBuffer(java.nio.file.Paths.get(System.getProperty("java.home")))
 
     val newFrameData: FrameData = 0
     val args: List[Value] = List()

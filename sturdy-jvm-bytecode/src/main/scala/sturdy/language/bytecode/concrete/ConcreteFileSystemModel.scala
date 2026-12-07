@@ -15,8 +15,9 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
 // The natives of the file system for the concrete interpreter (the concrete instance of generic.FileSystemModels):
-// the file system is the one of the JVM that runs the interpreter, whose working directory is the one of the program
-// (the system property user.dir is copied from it).
+// the program reads and writes the files in a root directory of the host, by default a temporary directory, and reads
+// the read-only directories of the host (java.home) at their own paths (root, see ConcreteFileSystemRoot). The natives
+// get and return the paths of the program; the files of their file descriptors have paths of the host.
 //
 // The interpreter has its own table of file descriptors, which map to channels of the host (FileChannel), or to the
 // parent's ends of the pipes to the child processes (host streams, see ConcreteProcessModel). The file
@@ -35,6 +36,13 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   private given sturdy.effect.failure.Failure = natives.interp.failure
 
   private def memory = natives.unsafe
+
+  // the file system of the program, configured by the interpreter (see ConcreteInterpreter.Instance)
+  lazy val root: ConcreteFileSystemRoot =
+    val i = natives.interp
+    def property(name: String) = i.extraSystemProperties.get(name).orElse(Option(System.getProperty(name)))
+    ConcreteFileSystemRoot(i.fileSystemRoot, i.workingDirectory, i.readOnlyHostDirectories.toSeq,
+      Seq("java.io.tmpdir", "user.home").flatMap(property))
 
   // -------------------------------------------------------------------------------------------------------------
   // file descriptors
@@ -142,13 +150,14 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   private val EISDIR = 21
   private val EINVAL = 22
   private val ENOTEMPTY = 39
+  private val EROFS = 30
   private val ELOOP = 40
 
   private val messages = Map(
     1 -> "Operation not permitted", ENOENT -> "No such file or directory", EIO -> "Input/output error",
     EBADF -> "Bad file descriptor", EACCES -> "Permission denied", EEXIST -> "File exists", 18 -> "Invalid cross-device link",
     ENOTDIR -> "Not a directory", EISDIR -> "Is a directory", EINVAL -> "Invalid argument", 28 -> "No space left on device",
-    30 -> "Read-only file system", 36 -> "File name too long", ENOTEMPTY -> "Directory not empty",
+    EROFS -> "Read-only file system", 36 -> "File name too long", ENOTEMPTY -> "Directory not empty",
     ELOOP -> "Too many levels of symbolic links")
 
   private def errnoOf(e: Throwable): Int = e match
@@ -175,13 +184,24 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   private def syscall[A](body: => A)(using Site, Fixed): A =
     try body catch case e: IOException => throwUnixException(errnoOf(e))
 
-  // the path at the address of a NUL-terminated string
-  private def pathAt(address: Value): Path =
-    Paths.get(String(memory.readCString(address.asInt64), StandardCharsets.UTF_8))
+  // the path of the host of the path of the program at the address of a NUL-terminated string
+  private def pathAt(address: Value): Path = root.host(stringAt(address))
+
+  private def stringAt(address: Value): String = String(memory.readCString(address.asInt64), StandardCharsets.UTF_8)
+
+  // the path of the host of a file whose directory entry or attributes the system call changes: EROFS outside of the
+  // root
+  private def writablePathAt(address: Value)(using Site, Fixed): Path =
+    val p = pathAt(address)
+    if !root.changeable(p) then throwUnixException(EROFS)
+    p
 
   private def bytes(b: Array[Byte])(using Site): Value = newArray(ByteType, b.toSeq.map(x => Value.Int32(x)))
 
   private def pathBytes(p: Path)(using Site): Value = bytes(p.toString.getBytes(StandardCharsets.UTF_8))
+
+  // the path of the program of a path of the host
+  private def programPathBytes(p: Path)(using Site): Value = pathBytes(root.program(p))
 
   // -------------------------------------------------------------------------------------------------------------
   // java.io.UnixFileSystem
@@ -190,12 +210,16 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
 
   private def hostFile(file: Value)(using Site): java.io.File =
     if isNull(file) then throwNPE
-    java.io.File(hostString(readField(file, FieldIdent(FileClass, "path", ClassType.String))))
+    root.host(hostString(readField(file, FieldIdent(FileClass, "path", ClassType.String)))).toFile
+
+  // the file of the host, if the program may change its directory entry or attributes (it is in the root)
+  private def writableFile(file: Value)(using Site): Option[java.io.File] =
+    Some(hostFile(file)).filter(f => root.changeable(f.toPath))
 
   override def unixFileSystemInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   override def unixFileSystemCanonicalize0(fs: Value, path: Value)(using site: Site, fixed: Fixed): Option[Value] =
     if isNull(path) then throwNPE
-    Some(newString(hostIO(java.io.File(hostString(path)).getCanonicalPath)))
+    Some(newString(root.program(Paths.get(hostIO(root.host(hostString(path)).toFile.getCanonicalPath))).toString))
   override def unixFileSystemGetBooleanAttributes0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val f = hostFile(file)
     // BA_EXISTS, BA_REGULAR, BA_DIRECTORY (UnixFileSystem computes BA_HIDDEN from the name)
@@ -204,7 +228,7 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
     val f = hostFile(file)
     Some(bool(int(access) match
       case 0x04 => f.canRead
-      case 0x02 => f.canWrite
+      case 0x02 => f.canWrite && root.writable(f.toPath)
       case 0x01 => f.canExecute
       case _ => f.exists))
   override def unixFileSystemGetLastModifiedTime0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -212,28 +236,29 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   override def unixFileSystemGetLength0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(Value.Int64(hostFile(file).length))
   override def unixFileSystemSetPermission0(fs: Value, file: Value, access: Value, enable: Value, ownerOnly: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    val f = hostFile(file)
     val (on, owner) = (int(enable) != 0, int(ownerOnly) != 0)
-    Some(bool(int(access) match
+    Some(bool(writableFile(file).exists(f => int(access) match
       case 0x04 => f.setReadable(on, owner)
       case 0x02 => f.setWritable(on, owner)
       case 0x01 => f.setExecutable(on, owner)
-      case _ => false))
+      case _ => false)))
   override def unixFileSystemCreateFileExclusively0(fs: Value, path: Value)(using site: Site, fixed: Fixed): Option[Value] =
     if isNull(path) then throwNPE
-    Some(bool(hostIO(java.io.File(hostString(path)).createNewFile)))
+    val p = root.host(hostString(path))
+    if !root.changeable(p) then throwIOException(messages(EROFS))
+    Some(bool(hostIO(p.toFile.createNewFile)))
   override def unixFileSystemDelete0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(bool(hostFile(file).delete))
+    Some(bool(writableFile(file).exists(_.delete)))
   override def unixFileSystemList0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(Option(hostFile(file).list).map(names => newArray(ClassType.String, names.toSeq.map(newString(_)))).getOrElse(nullValue))
   override def unixFileSystemCreateDirectory0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(bool(hostFile(file).mkdir))
+    Some(bool(writableFile(file).exists(_.mkdir)))
   override def unixFileSystemRename0(fs: Value, from: Value, to: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(bool(hostFile(from).renameTo(hostFile(to))))
+    Some(bool(writableFile(from).zip(writableFile(to)).exists(_.renameTo(_))))
   override def unixFileSystemSetLastModifiedTime0(fs: Value, file: Value, time: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(bool(hostFile(file).setLastModified(time.asInt64)))
+    Some(bool(writableFile(file).exists(_.setLastModified(time.asInt64))))
   override def unixFileSystemSetReadOnly0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(bool(hostFile(file).setReadOnly))
+    Some(bool(writableFile(file).exists(_.setReadOnly)))
   override def unixFileSystemGetSpace0(fs: Value, file: Value, t: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val f = hostFile(file)
     // SPACE_TOTAL, SPACE_FREE, SPACE_USABLE
@@ -267,9 +292,10 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   private def openStream(stream: Value, cls: ClassType, name: Value, options: Seq[OpenOption], append: Boolean)(using Site): Option[Value] =
     if isNull(name) then throwNPE
     val path = hostString(name)
-    val p = Paths.get(path)
+    val p = root.host(path)
     val reason =
       if Files.isDirectory(p) then Some(EISDIR)
+      else if options.contains(StandardOpenOption.WRITE) && !root.writable(p) then Some(EROFS)
       else
         try
           val fd = register(OpenFile(p, FileChannel.open(p, options*), append))
@@ -433,7 +459,7 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   private def checkFd(fd: Int)(using Site, Fixed): OpenFile = files.getOrElse(fd, throwUnixException(EBADF))
 
   override def unixInit()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(0))
-  override def unixGetcwd()(using site: Site, fixed: Fixed): Option[Value] = Some(pathBytes(Paths.get("").toAbsolutePath))
+  override def unixGetcwd()(using site: Site, fixed: Fixed): Option[Value] = Some(pathBytes(root.cwd))
   override def unixStrerror(errno: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(bytes(messages.getOrElse(int(errno), s"Unknown error ${int(errno)}").getBytes(StandardCharsets.UTF_8)))
   override def unixStat0(path: Value, attrs: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -452,11 +478,14 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
     val mode = int(amode)
     val ok = Files.exists(p) && ((mode & 4) == 0 || Files.isReadable(p)) && ((mode & 2) == 0 || Files.isWritable(p)) &&
       ((mode & 1) == 0 || Files.isExecutable(p))
-    Some(Value.Int32(if ok then 0 else if Files.exists(p) then EACCES else ENOENT))
+    Some(Value.Int32(
+      if !Files.exists(p) then ENOENT
+      else if (mode & 2) != 0 && !root.writable(p) then EROFS
+      else if ok then 0 else EACCES))
   override def unixRealpath0(path: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(pathBytes(syscall(pathAt(path).toRealPath())))
+    Some(programPathBytes(syscall(pathAt(path).toRealPath())))
   override def unixReadlink0(path: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(pathBytes(syscall(Files.readSymbolicLink(pathAt(path)))))
+    Some(pathBytes(root.programTarget(syscall(Files.readSymbolicLink(pathAt(path))))))
   // the flags of open(2) on Linux
   override def unixOpen0(path: Value, flags: Value, mode: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val p = pathAt(path)
@@ -475,6 +504,8 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
       Option.when((f & 0x101000) == 0x1000)(StandardOpenOption.DSYNC)
     if (f & 0x10000) != 0 && !Files.isDirectory(p) then throwUnixException(if Files.exists(p) then ENOTDIR else ENOENT)
     if access != 0 && Files.isDirectory(p) then throwUnixException(EISDIR)
+    // O_TRUNC, and O_CREAT of a file that does not exist, change the file system
+    if (access != 0 || (f & 0x200) != 0 || ((f & 0x40) != 0 && !Files.exists(p))) && !root.writable(p) then throwUnixException(EROFS)
     Some(Value.Int32(register(OpenFile(p, syscall(FileChannel.open(p, options*)), append))))
   override def unixClose0(fd: Value)(using site: Site, fixed: Fixed): Option[Value] =
     if int(fd) >= 3 then
@@ -490,36 +521,37 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   override def unixWrite0(fd: Value, address: Value, n: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(Value.Int32(syscall(writeBytes(int(fd), memory.readMemory(address.asInt64, int(n))))))
   override def unixMkdir0(path: Value, mode: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    syscall(Files.createDirectory(pathAt(path)))
+    syscall(Files.createDirectory(writablePathAt(path)))
     Some(void)
   override def unixRmdir0(path: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    val p = pathAt(path)
+    val p = writablePathAt(path)
     if Files.exists(p, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) then throwUnixException(ENOTDIR)
     syscall(Files.delete(p))
     Some(void)
   override def unixUnlink0(path: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    val p = pathAt(path)
+    val p = writablePathAt(path)
     if Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) then throwUnixException(EISDIR)
     syscall(Files.delete(p))
     Some(void)
   override def unixRename0(from: Value, to: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    syscall(Files.move(pathAt(from), pathAt(to), StandardCopyOption.ATOMIC_MOVE))
+    syscall(Files.move(writablePathAt(from), writablePathAt(to), StandardCopyOption.ATOMIC_MOVE))
     Some(void)
   override def unixLink0(existing: Value, newFile: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    syscall(Files.createLink(pathAt(newFile), pathAt(existing)))
+    // a hard link to a file outside of the root would make it writable
+    syscall(Files.createLink(writablePathAt(newFile), writablePathAt(existing)))
     Some(void)
   override def unixSymlink0(target: Value, link: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    syscall(Files.createSymbolicLink(pathAt(link), pathAt(target)))
+    syscall(Files.createSymbolicLink(writablePathAt(link), root.hostTarget(stringAt(target))))
     Some(void)
   override def unixChmod0(path: Value, mode: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val bits = Seq(PosixFilePermission.OTHERS_EXECUTE, PosixFilePermission.OTHERS_WRITE, PosixFilePermission.OTHERS_READ,
       PosixFilePermission.GROUP_EXECUTE, PosixFilePermission.GROUP_WRITE, PosixFilePermission.GROUP_READ,
       PosixFilePermission.OWNER_EXECUTE, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_READ)
-    syscall(Files.setPosixFilePermissions(pathAt(path), bits.zipWithIndex.collect { case (perm, i) if (int(mode) & (1 << i)) != 0 => perm }.toSet.asJava))
+    syscall(Files.setPosixFilePermissions(writablePathAt(path), bits.zipWithIndex.collect { case (perm, i) if (int(mode) & (1 << i)) != 0 => perm }.toSet.asJava))
     Some(void)
   // the times are in microseconds
   override def unixUtimes0(path: Value, atime: Value, mtime: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    val p = pathAt(path)
+    val p = writablePathAt(path)
     syscall:
       Files.setAttribute(p, "lastAccessTime", FileTime.from(atime.asInt64, java.util.concurrent.TimeUnit.MICROSECONDS))
       Files.setAttribute(p, "lastModifiedTime", FileTime.from(mtime.asInt64, java.util.concurrent.TimeUnit.MICROSECONDS))
