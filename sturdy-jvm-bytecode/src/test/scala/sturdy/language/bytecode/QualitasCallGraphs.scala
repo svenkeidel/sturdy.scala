@@ -88,7 +88,7 @@ object QualitasCallGraphs:
 
   // records the invocations of the analysis. With Opts.cacheAcrossRounds, the final round does not recompute the
   // reused cache entries, so the edges are recorded per computation of a fixpoint node and joined per cache entry;
-  // the edges of removed cache entries are removed (as the abstract states in NjrTests.RecordingAnalysis).
+  // the edges of removed cache entries are removed (as the abstract states in RecordingAnalysis).
   class CallGraphAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, ConstantAnalysis.Value] = Map())
     extends ConstantAnalysis.Instance(proj, initStore, globalHeap = true):
     private val logging = sturdy.util.Opts.cacheAcrossRounds

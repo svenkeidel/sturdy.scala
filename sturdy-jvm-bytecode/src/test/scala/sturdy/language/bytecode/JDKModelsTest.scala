@@ -14,7 +14,7 @@ import sturdy.language.bytecode.generic.JvmExcept
 // of the interface (the operation of the analysis approximates the one of the concrete interpreter). The targets are the public static methods of programs/JDKModelTargets.java; each stores objects of the
 // program in a library data structure, gets them back and calls a method of the program on them.
 //
-// For each target, the test checks (with the instrumented interpreters of NjrTests) that
+// For each target, the test checks (with the instrumented interpreters RecordingAnalysis and CheckingInterpreter) that
 //   - the analysis evaluated every instruction that the concrete interpreter executes, in an abstract state that
 //     describes the concrete state (operand stack and local variables, with objects identified by allocation site),
 //     including the methods of the program that the library calls (hashCode, equals, compareTo, compare),
@@ -36,20 +36,20 @@ class JDKModelsTest extends AnyFunSuite:
   import JDKModelTargets.*
 
   // the analysis of the target, with a global heap in rounds (the instance of the final round) or without
-  def analyze(m: Method, global: Boolean): (NjrTests.RecordingAnalysis, Option[ConstantAnalysis.Value]) =
-    def run(analysis: NjrTests.RecordingAnalysis) = try Some(analysis.invokeExternal(m)) catch case AbstractSturdyException => None
+  def analyze(m: Method, global: Boolean): (RecordingAnalysis, Option[ConstantAnalysis.Value]) =
+    def run(analysis: RecordingAnalysis) = try Some(analysis.invokeExternal(m)) catch case AbstractSturdyException => None
     if global then
-      val rounds = ConstantAnalysis.inRounds(heap => NjrTests.RecordingAnalysis(project, heap, globalHeap = true))(run)
+      val rounds = ConstantAnalysis.inRounds(heap => RecordingAnalysis(project, heap, globalHeap = true))(run)
       (rounds.instance, rounds.result)
     else
-      val analysis = NjrTests.RecordingAnalysis(project, globalHeap = false)
+      val analysis = RecordingAnalysis(project, globalHeap = false)
       (analysis, run(analysis))
 
   for m <- targets; global <- Seq(false, true) do
     test(s"library model is sound for ${m.name}${if global then "" else " with a flow-sensitive heap"}"):
       withLargeStack:
         val (analysis, abstractResult) = analyze(m, global)
-        val interp = NjrTests.CheckingInterpreter(project, analysis)
+        val interp = CheckingInterpreter(project, analysis)
         val concrete =
           try interp.invokeExternal(m)
           catch
@@ -85,7 +85,7 @@ class JDKModelsTest extends AnyFunSuite:
       "java/lang/Class.forName0(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
       "jdk/internal/misc/Unsafe.knownObjectFieldOffset0(Ljava/lang/Class;Ljava/lang/String;)J")
     // the analysis models methods of java.lang.invoke whose bytecode the concrete interpreter executes
-    val analysisMethodHandles = sturdy.language.bytecode.analyses.ConstantMethodHandleModel(NjrTests.RecordingAnalysis(project, globalHeap = false), null, null)
+    val analysisMethodHandles = sturdy.language.bytecode.analyses.ConstantMethodHandleModel(RecordingAnalysis(project, globalHeap = false), null, null)
     for (name, i) <- interfaces :+ ("ConstantMethodHandleModel" -> analysisMethodHandles) do
       val missing = i.modeledMethods.filterNot(k => exists(k) || versionSpecific.contains(k))
       assert(missing.isEmpty, s"$name has operations for methods that are not in the JDK: ${missing.toSeq.sorted.mkString(", ")}")
