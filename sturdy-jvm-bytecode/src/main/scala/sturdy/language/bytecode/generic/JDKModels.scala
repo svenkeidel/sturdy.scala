@@ -124,6 +124,34 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def stringToUpperCase(s: V)(using Site, Fixed): Option[V] = None
   def stringToLowerCase(s: V)(using Site, Fixed): Option[V] = None
 
+  // the methods of String that compute strings or inspect their content, and String.valueOf. The concrete
+  // interpreter executes their bytecode; the constant analysis computes the prefix/suffix patterns of the strings
+  // (analyses.ConstantJDKModels).
+  def stringConcat(s: V, other: V)(using Site, Fixed): Option[V] = None
+  def stringSubstring(s: V, begin: V)(using Site, Fixed): Option[V] = None
+  def stringSubstring(s: V, begin: V, end: V)(using Site, Fixed): Option[V] = None
+  def stringToString(s: V)(using Site, Fixed): Option[V] = None
+  def stringLength(s: V)(using Site, Fixed): Option[V] = None
+  def stringIsEmpty(s: V)(using Site, Fixed): Option[V] = None
+  def stringHashCode(s: V)(using Site, Fixed): Option[V] = None
+  def stringEquals(s: V, other: V)(using Site, Fixed): Option[V] = None
+  def stringStartsWith(s: V, prefix: V)(using Site, Fixed): Option[V] = None
+  def stringEndsWith(s: V, suffix: V)(using Site, Fixed): Option[V] = None
+  // String.valueOf(Object), and String.valueOf of a primitive value of type t (boolean, char, int, long, float, double)
+  def stringValueOfObject(obj: V)(using Site, Fixed): Option[V] = None
+  def stringValueOfPrimitive(v: V, t: BaseType)(using Site, Fixed): Option[V] = None
+  // Object.toString (the name of the class, "@" and the hash code)
+  def objectToString(obj: V)(using Site, Fixed): Option[V] = None
+
+  // StringBuilder and StringBuffer: the constructors, append of strings, objects and primitive values (t is the type
+  // of the parameter), toString and length
+  def stringBuilderInit(sb: V)(using Site, Fixed): Option[V] = None
+  def stringBuilderInitCapacity(sb: V, capacity: V)(using Site, Fixed): Option[V] = None
+  def stringBuilderInitString(sb: V, s: V)(using Site, Fixed): Option[V] = None
+  def stringBuilderAppend(sb: V, v: V, t: FieldType)(using Site, Fixed): Option[V] = None
+  def stringBuilderToString(sb: V)(using Site, Fixed): Option[V] = None
+  def stringBuilderLength(sb: V)(using Site, Fixed): Option[V] = None
+
   // -------------------------------------------------------------------------------------------------------------
   // java.io.PrintStream (System.out and System.err)
 
@@ -573,6 +601,18 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/String.intern()$Str")(a => stringIntern(a(0))),
     op(s"java/lang/String.toUpperCase()$Str")(a => stringToUpperCase(a(0))),
     op(s"java/lang/String.toLowerCase()$Str")(a => stringToLowerCase(a(0))),
+    op(s"java/lang/String.concat($Str)$Str")(a => stringConcat(a(0), a(1))),
+    op(s"java/lang/String.substring(I)$Str")(a => stringSubstring(a(0), a(1))),
+    op(s"java/lang/String.substring(II)$Str")(a => stringSubstring(a(0), a(1), a(2))),
+    op(s"java/lang/String.toString()$Str")(a => stringToString(a(0))),
+    op(s"java/lang/String.length()I")(a => stringLength(a(0))),
+    op(s"java/lang/String.isEmpty()Z")(a => stringIsEmpty(a(0))),
+    op(s"java/lang/String.hashCode()I")(a => stringHashCode(a(0))),
+    op(s"java/lang/String.equals($Obj)Z")(a => stringEquals(a(0), a(1))),
+    op(s"java/lang/String.startsWith($Str)Z")(a => stringStartsWith(a(0), a(1))),
+    op(s"java/lang/String.endsWith($Str)Z")(a => stringEndsWith(a(0), a(1))),
+    op(s"java/lang/String.valueOf($Obj)$Str")(a => stringValueOfObject(a(0))),
+    op(s"java/lang/Object.toString()$Str")(a => objectToString(a(0))),
 
     op(s"java/io/PrintStream.print(Z)V")(a => printStreamPrintBoolean(a(0), a(1))),
     op(s"java/io/PrintStream.print(C)V")(a => printStreamPrintChar(a(0), a(1))),
@@ -701,6 +741,16 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"javax/xml/xpath/XPathFactory.newInstance($Str${Str}Ljava/lang/ClassLoader;)Ljavax/xml/xpath/XPathFactory;")(a => xPathFactoryNewInstance(a(0), a(1), a(2))),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader()Lorg/xml/sax/XMLReader;")(_ => xmlReaderFactoryCreateXMLReader()),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader($Str)Lorg/xml/sax/XMLReader;")(a => xmlReaderFactoryCreateXMLReader(a(0))),
+  ) ++ Seq(BooleanType, CharType, IntegerType, LongType, FloatType, DoubleType).map(t =>
+    op(s"java/lang/String.valueOf(${t.toJVMTypeName})$Str")(a => stringValueOfPrimitive(a(0), t))
+  ) ++ Seq("java/lang/StringBuilder", "java/lang/StringBuffer").flatMap(cls => Seq(
+    op(s"$cls.<init>()V")(a => stringBuilderInit(a(0))),
+    op(s"$cls.<init>(I)V")(a => stringBuilderInitCapacity(a(0), a(1))),
+    op(s"$cls.<init>($Str)V")(a => stringBuilderInitString(a(0), a(1))),
+    op(s"$cls.toString()$Str")(a => stringBuilderToString(a(0))),
+    op(s"$cls.length()I")(a => stringBuilderLength(a(0)))) ++
+    Seq[FieldType](ClassType.String, ClassType.Object, BooleanType, CharType, IntegerType, LongType, FloatType, DoubleType).map(t =>
+      op(s"$cls.append(${t.toJVMTypeName})L$cls;")(a => stringBuilderAppend(a(0), a(1), t)))
   ) ++ Seq("Z", "B", "C", "S", "I", "J", "F", "D", Obj).flatMap(t => Seq(
     op(s"java/util/Arrays.fill([$t$t)V")(a => arraysFill(a(0), a(1))),
     op(s"java/util/Arrays.fill([${t}II$t)V")(a => arraysFill(a(0), a(1), a(2), a(3)))))

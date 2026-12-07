@@ -182,7 +182,7 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
     val r = ref(v)
     if r.unknown || r.arrays.nonEmpty || r.objects.isEmpty then None
     else
-      val ss = r.objects.toSeq.map(literal)
+      val ss = r.objects.toSeq.map(exactString)
       if ss.exists(_.isEmpty) then None else Some(ss.flatten.distinct)
 
   private def onString(v: Value)(f: String => Value)(unknown: => Value)(using Site): Value =

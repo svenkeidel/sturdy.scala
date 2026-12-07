@@ -55,6 +55,8 @@ object ConstantAnalysisSoundness {
   // another site. The analysis allocates some objects at sites that identify what they represent:
   //   - all string literals with the same content at Site.StringLiteral (the concrete interpreter allocates a literal
   //     at the first ldc that loads it)
+  //   - the strings that the models of library methods compute at Site.ComputedString, whose pattern describes their
+  //     content (the concrete interpreter executes the library methods, which allocate the strings)
   //   - the class object of a type at Site.ClassObject (the concrete interpreter at the site that first needs it)
   //   - the reflective object of a class member at Site.ReflectiveMember
   //   - the cached boxes of primitive values at Site.BoxedConstant, other boxes at Site.Box(call site of valueOf)
@@ -62,6 +64,8 @@ object ConstantAnalysisSoundness {
   private def describesObject(interp: ConcreteInterpreter.Instance, c: CValue, concreteSite: Site, abstractSite: Site): Boolean =
     abstractSite match
       case Site.StringLiteral(s) => s == interp.jdkModels.hostString(c)
+      // the strings that the models of the analysis compute (ConstantJDKModels), described by their pattern
+      case Site.ComputedString(p) => try p.contains(interp.jdkModels.hostString(c)) catch case _: Exception => false
       case Site.ClassObject(t) => try interp.typeOfClassObject(c) == t catch case _: IllegalArgumentException => false
       case Site.ReflectiveMember(m) => reflectedMember(interp, c).contains(m)
       case Site.BoxedConstant(bt, v) => boxedValue(interp, c, bt).contains(v)
