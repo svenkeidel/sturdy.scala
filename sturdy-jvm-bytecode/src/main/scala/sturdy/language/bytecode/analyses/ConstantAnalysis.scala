@@ -302,6 +302,16 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   // summary only throw these)
   def declaredExceptions(m: Method): Seq[ClassType] = m.exceptionTable.toSeq.flatMap(_.exceptions)
 
+  // the access methods of VarHandle (signature polymorphic, JVM spec §2.9.3) declare no exceptions, but throw the
+  // exceptions of their access: NullPointerException, ClassCastException, IndexOutOfBoundsException (array elements
+  // and byte array views), IllegalStateException (misaligned atomic accesses of byte array views),
+  // UnsupportedOperationException (unsupported access modes)
+  def accessExceptions(declaringClass: ReferenceType, name: String)(using project: Project[URL]): Seq[ClassType] =
+    val VarHandleType = ClassType("java/lang/invoke/VarHandle")
+    val polymorphic = declaringClass == VarHandleType && project.classFile(VarHandleType).exists(_.methods.exists(m =>
+      m.name == name && m.isNative && m.isVarargs && m.parameterTypes == Seq(ArrayType(ClassType.Object))))
+    if polymorphic then Seq(ClassType("java/lang/RuntimeException")) else Seq()
+
   // the declaration of a method in an interface, its superinterfaces or Object
   def declaredMethod(cf: ClassFile, m: StaticMethodDeclaration)(using project: Project[URL]): Option[Method] =
     (Iterator(cf) ++ project.classHierarchy.allSupertypes(cf.thisType, false).iterator.flatMap(project.classFile) ++
@@ -663,7 +673,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
           case None =>
             models.writeArrayArguments(mth, args)
-            Some(unknownResult(mth.returnType, declaredExceptions(mth)))
+            Some(unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name)))
           case Some(summary) => Some(applySummary(mth, args, summary))
       else None
 
@@ -731,7 +741,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         case t => t.toJVMTypeName
       models.writeArrayArguments(declaringClass, staticMethod.name, args)
       // the method may throw the exceptions that its declaration declares
-      val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions)
+      val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions) ++
+        accessExceptions(staticMethod.declaringClass, staticMethod.name)
       unknownResult(staticMethod.descriptor.returnType, declared)(using site)
 
     // the result of a library method that the analysis does not know: an unknown value of the return type, or one of

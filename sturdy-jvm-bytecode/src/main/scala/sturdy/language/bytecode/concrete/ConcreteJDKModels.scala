@@ -174,6 +174,12 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
       writeStatic(ClassTypeValues.System, "err", ClassTypeValues.PrintStream, err)
       writeStatic(ClassTypeValues.System, "lineSeparator", ClassType.String, makeStringObj("\n"))
       writeStatic(ClassTypeValues.System, "props", PropertiesClass, systemProperties)
+    else if classType == SharedSecretsClass then
+      // the VM initializes Reference at startup, whose static initializer sets SharedSecrets.javaLangRefAccess (which
+      // SharedSecrets.getJavaLangRefAccess returns without initializing Reference, e.g., for the intern table of
+      // MethodType)
+      val reference = ClassType("java/lang/ref/Reference")
+      ensureInitialization(findMethod(reference, "get", "()Ljava/lang/Object;"))(reference)
     else if classType == UnsafeConstantsClass then
       // the VM injects the constants of the platform after the static initializer, which sets them to zero: the
       // values of HotSpot on x86-64 (8-byte addresses, 4K pages, little-endian, unaligned accesses)
@@ -334,6 +340,7 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
 
   private val PropertiesClass = ClassType("java/util/Properties")
   private val UnsafeConstantsClass = ClassType("jdk/internal/misc/UnsafeConstants")
+  private val SharedSecretsClass = ClassType("jdk/internal/access/SharedSecrets")
 
   // the system properties that are copied from the JVM that runs the interpreter
   val hostPropertyNames: Seq[String] = Seq(

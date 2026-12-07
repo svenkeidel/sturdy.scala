@@ -1559,6 +1559,34 @@ public class JDKModelTargets {
         return (now.getEpochSecond() > 1600000000L ? 1 : 0) + (now.getNano() < 1000000000 ? 10 : 0);
     }
 
+    // the var handles that the JDK creates (the byte array views of MethodHandles.byteArrayViewVarHandle and their
+    // copies with withInvokeExactBehavior), whose access methods call the implementations of the access modes
+    public static int byteArrayViews() throws java.io.IOException {
+        java.lang.invoke.VarHandle ints = java.lang.invoke.MethodHandles.byteArrayViewVarHandle(int[].class, java.nio.ByteOrder.BIG_ENDIAN);
+        java.lang.invoke.VarHandle longs = java.lang.invoke.MethodHandles.byteArrayViewVarHandle(long[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
+        java.lang.invoke.VarHandle doubles = java.lang.invoke.MethodHandles.byteArrayViewVarHandle(double[].class, java.nio.ByteOrder.BIG_ENDIAN);
+        java.lang.invoke.VarHandle chars = java.lang.invoke.MethodHandles.byteArrayViewVarHandle(char[].class, java.nio.ByteOrder.LITTLE_ENDIAN).withInvokeExactBehavior();
+        byte[] b = new byte[16];
+        ints.set(b, 1, 0x01020304);
+        longs.set(b, 8, 0x1122334455667788L);
+        int r = (b[1] == 1 && b[4] == 4 ? 1 : 0) + ((int) ints.get(b, 1) == 0x01020304 ? 10 : 0)
+            + ((long) longs.get(b, 8) == 0x1122334455667788L && b[8] == (byte) 0x88 ? 100 : 0)
+            + ((char) chars.get(b, 2) == (char) 0x0302 ? 1000 : 0) + (chars.hasInvokeExactBehavior() ? 10000 : 0);
+        // compareAndSet and getAndAdd need aligned indices
+        boolean swapped = ints.compareAndSet(b, 4, (int) ints.get(b, 4), 7);
+        int before = (int) ints.getAndAdd(b, 4, 5);
+        doubles.set(b, 8, 2.5);
+        r += (swapped && before == 7 && (int) ints.get(b, 4) == 12 ? 100000 : 0) + ((double) doubles.get(b, 8) == 2.5 ? 1000000 : 0);
+        try { ints.get(b, 13); } catch (IndexOutOfBoundsException e) { r += 10000000; }
+        // DataOutputStream and DataInputStream use jdk.internal.util.ByteArray (views with invoke exact behavior)
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
+        out.writeInt(-5); out.writeLong(1L << 40); out.writeShort(300); out.writeDouble(0.25);
+        java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()));
+        boolean data = in.readInt() == -5 && in.readLong() == 1L << 40 && in.readShort() == 300 && in.readDouble() == 0.25;
+        return data ? r : -r;
+    }
+
     @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
     public @interface Tag {
         String value();
