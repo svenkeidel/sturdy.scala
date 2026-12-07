@@ -63,7 +63,7 @@ class JDKModelsTest extends AnyFunSuite:
         abstractResult match
           case None => fail(s"the concrete interpreter returns $concrete, but the analysis determines that the method never returns")
           case Some(r) =>
-            val sound = NjrTests.valueSoundness(using interp).isSound(concrete, r)
+            val sound = ConstantAnalysisSoundness.valueSoundness(using interp).isSound(concrete, r)
             assert(sound.isSound, s"the concrete interpreter returns $concrete, the analysis $r: $sound")
         info(s"concrete: $concrete, abstract: $abstractResult")
 

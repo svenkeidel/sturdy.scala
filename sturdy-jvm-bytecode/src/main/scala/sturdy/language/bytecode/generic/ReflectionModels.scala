@@ -31,6 +31,7 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
 
   def classForName(name: V)(using Site, Fixed): Option[V] = None
   def classForName(name: V, initialize: V, loader: V)(using Site, Fixed): Option[V] = None
+  def classForName0(name: V, initialize: V, loader: V)(using Site, Fixed): Option[V] = None
   def classForName0(name: V, initialize: V, loader: V, caller: V)(using Site, Fixed): Option[V] = None
   def classGetPrimitiveClass(name: V)(using Site, Fixed): Option[V] = None
   def classDesiredAssertionStatus0(cls: V)(using Site, Fixed): Option[V] = None
@@ -143,6 +144,7 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
 
     op(s"$Class.forName($Str)$Cls")(a => classForName(a(0))),
     op(s"$Class.forName(${Str}ZLjava/lang/ClassLoader;)$Cls")(a => classForName(a(0), a(1), a(2))),
+    op(s"$Class.forName0(${Str}ZLjava/lang/ClassLoader;)$Cls")(a => classForName0(a(0), a(1), a(2))),
     op(s"$Class.forName0(${Str}ZLjava/lang/ClassLoader;$Cls)$Cls")(a => classForName0(a(0), a(1), a(2), a(3))),
     op(s"$Class.getPrimitiveClass($Str)$Cls")(a => classGetPrimitiveClass(a(0))),
     op(s"$Class.desiredAssertionStatus0($Cls)Z")(a => classDesiredAssertionStatus0(a(0))),

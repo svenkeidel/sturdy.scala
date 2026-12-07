@@ -330,6 +330,8 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
   override def objectGetClass(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(interp.classObject(typeOf(obj)))
 
   // java.lang.Class
+  override def classForName0(name: Value, initialize: Value, loader: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(forName(name, int(initialize) != 0))
   override def classForName0(name: Value, initialize: Value, loader: Value, caller: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(forName(name, int(initialize) != 0))
   override def classGetPrimitiveClass(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(interp.classObject(primitiveType(hostString(name))))

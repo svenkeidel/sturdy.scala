@@ -76,7 +76,8 @@ class ConcreteUnsafeModel(natives: ConcreteJDKModels) extends UnsafeModels[Value
     classType(cls) match
       case ct: ClassType => Some(Value.Int64(fieldOffset(ct, fieldName)))
       case t => throw UnsupportedOperationException(s"objectFieldOffset of $t")
-  override def unsafeKnownObjectFieldOffset0(cls: Value, field: Value): Option[Value] = ???
+  override def unsafeKnownObjectFieldOffset0(unsafe: Value, cls: Value, field: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    unsafeObjectFieldOffset1(unsafe,cls,field)
   override def unsafeAllocateInstance(unsafe: Value, cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     classType(cls) match
       case ct: ClassType => Some(createObject(ct))
