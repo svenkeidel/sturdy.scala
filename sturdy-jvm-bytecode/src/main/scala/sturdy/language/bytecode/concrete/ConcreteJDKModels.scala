@@ -154,8 +154,8 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     case _ => throw IllegalArgumentException(s"unknown primitive type $name")
 
   def isSubtype(sub: Type, sup: Type): Boolean = (sub, sup) match
-    case (s: ClassType, t: ReferenceType) if proxies.isProxyClass(s) =>
-      sturdy.language.bytecode.algorithms.java6.isSubtypeOf(proxies.classFile(s).get, t)
+    case (s: ClassType, t: ReferenceType) if syntheticClassFile(s).isDefined =>
+      sturdy.language.bytecode.algorithms.java6.isSubtypeOf(syntheticClassFile(s).get, t)
     case (s: ReferenceType, t: ReferenceType) => project.classHierarchy.isSubtypeOf(s, t)
     case (s, t) => s == t
 
@@ -197,13 +197,19 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   val modeledClasses: Set[String] = Set("java/lang/invoke/MethodHandles", "java/lang/invoke/MethodHandles$Lookup", "java/lang/invoke/VarHandle")
 
   lazy val proxies: ConcreteProxies = ConcreteProxies(this)
+  lazy val methodHandleModel: ConcreteMethodHandleModel = ConcreteMethodHandleModel(this)
+
+  // the class files that the interpreter creates: of proxy classes and of lambdas (LambdaMetafactory)
+  def syntheticClassFile(t: ClassType): Option[ClassFile] = proxies.classFile(t).orElse(methodHandleModel.lambdaClassFile(t))
 
 
-  // the operations of the interfaces generic.JDKModels, ReflectionModels, UnsafeModels, VarHandleModels and
-  // FileSystemModels, which cover disjoint sets of methods
+  // the operations of the interfaces generic.JDKModels, ReflectionModels, UnsafeModels, VarHandleModels,
+  // FileSystemModels and MethodHandleModels, which cover disjoint sets of methods, after the methods of the
+  // synthetic classes
   override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
-    proxies.invokeProxyMethod(mth, args).orElse(super.invoke(mth, args)).orElse(reflection.invoke(mth, args)).orElse(unsafe.invoke(mth, args)).orElse(varHandles.invoke(mth, args))
-      .orElse(fileSystem.invoke(mth, args))
+    proxies.invokeProxyMethod(mth, args).orElse(methodHandleModel.invokeLambdaMethod(mth, args))
+      .orElse(super.invoke(mth, args)).orElse(reflection.invoke(mth, args)).orElse(unsafe.invoke(mth, args)).orElse(varHandles.invoke(mth, args))
+      .orElse(fileSystem.invoke(mth, args)).orElse(methodHandleModel.invoke(mth, args))
 
   // System.out.print*/println* write to the output buffers of the interpreter, other print streams execute their
   // bytecode
@@ -257,7 +263,7 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   def classType(v: Value): Type = typeOfClassObject(v)
 
   def classFileOf(t: Type): Option[ClassFile] = t match
-    case ct: ClassType => project.classFile(ct).orElse(proxies.classFile(ct))
+    case ct: ClassType => project.classFile(ct).orElse(syntheticClassFile(ct))
     case _ => None
 
   private val wrapperTypes: Map[BaseType, ClassType] = Map(
@@ -277,28 +283,6 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
       if isNull(v) then throwNPE
       readField(v, FieldIdent(wrapperTypes(bt), "value", bt))
     case _ => v
-
-  private def invokeMethodHandle(handleObj: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Value =
-    val handle = ref(handleObj) match
-      case RefValue.Object(oid, _, _) => methodHandles.getOrElse(oid, throw UnsupportedOperationException(s"unknown method handle $handleObj"))
-      case _ => throwNPE
-    def invokeWith(mth: Method, receiver: Option[Value], params: Seq[Value]): Value =
-      val unboxed = params.zip(mth.parameterTypes).map((v, t) => unbox(t, v))
-      box(mth.returnType, interp.invoke(mth, receiver.toSeq ++ unboxed))
-    handle match
-      case GetFieldMethodHandle(cls, name, fieldType) =>
-        if isNull(args.head) then throwNPE
-        box(fieldType, readField(args.head, FieldIdent(cls, name, fieldType)))
-      case InvokeStaticMethodHandle(cls, _, name, descriptor) =>
-        val m = findMethod(cls.asClassType, name, descriptor.toJVMDescriptor)
-        ensureInitialization(m)(m.classFile.thisType)
-        invokeWith(m, None, args)
-      case h: InvokeVirtualMethodHandle =>
-        if isNull(args.head) then throwNPE
-        val resolved = findMethod(h.receiverType.asClassType, h.name, h.methodDescriptor.toJVMDescriptor)
-        val selected = sturdy.language.bytecode.algorithms.java6.selectVirtualMethod(resolved, classFileOf(typeOf(args.head).mostPreciseClassType).get)(using throwClass(site))
-        invokeWith(selected, Some(args.head), args.tail)
-      case h => throw UnsupportedOperationException(s"unsupported method handle $h")
 
   private val ThreadHolderClass = ClassType("java/lang/Thread$FieldHolder")
   private val ThreadHolder = FieldIdent(ClassTypeValues.Thread, "holder", ThreadHolderClass)
@@ -634,23 +618,23 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   private val LookupClass = ClassType("java/lang/invoke/MethodHandles$Lookup")
 
   // a Lookup object, initialized as its constructor Lookup(Class, Class, int) does
-  private def lookupObject(lookupClass: ClassType, modes: Int)(using Site): Value =
+  def lookupObject(lookupClass: ClassType, modes: Int)(using Site): Value =
     val lookup = createObject(LookupClass)
     writeField(lookup, FieldIdent(LookupClass, "lookupClass", ClassType.Class), interp.classObject(lookupClass))
     writeField(lookup, FieldIdent(LookupClass, "allowedModes", IntegerType), Value.Int32(modes))
     lookup
 
   // the static fields of the modeled classes (whose static initializers are not executed): the lookups
-  // MethodHandles.Lookup.PUBLIC_LOOKUP and IMPL_LOOKUP, which are created once
+  // MethodHandles.Lookup.PUBLIC_LOOKUP and IMPL_LOOKUP, which are created once, and $assertionsDisabled
   private val modeledStatics = mutable.Map[String, Value]()
   def staticFieldOfModeledClass(field: Field)(using site: Site): Option[Value] =
     if field.classFile.thisType != LookupClass then return None
     field.name match
       case "PUBLIC_LOOKUP" => Some(modeledStatics.getOrElseUpdate(field.name, lookupObject(ClassType.Object, LookupUnconditional)))
       case "IMPL_LOOKUP" => Some(modeledStatics.getOrElseUpdate(field.name, lookupObject(ClassType.Object, LookupTrusted)))
+      // assertions are disabled in the classes of the JDK
+      case "$assertionsDisabled" => Some(bool(true))
       case _ => None
-  override def methodHandleInvokeWithArguments(handle: Value, arguments: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(invokeMethodHandle(handle, arrayElements(arguments)))
 
   // VM internals: no CDS archive is dumped or used, lambda form invokers are not logged
   override def cdsIsDumpingClassList0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))

@@ -153,7 +153,6 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   // method handles (the var handles are in VarHandleModels)
 
   def methodHandlesLookup()(using Site, Fixed): Option[V] = None
-  def methodHandleInvokeWithArguments(handle: V, arguments: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // VM internals
@@ -598,7 +597,6 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/io/PrintStream.flush()V")(a => printStreamFlush(a(0))),
 
     op(s"java/lang/invoke/MethodHandles.lookup()Ljava/lang/invoke/MethodHandles$$Lookup;")(_ => methodHandlesLookup()),
-    op(s"java/lang/invoke/MethodHandle.invokeWithArguments([$Obj)$Obj")(a => methodHandleInvokeWithArguments(a(0), a(1))),
 
     op(s"jdk/internal/misc/CDS.isDumpingClassList0()Z")(_ => cdsIsDumpingClassList0()),
     op(s"jdk/internal/misc/CDS.getCDSConfigStatus()I")(_ => cdsGetCDSConfigStatus()),

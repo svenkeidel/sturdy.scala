@@ -399,9 +399,9 @@ object ConcreteInterpreter extends Interpreter:
         case Some(cf) => jdkModels.proxies.createInstance(cf)
         case None => super.createObject(classType)
 
-    // the classes of proxies, which are not part of the project
+    // the classes of proxies and lambdas, which are not part of the project
     override def getClassFile(classType: ClassType)(using Site): ClassFile =
-      jdkModels.proxies.classFile(classType).getOrElse(super.getClassFile(classType))
+      jdkModels.syntheticClassFile(classType).getOrElse(super.getClassFile(classType))
 
     override protected def staticFieldOfUninitializedClass(field: Field)(using Site): Value =
       jdkModels.staticFieldOfModeledClass(field).getOrElse(super.staticFieldOfUninitializedClass(field))

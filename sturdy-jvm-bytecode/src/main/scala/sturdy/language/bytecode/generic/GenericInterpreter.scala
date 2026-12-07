@@ -859,7 +859,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     createObject(ClassType.Class)
 
   // handle invoke{interface, special, virtual}, including all side effects
+  // the descriptor of the last invokevirtual, invokespecial or invokeinterface instruction, which gives the types of
+  // the arguments of signature polymorphic methods (MethodHandle.invokeExact): their models read it before they
+  // invoke other methods
+  var invokedDescriptor: MethodDescriptor = MethodDescriptor.NoArgsAndReturnVoid
+
   private def handleObjectInvocation(mth: Method)(declaringClass: ReferenceType, name: String, methodDescriptor: MethodDescriptor)(invType: InvokeType)(using site: Site)(using Fixed): Unit =
+    invokedDescriptor = methodDescriptor
     val numArgs = methodDescriptor.parametersCount
     val args = stack.popNOrAbort(numArgs)
     val obj = stack.popOrAbort()

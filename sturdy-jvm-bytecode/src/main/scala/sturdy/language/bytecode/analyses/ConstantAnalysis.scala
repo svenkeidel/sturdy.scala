@@ -305,12 +305,15 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   // the access methods of VarHandle (signature polymorphic, JVM spec §2.9.3) declare no exceptions, but throw the
   // exceptions of their access: NullPointerException, ClassCastException, IndexOutOfBoundsException (array elements
   // and byte array views), IllegalStateException (misaligned atomic accesses of byte array views),
-  // UnsupportedOperationException (unsupported access modes)
+  // UnsupportedOperationException (unsupported access modes). The invocation methods of MethodHandle (invokeExact,
+  // invoke) declare Throwable, but the invoke instructions name them with the descriptors of the call sites, which
+  // their declarations do not have.
   def accessExceptions(declaringClass: ReferenceType, name: String)(using project: Project[URL]): Seq[ClassType] =
-    val VarHandleType = ClassType("java/lang/invoke/VarHandle")
-    val polymorphic = declaringClass == VarHandleType && project.classFile(VarHandleType).exists(_.methods.exists(m =>
+    def polymorphic(cls: ClassType) = declaringClass == cls && project.classFile(cls).exists(_.methods.exists(m =>
       m.name == name && m.isNative && m.isVarargs && m.parameterTypes == Seq(ArrayType(ClassType.Object))))
-    if polymorphic then Seq(ClassType("java/lang/RuntimeException")) else Seq()
+    if polymorphic(ClassType("java/lang/invoke/VarHandle")) then Seq(ClassType("java/lang/RuntimeException"))
+    else if polymorphic(ClassType("java/lang/invoke/MethodHandle")) then Seq(ClassType.Throwable)
+    else Seq()
 
   // the declaration of a method in an interface, its superinterfaces or Object
   def declaredMethod(cf: ClassFile, m: StaticMethodDeclaration)(using project: Project[URL]): Option[Method] =

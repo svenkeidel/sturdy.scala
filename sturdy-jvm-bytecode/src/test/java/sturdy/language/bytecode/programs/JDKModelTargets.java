@@ -1585,6 +1585,64 @@ public class JDKModelTargets {
             + (missing ? 1000000 : 0);
     }
 
+    // the method handles of MethodHandles.Lookup, their invocation (invokeExact, invoke, invokeWithArguments) and
+    // adaptation (asType, bindTo, the combinators of MethodHandles), LambdaMetafactory and StringConcatFactory
+    public static int methodHandles() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        java.lang.invoke.MethodType mt = java.lang.invoke.MethodType.methodType(String.class, String.class);
+        java.lang.invoke.MethodHandle concat = lookup.findVirtual(String.class, "concat", mt);
+        int r = ((String) concat.invokeExact("a", "b")).equals("ab") ? 1 : 0;
+        java.lang.invoke.MethodHandle parse = lookup.findStatic(Integer.class, "parseInt",
+            java.lang.invoke.MethodType.methodType(int.class, String.class));
+        Object boxed = parse.invoke("42");
+        long widened = (long) parse.invoke("7");
+        r += boxed.equals(42) && widened == 7L ? 10 : 0;
+        try {
+            Object o = parse.invokeExact("1");
+        } catch (java.lang.invoke.WrongMethodTypeException e) {
+            r += 100;
+        }
+        java.lang.invoke.MethodHandle sb = lookup.findConstructor(StringBuilder.class,
+            java.lang.invoke.MethodType.methodType(void.class, String.class));
+        java.lang.invoke.MethodHandle len = lookup.findVirtual(CharSequence.class, "length",
+            java.lang.invoke.MethodType.methodType(int.class));
+        java.lang.invoke.MethodHandle sbLen = java.lang.invoke.MethodHandles.filterReturnValue(sb,
+            len.asType(java.lang.invoke.MethodType.methodType(int.class, StringBuilder.class)));
+        r += (int) sbLen.invokeExact("abc") == 3 ? 1000 : 0;
+        java.lang.invoke.MethodHandle bound = concat.bindTo("x");
+        java.lang.invoke.MethodHandle inserted = java.lang.invoke.MethodHandles.insertArguments(concat, 1, "y");
+        java.lang.invoke.MethodHandle dropped = java.lang.invoke.MethodHandles.dropArguments(bound, 0, int.class);
+        java.lang.invoke.MethodHandle swapped = java.lang.invoke.MethodHandles.permuteArguments(concat, mt.appendParameterTypes(String.class).changeParameterType(0, String.class), 1, 0);
+        r += ((String) bound.invokeExact("z")).equals("xz") && ((String) inserted.invokeExact("x")).equals("xy")
+            && ((String) dropped.invokeExact(5, "w")).equals("xw") && ((String) swapped.invokeExact("1", "2")).equals("21") ? 10000 : 0;
+        java.lang.invoke.MethodHandle safe = java.lang.invoke.MethodHandles.catchException(parse, NumberFormatException.class,
+            java.lang.invoke.MethodHandles.dropArguments(java.lang.invoke.MethodHandles.constant(int.class, -1), 0, NumberFormatException.class, String.class));
+        java.lang.invoke.MethodHandle isEmpty = lookup.findVirtual(String.class, "isEmpty", java.lang.invoke.MethodType.methodType(boolean.class));
+        java.lang.invoke.MethodHandle guarded = java.lang.invoke.MethodHandles.guardWithTest(isEmpty,
+            java.lang.invoke.MethodHandles.dropArguments(java.lang.invoke.MethodHandles.constant(int.class, 0), 0, String.class), safe);
+        r += (int) safe.invokeExact("x") == -1 && (int) guarded.invokeExact("") == 0 && (int) guarded.invokeExact("9") == 9 ? 100000 : 0;
+        java.lang.invoke.MethodHandle asList = lookup.findStatic(java.util.Arrays.class, "asList",
+            java.lang.invoke.MethodType.methodType(java.util.List.class, Object[].class));
+        Object list = asList.invoke("a", "b", "c");
+        Object spread = concat.asSpreader(Object[].class, 2).invoke(new Object[]{"p", "q"});
+        r += asList.isVarargsCollector() && list.equals(java.util.List.of("a", "b", "c")) && spread.equals("pq")
+            && concat.invokeWithArguments("m", "n").equals("mn") ? 1000000 : 0;
+        java.util.function.Function<String, Integer> length = (java.util.function.Function<String, Integer>)
+            java.lang.invoke.LambdaMetafactory.metafactory(lookup, "apply", java.lang.invoke.MethodType.methodType(java.util.function.Function.class),
+                java.lang.invoke.MethodType.methodType(Object.class, Object.class),
+                lookup.findVirtual(String.class, "length", java.lang.invoke.MethodType.methodType(int.class)),
+                java.lang.invoke.MethodType.methodType(Integer.class, String.class)).getTarget().invokeExact();
+        String joined = (String) java.lang.invoke.StringConcatFactory.makeConcatWithConstants(lookup, "concat",
+            java.lang.invoke.MethodType.methodType(String.class, int.class, String.class), "\u0001-\u0001!\u0002", ".").getTarget().invokeExact(3, "x");
+        r += length.apply("four") == 4 && joined.equals("3-x!.") ? 10000000 : 0;
+        try {
+            lookup.findVirtual(String.class, "indexOfNonWhitespace", java.lang.invoke.MethodType.methodType(int.class));
+        } catch (IllegalAccessException | NoSuchMethodException e) {
+            r += 100000000;
+        }
+        return r;
+    }
+
     // VM.getNanoTimeAdjustment (the system clock)
     public static int systemClock() {
         java.time.Instant now = java.time.Instant.now();
