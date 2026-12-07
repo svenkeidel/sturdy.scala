@@ -1,6 +1,6 @@
 package sturdy.language.bytecode.abstractions
 
-import org.opalj.br.{BaseType, ClassMember, Method, Type}
+import org.opalj.br.{ArrayType, BaseType, ClassMember, ClassType, Field, Method, MethodDescriptor, Type}
 
 // enum to represent different sites, replacing the old case classes
 enum Site:
@@ -23,8 +23,53 @@ enum Site:
   case LibraryView(kind: ViewKind, allocation: Site)
   // abstract interpreters: the instances of a service provider class that ServiceLoader creates
   case ServiceProvider(cls: org.opalj.br.ClassType)
+  // abstract interpreters (analyses.ConstantMethodHandleModel): the unique java.lang.invoke.MethodType object of a
+  // method type (MethodType interns its instances)
+  case MethodTypeObject(descriptor: MethodDescriptor)
+  // abstract interpreters: a lookup (MethodHandles.Lookup) of the lookup class with the access modes
+  case LookupObject(lookupClass: ClassType, modes: Int)
+  // abstract interpreters: a method handle of the kind and the type (None if unknown) and whether it is a varargs
+  // collector, allocated at the given site (Site.External for the handles of class members, which are shared)
+  case MethodHandleObject(kind: HandleKind, tpe: Option[MethodDescriptor], varargs: Boolean, allocation: Site)
   // not created within the program
   case External
+
+// the kinds of method handles allocated at Site.MethodHandleObject (see analyses.ConstantMethodHandleModel); the
+// handles that a handle adapts and the values that it binds are stored at synthetic fields of the handle
+enum HandleKind:
+  // a direct handle of a method or constructor (Lookup.find*, unreflect*)
+  case Invoke(method: Method, mode: HandleMode)
+  case GetField(field: Field)
+  case PutField(field: Field)
+  // insertArguments, bindTo, Lookup.bind: count values inserted at pos
+  case Insert(pos: Int, count: Int)
+  // asType and explicitCastArguments
+  case Convert(explicit: Boolean)
+  case Drop(pos: Int, count: Int)
+  case FilterReturn
+  case FilterArgs(pos: Int, count: Int)
+  case Catch(exType: ClassType)
+  case Throw(exType: ClassType)
+  case Guard
+  case Permute
+  case Fold
+  case Spread(pos: Int, count: Int, arrayType: ArrayType)
+  case Collect(pos: Int, count: Int, arrayType: ArrayType)
+  case Identity
+  case Constant
+  case Zero
+  case Invoker(exact: Boolean)
+  case ArrayGet, ArraySet, ArrayLength, ArrayNew
+  // the factory of a lambda (LambdaMetafactory): it creates the instances of the functional interface, whose method
+  // calls the implementation handle with the captured values
+  case LambdaFactory(interface: ClassType, name: String, sam: MethodDescriptor)
+  // the string concatenation of StringConcatFactory
+  case Concat
+
+enum HandleMode:
+  case Static, Virtual, Interface, Constructor
+  // invokespecial from the caller class (findSpecial, unreflectSpecial)
+  case Special(caller: ClassType)
 
 // the kinds of objects allocated at Site.LibraryView
 enum ViewKind:
@@ -40,3 +85,8 @@ enum ViewKind:
   case Entry
   // a collection with its own contents (e.g., Collections.singletonList)
   case Owned
+  // a proxy (java.lang.reflect.Proxy, see analyses.ConstantReflectionModel)
+  case Proxy
+  // an instance of a functional interface created by LambdaMetafactory (see analyses.ConstantMethodHandleModel),
+  // whose interface method (name and erased descriptor) calls the implementation handle
+  case Lambda(name: String, descriptor: MethodDescriptor)

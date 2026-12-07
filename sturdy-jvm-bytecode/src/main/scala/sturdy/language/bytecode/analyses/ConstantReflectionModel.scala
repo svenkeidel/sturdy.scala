@@ -371,6 +371,8 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
     Some(onClass(cls, BooleanType)(t => bool(t.isBaseType || t.isVoidType)))
   override def classIsEnum(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, BooleanType)(t => bool(classFile(t).exists(cf => cf.isEnumDeclaration && cf.superclassType.contains(ClassType("java/lang/Enum"))))))
+  override def reflectionGetClassAccessFlags(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, IntegerType)(t => int(classAccessFlags(t))))
   override def classGetSuperclass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ClassType.Class):
       case _: ArrayType => classObject(ClassType.Object)
@@ -553,6 +555,62 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
     Some(setField(field, obj, value, Some(as)))
 
   // -------------------------------------------------------------------------------------------------------------
+  // proxies (java.lang.reflect.Proxy): a proxy is a view (Site.LibraryView(Proxy), allocated at the call site) of class
+  // Proxy, whose field h is the invocation handler. Its interfaces are not tracked, so instanceof checks on it are only
+  // decided for Proxy and its supertypes (as for the other views). The methods of a proxy call InvocationHandler.invoke
+  // of the handler with the proxy, the Method of the interface (or of Object) and the boxed arguments (null without
+  // arguments), at the call of the method (invokeProxy).
+
+  private val ProxyClass = ClassType("java/lang/reflect/Proxy")
+  private val InvocationHandlerClass = ClassType("java/lang/reflect/InvocationHandler")
+  private val ProxyHandler = FieldIdent(ProxyClass, "h", InvocationHandlerClass)
+
+  private def isProxy(o: AbstractObject): Boolean = objectSite(o) match
+    case Some(Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.Proxy, _)) => true
+    case _ => false
+
+  override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    invokeProxy(mth, args).orElse(super.invoke(mth, args))
+
+  private def invokeProxy(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    // of the methods of Object, proxies only override hashCode, equals and toString
+    if mth.isStatic || mth.isConstructor || (mth.classFile.thisType == ClassType.Object &&
+      !Set("hashCode()I", "equals(Ljava/lang/Object;)Z", "toString()Ljava/lang/String;").contains(mth.name + mth.descriptor.toJVMDescriptor)) then return None
+    args.head match
+      case Value.ReferenceValue(r) if r.objects.nonEmpty && r.objects.forall(isProxy) && r.arrays.isEmpty && !r.unknown =>
+        val handler = r.objects.toSeq.map(readField(_, ProxyHandler)).reduce(join)
+        val params = args.tail.zip(mth.parameterTypes).map((v, t) => box(t, v))
+        val argArray = if params.isEmpty then nullValue else objectArray(ClassType.Object, params)
+        val invoke = sturdy.language.bytecode.abstractions.StaticMethodDeclaration(InvocationHandlerClass, "invoke",
+          MethodDescriptor("(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;"))
+        val result = objectOps.invokeMethod(site, sturdy.language.bytecode.abstractions.InvokeType.Interface, project.classFile(ClassType.Object).get)(
+          invoke, handler, Seq(Value.ReferenceValue(r), memberObject(mth), argArray))(interp.invokeWrapper)
+        Some(mth.returnType match
+          case VoidType => Value.Void
+          // the result is unboxed, a null result throws a NullPointerException
+          case bt: BaseType => if ref(result).mayBeNull then alternatives(Seq(() => topOf(bt), () => npe)) else topOf(bt)
+          case _ => result)
+      case _ => None
+
+  override def proxyNewProxyInstance(loader: Value, interfaces: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val h = ref(handler)
+    def proxy(): Value =
+      val p = createObject(ProxyClass)(using Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.Proxy, site))
+      ref(p).objects.foreach(writeField(_, ProxyHandler, Value.ReferenceValue(h.copy(maybeNull = false))))
+      p
+    // the interfaces may be invalid (not interfaces, duplicates), null handlers and arrays throw NullPointerExceptions
+    Some(alternatives(Seq(() => proxy(), () => iae) ++
+      Option.when(h.mayBeNull || ref(interfaces).mayBeNull)(() => npe)))
+  override def proxyIsProxyClass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, BooleanType)(t => if t.isArrayType || t.isBaseType || t.isVoidType then bool(false) else topOf(BooleanType)))
+  // the proxy class is unknown. Limitation: its instances, created by its constructor through the reflection API, are
+  // unknown objects, whose methods are not analyzed, so the analysis does not call their invocation handlers.
+  override def proxyGetProxyClass(loader: Value, interfaces: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(alternatives(Seq(() => unknownObject, () => iae) ++ Option.when(ref(interfaces).mayBeNull)(() => npe)))
+  override def proxyGetInvocationHandler(proxy: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onRef(proxy)(o => if isProxy(o) then readField(o, ProxyHandler) else iae)(_ => iae)(unknownResult(InvocationHandlerClass))(npe))
+
+  // -------------------------------------------------------------------------------------------------------------
   // arrays
 
   private def onArray(arrayV: Value, resultType: Type)(f: AbstractArray => Value)(using Site): Value =
@@ -602,4 +660,78 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
   // java.lang.Object
 
   override def objectGetClass(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onRef(obj)(o => classObject(typeOf(o)))(a => classObject(a.arrayType))(unknownObject)(npe))
+    // the concrete class of a view (of a library model or a proxy) is unknown, its class is a supertype
+    Some(onRef(obj)(o => if isLibraryView(o) then unknownObject else classObject(typeOf(o)))(a => classObject(a.arrayType))(unknownObject)(npe))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // natives of java.lang.Class and java.lang.reflect that the JDK's implementations of the reflection API call
+  // (the concrete interpreter models them in ConcreteReflectionModel). The results that only depend on the class
+  // files (nest hosts, records, sealed classes, interfaces, generic signatures, the declared members) are computed as
+  // by the concrete interpreter, for the class objects that the analysis knows. The annotations are byte arrays in the
+  // format of the class file (with indices into a constant pool) that the JDK parses, which the analysis does not
+  // track: they are unknown arrays, and null if the class has no annotations.
+
+  private val ByteArray = ArrayType(ByteType)
+
+  private def classArray(types: Seq[Type])(using Site): Value = objectArray(ClassType.Class, types.map(classObject))
+
+  // the attributes that the VM ignores in class files of earlier versions (see ConcreteReflectionModel)
+  private def recordAttribute(t: Type): Option[Record] =
+    classFile(t).filter(_.majorVersion >= 60).flatMap(_.attributes.collectFirst { case r: Record => r })
+
+  // the result of an operation on the bytes of annotations: unknown if there are annotations, null otherwise
+  private def annotationBytes(present: Boolean): Value = if present then topOf(ByteArray) else nullValue
+
+  // the alternatives for the values of a boolean flag
+  private def onFlag(flag: Value)(f: Boolean => Value): Value = flag match
+    case Value.Int32(Topped.Actual(b)) => f(b != 0)
+    case _ => alternatives(Seq(() => f(true), () => f(false)))
+
+  override def classGetNestHost0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ClassType.Class): t =>
+      classFile(t).filter(_.majorVersion >= 55).flatMap(_.attributes.collectFirst { case NestHost(host) => host })
+        .map(classObject).getOrElse(classObject(t)))
+  override def classGetPermittedSubclasses0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ArrayType(ClassType.Class)): t =>
+      classFile(t).filter(_.majorVersion >= 61).flatMap(_.attributes.collectFirst { case p: PermittedSubclasses => p.classes })
+        .map(cs => classArray(cs.filter(c => project.classFile(c).isDefined))).getOrElse(nullValue))
+  override def classIsRecord0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, BooleanType)(t => bool(recordAttribute(t).isDefined)))
+  override def classGetRecordComponents0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val components = ArrayType(ClassType("java/lang/reflect/RecordComponent"))
+    Some(onClass(cls, components)(t => if recordAttribute(t).isDefined then topOf(components) else nullValue))
+  override def classGetInterfaces0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ArrayType(ClassType.Class)):
+      case _: ArrayType => classArray(Seq(ClassType.Cloneable, ClassType.Serializable))
+      case t => classArray(classFile(t).toSeq.flatMap(_.interfaceTypes)))
+  override def classGetProtectionDomain0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ClassType("java/security/ProtectionDomain"))(_ => topOf(ClassType("java/security/ProtectionDomain"))))
+  override def classGetGenericSignature0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ClassType.String)(t => classFile(t).flatMap(_.classSignature).map(s => makeStringObj(s.toJVMSignature)).getOrElse(nullValue)))
+  override def classGetDeclaredMethods0(cls: Value, publicOnly: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onFlag(publicOnly)(p => members(cls, MethodClass)(declared(_)(declaredMethods).filter(m => !p || m.asMethod.isPublic)).get))
+  override def classGetDeclaredConstructors0(cls: Value, publicOnly: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onFlag(publicOnly)(p => members(cls, ConstructorClass)(declared(_)(declaredConstructors).filter(m => !p || m.asMethod.isPublic)).get))
+  override def executableGetParameters0(executable: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val parameters = ArrayType(ClassType("java/lang/reflect/Parameter"))
+    Some(onMethod(executable, parameters)((_, m) => if m.methodParameters.isDefined then topOf(parameters) else nullValue))
+
+  override def classGetRawAnnotations(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ByteArray)(t => annotationBytes(classFile(t).exists(_.runtimeVisibleAnnotations.nonEmpty))))
+  override def classGetRawTypeAnnotations(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ByteArray)(t => annotationBytes(classFile(t).exists(_.runtimeVisibleTypeAnnotations.nonEmpty))))
+  override def classGetConstantPool(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ClassType.Object)(_ => unknownObject))
+  override def executableGetTypeAnnotationBytes0(executable: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onMethod(executable, ByteArray)((_, m) => annotationBytes(m.runtimeVisibleTypeAnnotations.nonEmpty)))
+  override def fieldGetTypeAnnotationBytes0(field: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onField(field, ByteArray)((_, f) => annotationBytes(f.runtimeVisibleTypeAnnotations.nonEmpty)))
+  // the constant pool is unknown: any constant of the type, or an IllegalArgumentException for a wrong index or type
+  private def constantAt(t: Type)(using Site): Option[Value] = Some(mayThrow(topOf(t), IllegalArgumentException))
+  override def constantPoolGetSize0(pool: Value, cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(topOf(IntegerType))
+  override def constantPoolGetTagAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(ByteType)
+  override def constantPoolGetIntAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(IntegerType)
+  override def constantPoolGetLongAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(LongType)
+  override def constantPoolGetFloatAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(FloatType)
+  override def constantPoolGetDoubleAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(DoubleType)
+  override def constantPoolGetUTF8At0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(ClassType.String)

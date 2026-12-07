@@ -1047,4 +1047,830 @@ public class JDKModelTargets {
             System.clearProperty(key);
         }
     }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // natives of the VM: threads, the runtime, the system, files
+
+    static final class Counter implements Runnable {
+        int runs = 0;
+        @Override public void run() { runs++; }
+    }
+
+    static final class Failing extends Thread {
+        @Override public void run() { throw new IllegalStateException(); }
+    }
+
+    static final class Recorder implements Thread.UncaughtExceptionHandler {
+        int calls = 0;
+        @Override public void uncaughtException(Thread t, Throwable e) { calls += e instanceof IllegalStateException ? 1 : 10; }
+    }
+
+    // Thread.getNextThreadIdOffset
+    public static int threadIdsIncrease() {
+        Thread a = new Thread(new Counter());
+        Thread b = new Thread(new Counter());
+        return (b.threadId() > a.threadId() ? 1 : 0) + (a.threadId() > Thread.currentThread().threadId() ? 10 : 0);
+    }
+
+    // Thread.start0
+    public static int threadStartJoin() throws InterruptedException {
+        Counter c = new Counter();
+        Thread t = new Thread(c);
+        t.start();
+        t.join();
+        return c.runs * 100 + (t.isAlive() ? 10 : 0) + (t.getState() == Thread.State.TERMINATED ? 1 : 0);
+    }
+
+    // Thread.start0, an uncaught exception goes to the handler of the thread
+    public static int threadUncaughtException() throws InterruptedException {
+        Recorder r = new Recorder();
+        Thread t = new Failing();
+        t.setUncaughtExceptionHandler(r);
+        t.start();
+        t.join();
+        return r.calls;
+    }
+
+    // Thread.holdsLock
+    public static int threadHoldsLock() {
+        Object o = new Object();
+        int r = Thread.holdsLock(o) ? 1 : 0;
+        synchronized (o) { r = r * 10 + (Thread.holdsLock(o) ? 1 : 0); }
+        return r * 10 + (Thread.holdsLock(o) ? 1 : 0);
+    }
+
+    static synchronized int lockedByStaticMethod() { return Thread.holdsLock(JDKModelTargets.class) ? 1 : 0; }
+
+    // Thread.holdsLock in a synchronized method
+    public static int threadHoldsLockOfSynchronizedMethod() {
+        return lockedByStaticMethod() * 10 + (Thread.holdsLock(JDKModelTargets.class) ? 1 : 0);
+    }
+
+    // Thread.holdsLock(null)
+    public static int threadHoldsLockNull() {
+        try { return Thread.holdsLock(null) ? 1 : 2; } catch (NullPointerException e) { return 3; }
+    }
+
+    // Thread.interrupt0 and Thread.sleep0
+    public static int threadInterruptSleep() {
+        Thread.currentThread().interrupt();
+        try {
+            Thread.sleep(1);
+            return 0;
+        } catch (InterruptedException e) {
+            return Thread.currentThread().isInterrupted() ? 2 : 1;
+        }
+    }
+
+    // Thread.sleep0 and Thread.yield0
+    public static int threadSleepYield() throws InterruptedException {
+        Thread.sleep(0, 1);
+        Thread.yield();
+        return 1;
+    }
+
+    // Thread.setPriority0
+    public static int threadSetPriority() {
+        Thread t = Thread.currentThread();
+        int old = t.getPriority();
+        t.setPriority(3);
+        int p = t.getPriority();
+        t.setPriority(old);
+        return p;
+    }
+
+    // Thread.getThreads and Thread.dumpThreads
+    public static int threadAllStackTraces() {
+        return Thread.getAllStackTraces().containsKey(Thread.currentThread()) ? 1 : 0;
+    }
+
+    // Runtime.gc, freeMemory, totalMemory and maxMemory
+    public static int runtimeMemory() {
+        Runtime r = Runtime.getRuntime();
+        r.gc();
+        System.gc();
+        long free = r.freeMemory(), total = r.totalMemory(), max = r.maxMemory();
+        return (0 <= free && free <= total ? 1 : 0) + (total <= max ? 10 : 0);
+    }
+
+    // NullPointerException.getExtendedNPEMessage (the message differs between the VM and the interpreter)
+    public static int extendedNPEMessage() {
+        try {
+            Object o = null;
+            return o.hashCode();
+        } catch (NullPointerException e) {
+            e.getMessage();
+            return 2;
+        }
+    }
+
+    // System.mapLibraryName
+    public static int mapLibraryName() {
+        String n = System.mapLibraryName("sturdy");
+        return n.contains("sturdy") ? 1 : 0;
+    }
+
+    // ProcessEnvironment.environ
+    public static int environmentVariable() {
+        return System.getenv("STURDY_JDK_MODELS_UNDEFINED_VARIABLE") == null ? 1 : 0;
+    }
+
+    // AccessController.getStackAccessControlContext and getInheritedAccessControlContext
+    @SuppressWarnings("removal")
+    public static int accessControlContext() {
+        return java.security.AccessController.getContext() != null ? 1 : 0;
+    }
+
+    // UnixFileSystem.getBooleanAttributes0, checkAccess0, getLength0, getLastModifiedTime0 and list0 of a file that does
+    // not exist
+    public static int fileThatDoesNotExist() {
+        java.io.File f = new java.io.File("/sturdy-jdk-models-file-that-does-not-exist");
+        return (f.exists() ? 1 : 0) + (f.isDirectory() ? 2 : 0) + (f.canRead() ? 4 : 0) + (int) f.length()
+            + (int) f.lastModified() + (f.list() == null ? 8 : 0) + (f.delete() ? 16 : 0);
+    }
+
+    // UnixFileSystem.getBooleanAttributes0, checkAccess0 and canonicalize0 of the root directory
+    public static int rootDirectory() throws java.io.IOException {
+        java.io.File f = new java.io.File("/");
+        return (f.exists() ? 1 : 0) + (f.isDirectory() ? 2 : 0) + (f.isFile() ? 4 : 0) + (f.canRead() ? 8 : 0)
+            + (new java.io.File("/./").getCanonicalPath().equals("/") ? 16 : 0);
+    }
+
+    // UnixFileSystem.createFileExclusively0 in a directory that does not exist
+    public static int createFileInDirectoryThatDoesNotExist() {
+        try {
+            return new java.io.File("/sturdy-jdk-models-file-that-does-not-exist/f").createNewFile() ? 1 : 2;
+        } catch (java.io.IOException e) {
+            return 3;
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // natives of the reflection API
+
+    static final class Nested { }
+
+    public record Point(int x, int y) { }
+
+    public sealed interface Shape permits Square, Circle { }
+    public static final class Square implements Shape { }
+    public static final class Circle implements Shape { }
+
+    public static class Generic<A, B extends Comparable<B>> { public A a; public B b; }
+
+    public @interface Defaults {
+        int i() default 5;
+        long l() default 6L;
+        float f() default 1.5f;
+        double d() default 2.5;
+        String s() default "abc";
+        Class<?> c() default Item.class;
+    }
+
+    // Class.getNestHost0
+    public static int nestHost() {
+        return (Nested.class.getNestHost() == JDKModelTargets.class ? 1 : 0) + (Nested.class.isNestmateOf(Point.class) ? 10 : 0)
+            + (String.class.getNestHost() == String.class ? 100 : 0);
+    }
+
+    // Class.isRecord0 and Class.getRecordComponents0
+    public static int recordComponents() {
+        java.lang.reflect.RecordComponent[] cs = Point.class.getRecordComponents();
+        return (Point.class.isRecord() ? 1 : 0) + (Nested.class.isRecord() ? 2 : 0) + cs.length * 10
+            + (cs[1].getName().equals("y") ? 100 : 0) + (cs[0].getType() == int.class ? 1000 : 0)
+            + (Nested.class.getRecordComponents() == null ? 10000 : 0);
+    }
+
+    // Class.getPermittedSubclasses0
+    public static int permittedSubclasses() {
+        Class<?>[] cs = Shape.class.getPermittedSubclasses();
+        return (Shape.class.isSealed() ? 1 : 0) + (Nested.class.isSealed() ? 2 : 0) + cs.length * 10
+            + (Arrays.asList(cs).contains(Circle.class) ? 100 : 0);
+    }
+
+    // Class.getInterfaces0
+    public static int interfaces() {
+        Class<?>[] is = Item.class.getInterfaces();
+        return is.length * 10 + (is[0] == Comparable.class ? 1 : 0) + int[].class.getInterfaces().length * 100;
+    }
+
+    // Class.getGenericSignature0
+    public static int genericSignature() {
+        java.lang.reflect.TypeVariable<?>[] ps = Generic.class.getTypeParameters();
+        return ps.length * 10 + (ps[1].getName().equals("B") ? 1 : 0) + Nested.class.getTypeParameters().length * 100;
+    }
+
+    // Class.getDeclaredMethods0 and getDeclaredConstructors0
+    public static int declaredMembers() {
+        return Plain.class.getDeclaredMethods().length + Plain.class.getDeclaredConstructors().length * 10
+            + Plain.class.getConstructors().length * 100 + Point.class.getConstructors().length * 1000;
+    }
+
+    // Executable.getParameters0 (the program is compiled without -parameters: the names are synthesized)
+    public static int methodParameters() throws NoSuchMethodException {
+        java.lang.reflect.Parameter[] ps = Item.class.getDeclaredMethod("compareTo", Item.class).getParameters();
+        return ps.length * 10 + (ps[0].getName().equals("arg0") ? 1 : 0);
+    }
+
+    // Class.getRawAnnotations and Class.getConstantPool of a class without annotations
+    public static int classWithoutAnnotations() {
+        return Plain.class.getAnnotations().length + Plain.class.getDeclaredAnnotations().length;
+    }
+
+    // Class.getRawTypeAnnotations, Executable.getTypeAnnotationBytes0 and Field.getTypeAnnotationBytes0
+    public static int typeAnnotations() throws ReflectiveOperationException {
+        return Plain.class.getAnnotatedSuperclass().getAnnotations().length
+            + Plain.class.getDeclaredMethod("copy").getAnnotatedReturnType().getAnnotations().length
+            + Plain.class.getDeclaredField("value").getAnnotatedType().getAnnotations().length
+            + (Plain.class.getDeclaredField("value").getAnnotatedType().getType() == int.class ? 10 : 0);
+    }
+
+    // the defaults of the elements of an annotation (Method.getDefaultValue): ConstantPool.getIntAt0, getLongAt0,
+    // getFloatAt0, getDoubleAt0 and getUTF8At0
+    public static int annotationDefaults() throws NoSuchMethodException {
+        Class<Defaults> d = Defaults.class;
+        int i = (Integer) d.getDeclaredMethod("i").getDefaultValue();
+        long l = (Long) d.getDeclaredMethod("l").getDefaultValue();
+        float f = (Float) d.getDeclaredMethod("f").getDefaultValue();
+        double x = (Double) d.getDeclaredMethod("d").getDefaultValue();
+        String s = (String) d.getDeclaredMethod("s").getDefaultValue();
+        Class<?> c = (Class<?>) d.getDeclaredMethod("c").getDefaultValue();
+        return i + (int) l * 10 + (int) (f * 2) * 100 + (int) (x * 2) * 1000 + s.length() * 10000 + (c == Item.class ? 100000 : 0);
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // natives of Unsafe: memory off the heap and static fields
+
+    static int staticCounter = 3;
+
+    // Unsafe.allocateMemory0, setMemory0, copyMemory0 and the accesses of memory off the heap
+    public static int directBuffer() {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocateDirect(32);
+        int zero = b.getLong(8) == 0 ? 1 : 0;
+        b.putInt(0, 0x01020304);
+        b.put(16, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
+        byte[] back = new byte[10];
+        b.get(16, back);
+        java.nio.ByteBuffer le = b.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        return zero + b.get(0) * 10 + b.get(3) * 100 + back[9] * 1000 + (le.getInt(0) == 0x04030201 ? 100000 : 0)
+            + (b.getShort(18) == 0x0304 ? 1000000 : 0);
+    }
+
+    // Unsafe.staticFieldBase0, staticFieldOffset0 and shouldBeInitialized0 (VarHandles of static fields)
+    public static int staticVarHandle() throws ReflectiveOperationException {
+        java.lang.invoke.VarHandle h = java.lang.invoke.MethodHandles.lookup().findStaticVarHandle(JDKModelTargets.class, "staticCounter", int.class);
+        int old = (int) h.get();
+        h.set(old + 4);
+        boolean swapped = h.compareAndSet(old + 4, 9);
+        int now = staticCounter;
+        staticCounter = old;
+        return now * 10 + (swapped ? 1 : 0);
+    }
+
+    // Unsafe.park and Unsafe.unpark: the permit of unpark lets park return
+    public static int parkUnpark() {
+        java.util.concurrent.locks.LockSupport.unpark(Thread.currentThread());
+        java.util.concurrent.locks.LockSupport.park();
+        return 1;
+    }
+
+    static sun.misc.Unsafe theUnsafe() throws ReflectiveOperationException {
+        java.lang.reflect.Field f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        f.setAccessible(true);
+        return (sun.misc.Unsafe) f.get(null);
+    }
+
+    // Unsafe.allocateMemory0, setMemory0, reallocateMemory0, copyMemory0 and freeMemory0
+    public static int rawMemory() throws ReflectiveOperationException {
+        sun.misc.Unsafe u = theUnsafe();
+        long a = u.allocateMemory(8);
+        u.setMemory(a, 8, (byte) 1);
+        u.putInt(a + 4, 0x05060708);
+        long b = u.reallocateMemory(a, 16);
+        u.putLong(b + 8, 0x1122334455667788L);
+        long c = u.allocateMemory(16);
+        u.copyMemory(b, c, 16);
+        int r = u.getByte(c) * 10 + (u.getInt(c + 4) == 0x05060708 ? 100 : 0) + (u.getByte(c + 8) == (byte) 0x88 ? 1000 : 0)
+            + (u.getLong(c) == 0x0506070801010101L ? 10000 : 0);
+        u.freeMemory(b);
+        u.freeMemory(c);
+        return r;
+    }
+
+    // Unsafe.copyMemory0 from an array to memory off the heap and back, and Unsafe.setMemory0 on an array
+    public static int arrayMemory() throws ReflectiveOperationException {
+        sun.misc.Unsafe u = theUnsafe();
+        byte[] src = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        long a = u.allocateMemory(8);
+        u.copyMemory(src, sun.misc.Unsafe.ARRAY_BYTE_BASE_OFFSET, null, a, 8);
+        int[] dst = new int[2];
+        u.copyMemory(null, a, dst, sun.misc.Unsafe.ARRAY_INT_BASE_OFFSET, 8);
+        long[] filled = new long[1];
+        u.setMemory(filled, sun.misc.Unsafe.ARRAY_LONG_BASE_OFFSET, 8, (byte) 2);
+        u.freeMemory(a);
+        return (dst[0] == 0x04030201 ? 1 : 0) + (dst[1] == 0x08070605 ? 10 : 0) + (filled[0] == 0x0202020202020202L ? 100 : 0);
+    }
+
+    static final class Uninitialized { static int value = 7; static int inits = 0; static { inits++; } }
+
+    // Unsafe.staticFieldBase0, staticFieldOffset0, shouldBeInitialized0 and ensureClassInitialized0
+    @SuppressWarnings({"deprecation", "removal"})
+    public static int unsafeStaticField() throws ReflectiveOperationException {
+        sun.misc.Unsafe u = theUnsafe();
+        int before = u.shouldBeInitialized(Uninitialized.class) ? 1 : 0;
+        u.ensureClassInitialized(Uninitialized.class);
+        int after = u.shouldBeInitialized(Uninitialized.class) ? 1 : 0;
+        java.lang.reflect.Field f = Uninitialized.class.getDeclaredField("value");
+        Object base = u.staticFieldBase(f);
+        long offset = u.staticFieldOffset(f);
+        int v = u.getInt(base, offset);
+        u.putInt(base, offset, 9);
+        return before * 10000 + after * 1000 + v * 100 + Uninitialized.value * 10 + Uninitialized.inits;
+    }
+
+    // Class.getDeclaredMethods0 (Class.getMethods)
+    public static int publicMethods() {
+        return Plain.class.getMethods().length + Point.class.getMethods().length * 100;
+    }
+
+    // Class.getDeclaredConstructors0 (Class.newInstance)
+    @SuppressWarnings("deprecation")
+    public static int classNewInstance() throws ReflectiveOperationException {
+        return ((Plain) Plain.class.newInstance()).value;
+    }
+
+    // Class.getProtectionDomain0
+    public static int protectionDomain() {
+        return Plain.class.getProtectionDomain() != null ? 1 : 0;
+    }
+
+    // NullPointerException.getExtendedNPEMessage of an exception that the VM did not throw
+    public static int explicitNPEMessage() {
+        return new NullPointerException().getMessage() == null ? 1 : 0;
+    }
+
+    // Class.getDeclaredMethods0 and getDeclaredConstructors0 (the enclosing method and constructor of local classes)
+    static final class Encloser {
+        final Class<?> local;
+        Encloser() { class InConstructor { } local = InConstructor.class; }
+    }
+
+    public static int enclosingMembers() {
+        class InMethod { }
+        java.lang.reflect.Method m = InMethod.class.getEnclosingMethod();
+        java.lang.reflect.Constructor<?> c = new Encloser().local.getEnclosingConstructor();
+        return (m.getName().equals("enclosingMembers") ? 1 : 0) + (c.getDeclaringClass() == Encloser.class ? 10 : 0)
+            + (InMethod.class.getEnclosingConstructor() == null ? 100 : 0);
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // the file system (java.io streams, NIO files and channels), the stack walker, processes, time
+
+    static java.io.File scratchFile(String name) {
+        return new java.io.File(System.getProperty("java.io.tmpdir"), "sturdy-jdk-models-" + name);
+    }
+
+    // FileOutputStream.open0/write/writeBytes, FileInputStream.open0/read0/readBytes/available0/skip0/position0,
+    // FileDescriptor.close0, UnixFileSystem.createDirectory0/rename0/delete0
+    public static int fileStreams() throws java.io.IOException {
+        java.io.File dir = scratchFile("streams");
+        dir.mkdir();
+        java.io.File f = new java.io.File(dir, "a.bin");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+            out.write(7);
+            out.write(new byte[] { 1, 2, 3, 4, 5 }, 1, 3);
+        }
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f, true)) {
+            out.write(new byte[] { 9, 9 });
+        }
+        int r;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            int first = in.read();
+            int available = in.available();
+            long skipped = in.skip(1);
+            byte[] b = new byte[8];
+            int n = in.read(b, 0, 8);
+            r = first * 1000 + available * 100 + (int) skipped * 10 + n + b[0] * 10000 + (in.read() == -1 ? 100000 : 0);
+        }
+        java.io.File g = new java.io.File(dir, "b.bin");
+        boolean renamed = f.renameTo(g);
+        boolean deleted = g.delete() && dir.delete();
+        return r + (renamed ? 1000000 : 0) + (deleted ? 10000000 : 0);
+    }
+
+    // FileInputStream of a file that does not exist and of a directory
+    public static int fileStreamNotFound() {
+        int r = 0;
+        try { new java.io.FileInputStream("/sturdy-jdk-models-file-that-does-not-exist").close(); } catch (java.io.IOException e) { r += e instanceof java.io.FileNotFoundException ? 1 : 2; }
+        try { new java.io.FileInputStream("/").close(); } catch (java.io.IOException e) { r += e.getMessage().endsWith("(Is a directory)") ? 10 : 20; }
+        return r;
+    }
+
+    // RandomAccessFile.open0/write0/writeBytes0/seek0/getFilePointer/read0/readBytes0/length0/setLength0
+    public static int randomAccessFile() throws java.io.IOException {
+        java.io.File f = scratchFile("raf.bin");
+        int r;
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "rw")) {
+            raf.setLength(0);
+            raf.write(new byte[] { 1, 2, 3, 4 });
+            raf.write(5);
+            raf.seek(2);
+            int b = raf.read();
+            long pointer = raf.getFilePointer();
+            raf.setLength(8);
+            long length = raf.length();
+            byte[] rest = new byte[8];
+            int n = raf.read(rest);
+            raf.setLength(2);
+            r = b + (int) pointer * 10 + (int) length * 100 + n * 1000 + (int) raf.length() * 10000 + (int) raf.getFilePointer() * 100000;
+        }
+        f.delete();
+        return r;
+    }
+
+    // the NIO file system (UnixNativeDispatcher: stat, open, mkdir, opendir/readdir, rename, unlink, rmdir) and file
+    // channels (UnixFileDispatcherImpl: read, write, size, position, truncate)
+    public static int nioFiles() throws java.io.IOException {
+        java.nio.file.Path dir = java.nio.file.Paths.get(System.getProperty("java.io.tmpdir"), "sturdy-jdk-models-nio");
+        java.nio.file.Files.createDirectories(dir);
+        java.nio.file.Path a = dir.resolve("a.txt");
+        java.nio.file.Files.write(a, new byte[] { 65, 66, 67 });
+        byte[] read = java.nio.file.Files.readAllBytes(a);
+        int r = read.length + read[2] * 10 + (java.nio.file.Files.isDirectory(dir) ? 1000 : 0) + (int) java.nio.file.Files.size(a) * 10000;
+        int entries = 0;
+        try (java.nio.file.DirectoryStream<java.nio.file.Path> ds = java.nio.file.Files.newDirectoryStream(dir)) {
+            for (java.nio.file.Path p : ds) entries++;
+        }
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(a, java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)) {
+            ch.position(1);
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(4);
+            int n = ch.read(buf);
+            ch.truncate(1);
+            r += n * 100000 + (int) ch.size() * 1000000;
+        }
+        java.nio.file.Path b = dir.resolve("b.txt");
+        java.nio.file.Files.move(a, b);
+        boolean moved = !java.nio.file.Files.exists(a) && java.nio.file.Files.exists(b);
+        java.nio.file.Files.delete(b);
+        java.nio.file.Files.delete(dir);
+        return r + entries * 100 + (moved ? 10000000 : 0) + (java.nio.file.Files.notExists(dir) ? 100000000 : 0);
+    }
+
+    // a NoSuchFileException from the errno of a system call (UnixException)
+    public static int nioNoSuchFile() throws java.io.IOException {
+        try {
+            java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("/sturdy-jdk-models-file-that-does-not-exist"));
+            return 0;
+        } catch (java.nio.file.NoSuchFileException e) {
+            return 1;
+        }
+    }
+
+    static final class TopFrames implements java.util.function.Function<java.util.stream.Stream<StackWalker.StackFrame>, String> {
+        @Override public String apply(java.util.stream.Stream<StackWalker.StackFrame> frames) {
+            java.util.Iterator<StackWalker.StackFrame> it = frames.iterator();
+            StackWalker.StackFrame top = it.next();
+            StackWalker.StackFrame next = it.next();
+            return top.getMethodName() + "," + next.getMethodName() + "," + top.getClassName() + "," + top.getFileName()
+                + "," + (top.getLineNumber() > 0) + "," + (top.toStackTraceElement().getLineNumber() == top.getLineNumber());
+        }
+    }
+
+    static String walkTop() { return StackWalker.getInstance().walk(new TopFrames()); }
+
+    static Class<?> callerClass() { return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass(); }
+
+    // AbstractStackWalker.callStackWalk/fetchStackFrames, StackTraceElement.initStackTraceElement
+    public static int stackWalker() {
+        String top = walkTop();
+        return (top.equals("walkTop,stackWalker,sturdy.language.bytecode.programs.JDKModelTargets,JDKModelTargets.java,true,true") ? 1 : 0)
+            + (callerClass() == JDKModelTargets.class ? 10 : 0);
+    }
+
+    // ProcessHandleImpl.initNative/getCurrentPid0/isAlive0/parent0
+    public static int processHandle() {
+        ProcessHandle current = ProcessHandle.current();
+        return (current.pid() > 0 ? 1 : 0) + (current.isAlive() ? 10 : 0) + (current.parent().isPresent() ? 100 : 0);
+    }
+
+    // ProcessImpl.init/forkAndExec, ProcessHandleImpl.completion/destroy0: child processes with pipes to the parent
+    // (input, output, error), a redirect of the output into a file, the merged error stream, and a destroyed child
+    public static int processes() throws Exception {
+        Process p = new ProcessBuilder("sh", "-c", "read x; echo got $x; echo err >&2; exit 3").start();
+        p.getOutputStream().write("hello\n".getBytes());
+        p.getOutputStream().close();
+        String out = new String(p.getInputStream().readAllBytes()).trim();
+        String err = new String(p.getErrorStream().readAllBytes()).trim();
+        int exit = p.waitFor();
+        java.io.File file = java.io.File.createTempFile("sturdy", ".txt");
+        file.deleteOnExit();
+        Process q = new ProcessBuilder("echo", "to file").redirectOutput(file).start();
+        boolean exited = q.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+        String content = new String(java.nio.file.Files.readAllBytes(file.toPath())).trim();
+        Process r = new ProcessBuilder("sh", "-c", "echo out; echo err >&2").redirectErrorStream(true).start();
+        String merged = new String(r.getInputStream().readAllBytes()).trim();
+        int rExit = r.onExit().get().exitValue();
+        Process s = new ProcessBuilder("sleep", "60").start();
+        s.destroy();
+        int sExit = s.waitFor();
+        boolean missing = false;
+        try {
+            new ProcessBuilder("/nonexistent/program").start();
+        } catch (java.io.IOException e) {
+            missing = true;
+        }
+        return (out.equals("got hello") ? 1 : 0) + (err.equals("err") ? 10 : 0) + (exit == 3 ? 100 : 0)
+            + (exited && q.exitValue() == 0 && content.equals("to file") ? 1000 : 0)
+            + (merged.equals("out\nerr") && rExit == 0 ? 10000 : 0) + (sExit == 143 && !s.isAlive() ? 100000 : 0)
+            + (missing ? 1000000 : 0);
+    }
+
+    // the method handles of MethodHandles.Lookup, their invocation (invokeExact, invoke, invokeWithArguments) and
+    // adaptation (asType, bindTo, the combinators of MethodHandles), LambdaMetafactory and StringConcatFactory
+    public static int methodHandles() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        java.lang.invoke.MethodType mt = java.lang.invoke.MethodType.methodType(String.class, String.class);
+        java.lang.invoke.MethodHandle concat = lookup.findVirtual(String.class, "concat", mt);
+        int r = ((String) concat.invokeExact("a", "b")).equals("ab") ? 1 : 0;
+        java.lang.invoke.MethodHandle parse = lookup.findStatic(Integer.class, "parseInt",
+            java.lang.invoke.MethodType.methodType(int.class, String.class));
+        Object boxed = parse.invoke("42");
+        long widened = (long) parse.invoke("7");
+        r += boxed.equals(42) && widened == 7L ? 10 : 0;
+        try {
+            Object o = parse.invokeExact("1");
+        } catch (java.lang.invoke.WrongMethodTypeException e) {
+            r += 100;
+        }
+        java.lang.invoke.MethodHandle sb = lookup.findConstructor(StringBuilder.class,
+            java.lang.invoke.MethodType.methodType(void.class, String.class));
+        java.lang.invoke.MethodHandle len = lookup.findVirtual(CharSequence.class, "length",
+            java.lang.invoke.MethodType.methodType(int.class));
+        java.lang.invoke.MethodHandle sbLen = java.lang.invoke.MethodHandles.filterReturnValue(sb,
+            len.asType(java.lang.invoke.MethodType.methodType(int.class, StringBuilder.class)));
+        r += (int) sbLen.invokeExact("abc") == 3 ? 1000 : 0;
+        java.lang.invoke.MethodHandle bound = concat.bindTo("x");
+        java.lang.invoke.MethodHandle inserted = java.lang.invoke.MethodHandles.insertArguments(concat, 1, "y");
+        java.lang.invoke.MethodHandle dropped = java.lang.invoke.MethodHandles.dropArguments(bound, 0, int.class);
+        java.lang.invoke.MethodHandle swapped = java.lang.invoke.MethodHandles.permuteArguments(concat, mt.appendParameterTypes(String.class).changeParameterType(0, String.class), 1, 0);
+        r += ((String) bound.invokeExact("z")).equals("xz") && ((String) inserted.invokeExact("x")).equals("xy")
+            && ((String) dropped.invokeExact(5, "w")).equals("xw") && ((String) swapped.invokeExact("1", "2")).equals("21") ? 10000 : 0;
+        java.lang.invoke.MethodHandle safe = java.lang.invoke.MethodHandles.catchException(parse, NumberFormatException.class,
+            java.lang.invoke.MethodHandles.dropArguments(java.lang.invoke.MethodHandles.constant(int.class, -1), 0, NumberFormatException.class, String.class));
+        java.lang.invoke.MethodHandle isEmpty = lookup.findVirtual(String.class, "isEmpty", java.lang.invoke.MethodType.methodType(boolean.class));
+        java.lang.invoke.MethodHandle guarded = java.lang.invoke.MethodHandles.guardWithTest(isEmpty,
+            java.lang.invoke.MethodHandles.dropArguments(java.lang.invoke.MethodHandles.constant(int.class, 0), 0, String.class), safe);
+        r += (int) safe.invokeExact("x") == -1 && (int) guarded.invokeExact("") == 0 && (int) guarded.invokeExact("9") == 9 ? 100000 : 0;
+        java.lang.invoke.MethodHandle asList = lookup.findStatic(java.util.Arrays.class, "asList",
+            java.lang.invoke.MethodType.methodType(java.util.List.class, Object[].class));
+        Object list = asList.invoke("a", "b", "c");
+        Object spread = concat.asSpreader(Object[].class, 2).invoke(new Object[]{"p", "q"});
+        r += asList.isVarargsCollector() && list.equals(java.util.List.of("a", "b", "c")) && spread.equals("pq")
+            && concat.invokeWithArguments("m", "n").equals("mn") ? 1000000 : 0;
+        java.util.function.Function<String, Integer> length = (java.util.function.Function<String, Integer>)
+            java.lang.invoke.LambdaMetafactory.metafactory(lookup, "apply", java.lang.invoke.MethodType.methodType(java.util.function.Function.class),
+                java.lang.invoke.MethodType.methodType(Object.class, Object.class),
+                lookup.findVirtual(String.class, "length", java.lang.invoke.MethodType.methodType(int.class)),
+                java.lang.invoke.MethodType.methodType(Integer.class, String.class)).getTarget().invokeExact();
+        String joined = (String) java.lang.invoke.StringConcatFactory.makeConcatWithConstants(lookup, "concat",
+            java.lang.invoke.MethodType.methodType(String.class, int.class, String.class), "\u0001-\u0001!\u0002", ".").getTarget().invokeExact(3, "x");
+        r += length.apply("four") == 4 && joined.equals("3-x!.") ? 10000000 : 0;
+        try {
+            lookup.findVirtual(String.class, "indexOfNonWhitespace", java.lang.invoke.MethodType.methodType(int.class));
+        } catch (IllegalAccessException | NoSuchMethodException e) {
+            r += 100000000;
+        }
+        return r;
+    }
+
+    // the methods, constructors and fields of the program that the method handles below refer to; handleCalls counts
+    // their calls (the result of a target depends on the calls that the analysis must analyze)
+    static int handleCalls;
+
+    static final class HandleTarget {
+        int value;
+        private final int secret = 5;
+        HandleTarget(int start) { value = start; handleCalls++; }
+        int add(int d) { value += d; handleCalls += 10; return value; }
+        static int twice(int x) { handleCalls += 100; return 2 * x; }
+        String describe(String prefix, Object... rest) { handleCalls += 1000; return prefix + value + rest.length; }
+        private int peek() { handleCalls += 10000; return secret; }
+        @Override public String toString() { handleCalls += 100000; return "T" + value; }
+    }
+
+    static class HandleBase { String who() { return "base"; } }
+    static final class HandleDerived extends HandleBase { @Override String who() { handleCalls += 1000000; return "derived"; } }
+
+    static int square(int x) { handleCalls += 7; return x * x; }
+
+    public interface IntOp { int apply(int x); }
+
+    // method handles of methods, constructors and fields of the program (Lookup.find*, invokeExact, invoke with
+    // conversions and varargs collection, bindTo, filterReturnValue, guardWithTest, catchException)
+    public static int programMethodHandles() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        handleCalls = 0;
+        java.lang.invoke.MethodHandle ctor = lookup.findConstructor(HandleTarget.class, java.lang.invoke.MethodType.methodType(void.class, int.class));
+        HandleTarget t = (HandleTarget) ctor.invokeExact(3);
+        java.lang.invoke.MethodHandle add = lookup.findVirtual(HandleTarget.class, "add", java.lang.invoke.MethodType.methodType(int.class, int.class));
+        int r = (int) add.invokeExact(t, 4) == 7 ? 1 : 0;
+        java.lang.invoke.MethodHandle twice = lookup.findStatic(HandleTarget.class, "twice", java.lang.invoke.MethodType.methodType(int.class, int.class));
+        Object boxed = twice.invoke(Integer.valueOf(21));
+        r += boxed.equals(42) ? 10 : 0;
+        java.lang.invoke.MethodHandle getter = lookup.findGetter(HandleTarget.class, "value", int.class);
+        java.lang.invoke.MethodHandle setter = lookup.findSetter(HandleTarget.class, "value", int.class);
+        setter.invokeExact(t, 100);
+        r += (int) getter.invokeExact(t) == 100 ? 100 : 0;
+        java.lang.invoke.MethodHandle peek = lookup.findVirtual(HandleTarget.class, "peek", java.lang.invoke.MethodType.methodType(int.class));
+        java.lang.invoke.MethodHandle bound = add.bindTo(t);
+        r += (int) peek.invokeExact(t) == 5 && (int) bound.invokeExact(1) == 101 ? 1000 : 0;
+        java.lang.invoke.MethodHandle describe = lookup.findVirtual(HandleTarget.class, "describe",
+            java.lang.invoke.MethodType.methodType(String.class, String.class, Object[].class));
+        r += ((String) describe.invoke(t, "v", "a", "b")).equals("v1012") ? 10000 : 0;
+        java.lang.invoke.MethodHandle who = lookup.findVirtual(HandleBase.class, "who", java.lang.invoke.MethodType.methodType(String.class));
+        r += ((String) who.invokeExact((HandleBase) new HandleDerived())).equals("derived") ? 100000 : 0;
+        // twice, then add to t
+        java.lang.invoke.MethodHandle filtered = java.lang.invoke.MethodHandles.filterReturnValue(twice, bound);
+        r += (int) filtered.invokeExact(5) == 111 ? 1000000 : 0;
+        try {
+            int wrong = (int) add.invokeExact(t, (long) 1);
+        } catch (java.lang.invoke.WrongMethodTypeException e) {
+            r += 10000000;
+        }
+        return handleCalls == 1011231 ? r : -r;
+    }
+
+    // lambdas of LambdaMetafactory whose implementations are methods of the program (non-capturing, capturing,
+    // generic interfaces with boxing), and the string concatenation of StringConcatFactory (which calls toString)
+    @SuppressWarnings("unchecked")
+    public static int programLambdas() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        handleCalls = 0;
+        java.lang.invoke.MethodType intToInt = java.lang.invoke.MethodType.methodType(int.class, int.class);
+        java.lang.invoke.MethodHandle impl = lookup.findStatic(JDKModelTargets.class, "square", intToInt);
+        IntOp op = (IntOp) java.lang.invoke.LambdaMetafactory.metafactory(lookup, "apply",
+            java.lang.invoke.MethodType.methodType(IntOp.class), intToInt, impl, intToInt).getTarget().invokeExact();
+        int r = op.apply(7) == 49 ? 1 : 0;
+        java.lang.invoke.MethodHandle add = lookup.findVirtual(HandleTarget.class, "add", intToInt);
+        HandleTarget t = new HandleTarget(10);
+        IntOp adder = (IntOp) java.lang.invoke.LambdaMetafactory.metafactory(lookup, "apply",
+            java.lang.invoke.MethodType.methodType(IntOp.class, HandleTarget.class), intToInt, add, intToInt).getTarget().invokeExact(t);
+        r += adder.apply(5) == 15 && t.value == 15 ? 10 : 0;
+        java.util.function.Function<Integer, Integer> f = (java.util.function.Function<Integer, Integer>)
+            java.lang.invoke.LambdaMetafactory.metafactory(lookup, "apply", java.lang.invoke.MethodType.methodType(java.util.function.Function.class),
+                java.lang.invoke.MethodType.methodType(Object.class, Object.class), impl,
+                java.lang.invoke.MethodType.methodType(Integer.class, Integer.class)).getTarget().invokeExact();
+        r += f.apply(3) == 9 ? 100 : 0;
+        String s = (String) java.lang.invoke.StringConcatFactory.makeConcatWithConstants(lookup, "concat",
+            java.lang.invoke.MethodType.methodType(String.class, Object.class), "<\u0001>").getTarget().invokeExact((Object) t);
+        r += s.equals("<T15>") ? 1000 : 0;
+        return handleCalls == 100025 ? r : -r;
+    }
+
+    // method handles that the analysis does not know (they are returned by a library method without a model): their
+    // invocation calls the methods of the program and writes the fields of the program that the handles refer to
+    public static int unknownProgramHandles() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        handleCalls = 0;
+        java.util.concurrent.atomic.AtomicReference<java.lang.invoke.MethodHandle> ref = new java.util.concurrent.atomic.AtomicReference<>(
+            lookup.findStatic(JDKModelTargets.class, "square", java.lang.invoke.MethodType.methodType(int.class, int.class)));
+        int r = (int) ref.get().invokeExact(6) == 36 ? 1 : 0;
+        HandleTarget t = new HandleTarget(1);
+        ref.set(lookup.findVirtual(HandleTarget.class, "add", java.lang.invoke.MethodType.methodType(int.class, int.class)));
+        r += (int) ref.get().invokeExact(t, 2) == 3 ? 10 : 0;
+        ref.set(lookup.findStaticSetter(JDKModelTargets.class, "handleCalls", int.class));
+        ref.get().invokeExact(handleCalls + 1000);
+        ref.set(lookup.findSetter(HandleTarget.class, "value", int.class));
+        ref.get().invokeExact(t, 40);
+        r += t.value == 40 ? 100 : 0;
+        return handleCalls == 1018 ? r : -r;
+    }
+
+    // VM.getNanoTimeAdjustment (the system clock)
+    public static int systemClock() {
+        java.time.Instant now = java.time.Instant.now();
+        return (now.getEpochSecond() > 1600000000L ? 1 : 0) + (now.getNano() < 1000000000 ? 10 : 0);
+    }
+
+    // the var handles that the JDK creates (the byte array views of MethodHandles.byteArrayViewVarHandle and their
+    // copies with withInvokeExactBehavior), whose access methods call the implementations of the access modes
+    public static int byteArrayViews() throws java.io.IOException {
+        java.lang.invoke.VarHandle ints = java.lang.invoke.MethodHandles.byteArrayViewVarHandle(int[].class, java.nio.ByteOrder.BIG_ENDIAN);
+        java.lang.invoke.VarHandle longs = java.lang.invoke.MethodHandles.byteArrayViewVarHandle(long[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
+        java.lang.invoke.VarHandle doubles = java.lang.invoke.MethodHandles.byteArrayViewVarHandle(double[].class, java.nio.ByteOrder.BIG_ENDIAN);
+        java.lang.invoke.VarHandle chars = java.lang.invoke.MethodHandles.byteArrayViewVarHandle(char[].class, java.nio.ByteOrder.LITTLE_ENDIAN).withInvokeExactBehavior();
+        byte[] b = new byte[16];
+        ints.set(b, 1, 0x01020304);
+        longs.set(b, 8, 0x1122334455667788L);
+        int r = (b[1] == 1 && b[4] == 4 ? 1 : 0) + ((int) ints.get(b, 1) == 0x01020304 ? 10 : 0)
+            + ((long) longs.get(b, 8) == 0x1122334455667788L && b[8] == (byte) 0x88 ? 100 : 0)
+            + ((char) chars.get(b, 2) == (char) 0x0302 ? 1000 : 0) + (chars.hasInvokeExactBehavior() ? 10000 : 0);
+        // compareAndSet and getAndAdd need aligned indices
+        boolean swapped = ints.compareAndSet(b, 4, (int) ints.get(b, 4), 7);
+        int before = (int) ints.getAndAdd(b, 4, 5);
+        doubles.set(b, 8, 2.5);
+        r += (swapped && before == 7 && (int) ints.get(b, 4) == 12 ? 100000 : 0) + ((double) doubles.get(b, 8) == 2.5 ? 1000000 : 0);
+        try { ints.get(b, 13); } catch (IndexOutOfBoundsException e) { r += 10000000; }
+        // DataOutputStream and DataInputStream use jdk.internal.util.ByteArray (views with invoke exact behavior)
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
+        out.writeInt(-5); out.writeLong(1L << 40); out.writeShort(300); out.writeDouble(0.25);
+        java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()));
+        boolean data = in.readInt() == -5 && in.readLong() == 1L << 40 && in.readShort() == 300 && in.readDouble() == 0.25;
+        return data ? r : -r;
+    }
+
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface Tag {
+        String value();
+        int weight() default 3;
+    }
+
+    @Tag("tagged")
+    static final class Tagged {
+        @Tag(value = "field", weight = 7) int f;
+    }
+
+    // annotations are proxies (AnnotationParser.annotationForMap calls Proxy.newProxyInstance), whose methods call
+    // AnnotationInvocationHandler.invoke
+    public static int annotationProxies() throws NoSuchFieldException {
+        Tag t = Tagged.class.getAnnotation(Tag.class);
+        Tag f = Tagged.class.getDeclaredField("f").getAnnotation(Tag.class);
+        return (t.value().equals("tagged") ? 1 : 0) + t.weight() * 10 + f.weight() * 100
+            + (t.annotationType() == Tag.class ? 1000 : 0) + (t.equals(Tagged.class.getAnnotation(Tag.class)) ? 10000 : 0)
+            + (t.equals(f) ? 0 : 100000) + (t.toString().contains("tagged") ? 1000000 : 0)
+            + (java.lang.reflect.Proxy.isProxyClass(t.getClass()) ? 10000000 : 0);
+    }
+
+    public interface Greeter {
+        String greet(String name);
+        int count(int a, long b);
+        default String twice(String name) { return greet(name) + greet(name); }
+    }
+
+    static final class RecordingHandler implements java.lang.reflect.InvocationHandler {
+        final StringBuilder calls = new StringBuilder();
+        @Override public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) {
+            calls.append(method.getName()).append(args == null ? 0 : args.length).append(';');
+            switch (method.getName()) {
+                case "greet": return "hi " + args[0];
+                case "count": return (Integer) args[0] + (int) (long) (Long) args[1];
+                case "hashCode": return 42;
+                case "equals": return proxy == args[0];
+                default: return method.getDeclaringClass().getSimpleName();
+            }
+        }
+    }
+
+    // Proxy.newProxyInstance, isProxyClass and getInvocationHandler: the methods of a proxy (of the interface, its
+    // default methods and hashCode, equals and toString) call the invocation handler
+    public static int proxies() {
+        RecordingHandler h = new RecordingHandler();
+        Greeter g = (Greeter) java.lang.reflect.Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class<?>[] { Greeter.class }, h);
+        int r = (g.greet("a").equals("hi a") ? 1 : 0) + g.count(3, 4L) * 10 + (g.twice("b").equals("Greeter") ? 100 : 0)
+            + (g.hashCode() == 42 ? 1000 : 0) + (g.equals(g) ? 10000 : 0) + (g.toString().equals("Object") ? 100000 : 0)
+            + (java.lang.reflect.Proxy.isProxyClass(g.getClass()) ? 1000000 : 0)
+            + (java.lang.reflect.Proxy.getInvocationHandler(g) == h ? 10000000 : 0)
+            + (g instanceof Runnable ? 0 : 100000000);
+        return h.calls.toString().equals("greet1;count2;twice1;hashCode0;equals1;toString0;") ? r : -r;
+    }
+
+    // Proxy.getProxyClass: the proxy class has a constructor that takes the invocation handler. The analysis does not
+    // track proxy classes (their instances are unknown objects, see ConstantReflectionModel), so the methods of the
+    // instance are not called here (the proxies target calls the methods of proxies)
+    @SuppressWarnings("deprecation")
+    public static int proxyClass() throws ReflectiveOperationException {
+        Class<?> c = java.lang.reflect.Proxy.getProxyClass(Greeter.class.getClassLoader(), Greeter.class);
+        RecordingHandler h = new RecordingHandler();
+        Greeter g = (Greeter) c.getConstructor(java.lang.reflect.InvocationHandler.class).newInstance(h);
+        return (java.lang.reflect.Proxy.getInvocationHandler(g) == h ? 1 : 0) + (java.lang.reflect.Proxy.isProxyClass(c) ? 10 : 0)
+            + (c == java.lang.reflect.Proxy.getProxyClass(Greeter.class.getClassLoader(), Greeter.class) ? 100 : 0)
+            + (java.lang.reflect.Proxy.class.isAssignableFrom(c) ? 1000 : 0) + (Greeter.class.isAssignableFrom(c) ? 10000 : 0)
+            + (java.lang.reflect.Modifier.isFinal(c.getModifiers()) ? 100000 : 0);
+    }
+
+    // the errors of proxies: classes that are not interfaces, null handlers, null results of primitive methods
+    public static int proxyErrors() {
+        int r = 0;
+        try {
+            java.lang.reflect.Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class<?>[] { String.class }, new RecordingHandler());
+        } catch (IllegalArgumentException e) { r += 1; }
+        try {
+            java.lang.reflect.Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class<?>[] { Greeter.class }, null);
+        } catch (NullPointerException e) { r += 10; }
+        Greeter g = (Greeter) java.lang.reflect.Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class<?>[] { Greeter.class },
+            (proxy, method, args) -> null);
+        try { g.count(1, 2L); } catch (NullPointerException e) { r += 100; }
+        try { java.lang.reflect.Proxy.getInvocationHandler("not a proxy"); } catch (IllegalArgumentException e) { r += 1000; }
+        return r + (g.greet("x") == null ? 10000 : 0);
+    }
+
+    // a daemon thread may not run before the program ends
+    public static int daemonThread() {
+        Thread t = new Thread(new Counter());
+        t.setDaemon(true);
+        t.start();
+        return t.isDaemon() ? 1 : 0;
+    }
 }
+

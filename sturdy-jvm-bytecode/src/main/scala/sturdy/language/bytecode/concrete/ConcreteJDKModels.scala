@@ -35,12 +35,20 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   // the java.lang.Thread object returned by Thread.currentThread
   private var mainThread: Option[Value] = None
 
+  // the off-heap address of the counter of the thread identifiers
+  private var nextThreadIdAddress: Option[Long] = None
+
+  // the threads that the program started and that run (innermost first): Thread.start0 runs the thread to completion
+  private var runningThreads: List[Value] = List()
+
   private val identityHashes = mutable.Map[Any, Int]()
 
   // the concrete instances of the interfaces of the models of the reflection API, Unsafe and VarHandle
   lazy val reflection: ConcreteReflectionModel = ConcreteReflectionModel(this)
   lazy val unsafe: ConcreteUnsafeModel = ConcreteUnsafeModel(this)
   lazy val varHandles: ConcreteVarHandleModel = ConcreteVarHandleModel(this)
+  lazy val fileSystem: ConcreteFileSystemModel = ConcreteFileSystemModel(this)
+  lazy val processes: ConcreteProcesses = ConcreteProcesses(this)
 
   def void: Value = Value.Void
 
@@ -99,8 +107,15 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
       arrayOps.set(site)(arr, Value.Int32(i), e)
     arr
 
-  private def staticFieldAddr(cls: ClassType, name: String, fieldType: FieldType): Option[Addr] =
-    staticFieldTable.get((), FieldIdent(cls, name, fieldType)).option(None)(Some(_))
+  // the address of a static field, None if its class has not been initialized
+  def staticFieldAddr(cls: ClassType, name: String, fieldType: FieldType): Option[Addr] =
+    try staticFieldTable.get((), FieldIdent(cls, name, fieldType)).option(None)(Some(_))
+    catch case _: NoSuchElementException => None
+
+  // whether the class has been initialized (or its initialization is in progress or failed)
+  def isInitializationStarted(cls: ClassType): Boolean =
+    try classInitializationState.get((), cls).option(false)(_ => true)
+    catch case _: NoSuchElementException => false
 
   private def writeStatic(cls: ClassType, name: String, fieldType: FieldType, v: Value): Unit =
     staticFieldAddr(cls, name, fieldType).foreach(store.write(_, v))
@@ -139,6 +154,8 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     case _ => throw IllegalArgumentException(s"unknown primitive type $name")
 
   def isSubtype(sub: Type, sup: Type): Boolean = (sub, sup) match
+    case (s: ClassType, t: ReferenceType) if syntheticClassFile(s).isDefined =>
+      sturdy.language.bytecode.algorithms.java6.isSubtypeOf(syntheticClassFile(s).get, t)
     case (s: ReferenceType, t: ReferenceType) => project.classHierarchy.isSubtypeOf(s, t)
     case (s, t) => s == t
 
@@ -158,6 +175,19 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
       writeStatic(ClassTypeValues.System, "err", ClassTypeValues.PrintStream, err)
       writeStatic(ClassTypeValues.System, "lineSeparator", ClassType.String, makeStringObj("\n"))
       writeStatic(ClassTypeValues.System, "props", PropertiesClass, systemProperties)
+    else if classType == SharedSecretsClass then
+      // the VM initializes Reference at startup, whose static initializer sets SharedSecrets.javaLangRefAccess (which
+      // SharedSecrets.getJavaLangRefAccess returns without initializing Reference, e.g., for the intern table of
+      // MethodType)
+      val reference = ClassType("java/lang/ref/Reference")
+      ensureInitialization(findMethod(reference, "get", "()Ljava/lang/Object;"))(reference)
+    else if classType == UnsafeConstantsClass then
+      // the VM injects the constants of the platform after the static initializer, which sets them to zero: the
+      // values of HotSpot on x86-64 (8-byte addresses, 4K pages, little-endian, unaligned accesses)
+      writeStatic(UnsafeConstantsClass, "ADDRESS_SIZE0", IntegerType, Value.Int32(8))
+      writeStatic(UnsafeConstantsClass, "PAGE_SIZE", IntegerType, Value.Int32(4096))
+      writeStatic(UnsafeConstantsClass, "BIG_ENDIAN", BooleanType, bool(false))
+      writeStatic(UnsafeConstantsClass, "UNALIGNED_ACCESS", BooleanType, bool(true))
 
   // -------------------------------------------------------------------------------------------------------------
   // models
@@ -166,10 +196,20 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   // the initialization of the method handle infrastructure requires large parts of the VM.
   val modeledClasses: Set[String] = Set("java/lang/invoke/MethodHandles", "java/lang/invoke/MethodHandles$Lookup", "java/lang/invoke/VarHandle")
 
-  // the operations of the interfaces generic.JDKModels, ReflectionModels, UnsafeModels and VarHandleModels, which
-  // cover disjoint sets of methods
+  lazy val proxies: ConcreteProxies = ConcreteProxies(this)
+  lazy val methodHandleModel: ConcreteMethodHandleModel = ConcreteMethodHandleModel(this)
+
+  // the class files that the interpreter creates: of proxy classes and of lambdas (LambdaMetafactory)
+  def syntheticClassFile(t: ClassType): Option[ClassFile] = proxies.classFile(t).orElse(methodHandleModel.lambdaClassFile(t))
+
+
+  // the operations of the interfaces generic.JDKModels, ReflectionModels, UnsafeModels, VarHandleModels,
+  // FileSystemModels and MethodHandleModels, which cover disjoint sets of methods, after the methods of the
+  // synthetic classes
   override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
-    super.invoke(mth, args).orElse(reflection.invoke(mth, args)).orElse(unsafe.invoke(mth, args)).orElse(varHandles.invoke(mth, args))
+    proxies.invokeProxyMethod(mth, args).orElse(methodHandleModel.invokeLambdaMethod(mth, args))
+      .orElse(super.invoke(mth, args)).orElse(reflection.invoke(mth, args)).orElse(unsafe.invoke(mth, args)).orElse(varHandles.invoke(mth, args))
+      .orElse(fileSystem.invoke(mth, args)).orElse(methodHandleModel.invoke(mth, args))
 
   // System.out.print*/println* write to the output buffers of the interpreter, other print streams execute their
   // bytecode
@@ -223,7 +263,7 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   def classType(v: Value): Type = typeOfClassObject(v)
 
   def classFileOf(t: Type): Option[ClassFile] = t match
-    case ct: ClassType => project.classFile(ct)
+    case ct: ClassType => project.classFile(ct).orElse(syntheticClassFile(ct))
     case _ => None
 
   private val wrapperTypes: Map[BaseType, ClassType] = Map(
@@ -244,27 +284,17 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
       readField(v, FieldIdent(wrapperTypes(bt), "value", bt))
     case _ => v
 
-  private def invokeMethodHandle(handleObj: Value, args: Seq[Value])(using site: Site, fixed: Fixed): Value =
-    val handle = ref(handleObj) match
-      case RefValue.Object(oid, _, _) => methodHandles.getOrElse(oid, throw UnsupportedOperationException(s"unknown method handle $handleObj"))
-      case _ => throwNPE
-    def invokeWith(mth: Method, receiver: Option[Value], params: Seq[Value]): Value =
-      val unboxed = params.zip(mth.parameterTypes).map((v, t) => unbox(t, v))
-      box(mth.returnType, interp.invoke(mth, receiver.toSeq ++ unboxed))
-    handle match
-      case GetFieldMethodHandle(cls, name, fieldType) =>
-        if isNull(args.head) then throwNPE
-        box(fieldType, readField(args.head, FieldIdent(cls, name, fieldType)))
-      case InvokeStaticMethodHandle(cls, _, name, descriptor) =>
-        val m = findMethod(cls.asClassType, name, descriptor.toJVMDescriptor)
-        ensureInitialization(m)(m.classFile.thisType)
-        invokeWith(m, None, args)
-      case h: InvokeVirtualMethodHandle =>
-        if isNull(args.head) then throwNPE
-        val resolved = findMethod(h.receiverType.asClassType, h.name, h.methodDescriptor.toJVMDescriptor)
-        val selected = sturdy.language.bytecode.algorithms.java6.selectVirtualMethod(resolved, project.classFile(typeOf(args.head).mostPreciseClassType).get)(using throwClass(site))
-        invokeWith(selected, Some(args.head), args.tail)
-      case h => throw UnsupportedOperationException(s"unsupported method handle $h")
+  private val ThreadHolderClass = ClassType("java/lang/Thread$FieldHolder")
+  private val ThreadHolder = FieldIdent(ClassTypeValues.Thread, "holder", ThreadHolderClass)
+  private val ThreadStatus = FieldIdent(ThreadHolderClass, "threadStatus", IntegerType)
+  private val ThreadHolderDaemon = FieldIdent(ThreadHolderClass, "daemon", BooleanType)
+  private val ThreadEetop = FieldIdent(ClassTypeValues.Thread, "eetop", LongType)
+  private val ThreadInterrupted = FieldIdent(ClassTypeValues.Thread, "interrupted", BooleanType)
+
+  private def theMainThread(using Site): Value = mainThread.getOrElse:
+    val t = createMainThread
+    mainThread = Some(t)
+    t
 
   // the thread that runs the interpreted program, initialized as by Thread's constructor (the VM creates it at startup)
   private def createMainThread(using site: Site): Value =
@@ -288,9 +318,14 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     writeField(thread, FieldIdent(ThreadClass, "holder", HolderClass), holder)
     writeField(thread, FieldIdent(ThreadClass, "name", ClassType.String), makeStringObj("main"))
     writeField(thread, FieldIdent(ThreadClass, "tid", LongType), Value.Int64(1))
+    writeField(thread, ThreadEetop, Value.Int64(1))
+    // the lock of interrupt and of the blocking operations of NIO (Thread.blockedOn)
+    writeField(thread, FieldIdent(ThreadClass, "interruptLock", ClassType.Object), createObject(ClassType.Object))
     thread
 
   private val PropertiesClass = ClassType("java/util/Properties")
+  private val UnsafeConstantsClass = ClassType("jdk/internal/misc/UnsafeConstants")
+  private val SharedSecretsClass = ClassType("jdk/internal/access/SharedSecrets")
 
   // the system properties that are copied from the JVM that runs the interpreter
   val hostPropertyNames: Seq[String] = Seq(
@@ -310,7 +345,8 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     ensureInitialization(init)(PropertiesClass)
     interp.invoke(init, Seq(props))
     val setProperty = findMethod(PropertiesClass, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;")
-    for name <- hostPropertyNames; value <- Option(System.getProperty(name)) do
+    val host = for name <- hostPropertyNames; value <- Option(System.getProperty(name)) yield name -> value
+    for (name, value) <- host ++ interp.extraSystemProperties do
       interp.invoke(setProperty, Seq(props, makeStringObj(name), makeStringObj(value)))
     props
 
@@ -412,7 +448,10 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def objectClone(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(cloneValue(obj))
   override def objectNotify(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   override def objectNotifyAll(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
-  override def objectWait0(obj: Value, timeoutMillis: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // no other thread can notify the waiting thread, but a child process may exit (see ConcreteProcesses)
+  override def objectWait0(obj: Value, timeoutMillis: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    processes.waitForExit(timeoutMillis.asInt64)
+    Some(void)
   override def registerNatives(cls: ClassType)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
 
   // java.lang.System, Runtime, Thread, Throwable
@@ -424,12 +463,93 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def systemGetenv(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
   override def runtimeAvailableProcessors(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(1))
   override def threadCurrentThread()(using site: Site, fixed: Fixed): Option[Value] =
-    Some(mainThread.getOrElse:
-      val t = createMainThread
-      mainThread = Some(t)
-      t)
+    Some(runningThreads.headOption.getOrElse(theMainThread))
+  override def threadCurrentCarrierThread()(using site: Site, fixed: Fixed): Option[Value] = threadCurrentThread()
   // we do not record stack traces
   override def throwableFillInStackTrace(throwable: Value, dummy: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(throwable)
+  // the interpreter has no garbage collector; the memory is the one of the JVM that runs the interpreter
+  override def runtimeGc(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def runtimeFreeMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(Runtime.getRuntime.freeMemory()))
+  override def runtimeTotalMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(Runtime.getRuntime.totalMemory()))
+  override def runtimeMaxMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(Runtime.getRuntime.maxMemory()))
+  // the identifiers of new threads are drawn from a counter in off-heap memory, which Thread.ThreadIdentifiers
+  // increments with Unsafe.getAndAddLong. As in HotSpot, it starts at 2; the main thread has the identifier 1.
+  override def threadGetNextThreadIdOffset()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int64(nextThreadIdAddress.getOrElse:
+      val address = unsafe.allocate(8, java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(2).array())
+      nextThreadIdAddress = Some(address)
+      address))
+  // the live threads: the interpreter runs the program in the main thread
+  override def threadGetThreads()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(ClassTypeValues.Thread, theMainThread +: runningThreads.reverse))
+  override def threadHoldsLock(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(obj) then throwNPE
+    Some(bool(interp.holdsMonitor(obj)))
+  // the Java fields of the thread (holder.priority, interrupted) are set by the callers
+  override def threadSetPriority0(thread: Value, priority: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def threadInterrupt0(thread: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // The interpreter is single-threaded: a started thread runs to completion before start returns, as if the starting
+  // thread was suspended until the thread terminated. While the thread runs, it is the current thread. As in the VM,
+  // the thread is alive (eetop) and runnable while it runs, its uncaught exception is dispatched to its handler
+  // (dispatchUncaughtException), and the thread exits (exit) and is terminated afterward. Threads that wait for each
+  // other (e.g., with wait and notify) do not terminate. Daemon threads are not run (see below).
+  override def threadStart0(thread: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val holder = readField(thread, ThreadHolder)
+    writeField(holder, ThreadStatus, Value.Int32(5)) // JVMTI_THREAD_STATE_ALIVE | JVMTI_THREAD_STATE_RUNNABLE
+    writeField(thread, ThreadEetop, Value.Int64(1))
+    // daemon threads (e.g., the thread of a Cleaner) typically run forever; they are never scheduled, as if the
+    // program ended before they ran (the VM does not wait for daemon threads). They stay alive and runnable.
+    if int(readField(holder, ThreadHolderDaemon)) != 0 then return Some(void)
+    runningThreads = thread :: runningThreads
+    try
+      val run = sturdy.language.bytecode.algorithms.java6.selectVirtualMethod(
+        findMethod(ClassTypeValues.Thread, "run", "()V"), project.classFile(typeOf(thread).asClassType).get)(using throwClass(site))
+      catchThrown[Value](interp.invoke(run, Seq(thread))): exc =>
+        interp.invoke(findMethod(ClassTypeValues.Thread, "dispatchUncaughtException", "(Ljava/lang/Throwable;)V"), Seq(thread, exc))
+      interp.invoke(findMethod(ClassTypeValues.Thread, "exit", "()V"), Seq(thread))
+    finally
+      runningThreads = runningThreads.tail
+      writeField(thread, ThreadEetop, Value.Int64(0))
+      writeField(holder, ThreadStatus, Value.Int32(2)) // JVMTI_THREAD_STATE_TERMINATED
+    Some(void)
+  // sleeping takes no time, but an interrupted thread does not sleep: its interrupt status is cleared and it throws
+  // an InterruptedException
+  override def threadSleep0(nanos: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val thread = threadCurrentThread().get
+    if int(readField(thread, ThreadInterrupted)) != 0 then
+      writeField(thread, ThreadInterrupted, bool(false))
+      throwClass(site)(ClassType("java/lang/InterruptedException"))
+    // while child processes run, sleeping takes the time (the program waits for the children)
+    if processes.hasPending then
+      Thread.sleep(math.max(0, nanos.asInt64 / 1000000), (math.max(0, nanos.asInt64) % 1000000).toInt)
+      processes.completeExited()
+    Some(void)
+  override def threadYield0()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // the frames of virtual threads need not be materialized, there are none
+  override def threadEnsureMaterializedForStackWalk(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // stack traces are not recorded (see throwableFillInStackTrace): the stack traces of the threads are empty
+  override def threadDumpThreads(threads: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(threads) then throwNPE
+    val StackTraceElement = ClassType("java/lang/StackTraceElement")
+    Some(newArray(ArrayType(StackTraceElement), arrayElements(threads).map(_ => newArray(StackTraceElement, Seq()))))
+  // no native libraries are linked into the VM (System.loadLibrary then looks for them in the library paths)
+  override def nativeLibrariesFindBuiltinLib(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  // the environment of the process is empty, as for System.getenv
+  override def processEnvironmentEnviron()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(ArrayType(ByteType), Seq()))
+  override def systemMapLibraryName(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE
+    Some(newString(System.mapLibraryName(hostString(name))))
+  // there are no protection domains on the stack (see ReflectionModel.classGetProtectionDomain0), and the threads
+  // inherit the context of the field inheritedAccessControlContext
+  override def accessControllerGetStackAccessControlContext()(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  override def accessControllerGetInheritedAccessControlContext()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(readField(threadCurrentThread().get, FieldIdent(ClassTypeValues.Thread, "inheritedAccessControlContext", ClassType("java/security/AccessControlContext"))))
+  // the helpful messages of NullPointerExceptions (JEP 358) are not computed, as with
+  // -XX:-ShowCodeDetailsInExceptionMessages
+  override def nullPointerExceptionGetExtendedNPEMessage(npe: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  // the stack walking modes of the JDK and the VM agree
+  override def stackStreamFactoryCheckStackWalkModes()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(true))
 
   // java.lang.ref.Reference: the interpreter has no garbage collector, so references are only cleared explicitly
   override def referenceRefersTo0(reference: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -483,10 +603,38 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     Option.when(sysOut.contains(out) || sysErr.contains(out))(void)
 
   // method handles
+  // a lookup of the caller with full privileges, as MethodHandles.lookup creates it
   override def methodHandlesLookup()(using site: Site, fixed: Fixed): Option[Value] =
-    Some(createObject(ClassType("java/lang/invoke/MethodHandles$Lookup")))
-  override def methodHandleInvokeWithArguments(handle: Value, arguments: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(invokeMethodHandle(handle, arrayElements(arguments)))
+    val caller = site match
+      case Site.Instruction(m, _) => m.classFile.thisType
+      case _ => interp.callStack.lift(1).map(_.classFile.thisType).getOrElse(ClassType.Object)
+    Some(lookupObject(caller, LookupFullPowerModes))
+
+  // the access modes of MethodHandles.Lookup: FULL_POWER_MODES (PUBLIC | PRIVATE | PROTECTED | PACKAGE | MODULE |
+  // ORIGINAL), UNCONDITIONAL and TRUSTED
+  private val LookupFullPowerModes = 0x5f
+  private val LookupUnconditional = 0x20
+  private val LookupTrusted = -1
+  private val LookupClass = ClassType("java/lang/invoke/MethodHandles$Lookup")
+
+  // a Lookup object, initialized as its constructor Lookup(Class, Class, int) does
+  def lookupObject(lookupClass: ClassType, modes: Int)(using Site): Value =
+    val lookup = createObject(LookupClass)
+    writeField(lookup, FieldIdent(LookupClass, "lookupClass", ClassType.Class), interp.classObject(lookupClass))
+    writeField(lookup, FieldIdent(LookupClass, "allowedModes", IntegerType), Value.Int32(modes))
+    lookup
+
+  // the static fields of the modeled classes (whose static initializers are not executed): the lookups
+  // MethodHandles.Lookup.PUBLIC_LOOKUP and IMPL_LOOKUP, which are created once, and $assertionsDisabled
+  private val modeledStatics = mutable.Map[String, Value]()
+  def staticFieldOfModeledClass(field: Field)(using site: Site): Option[Value] =
+    if field.classFile.thisType != LookupClass then return None
+    field.name match
+      case "PUBLIC_LOOKUP" => Some(modeledStatics.getOrElseUpdate(field.name, lookupObject(ClassType.Object, LookupUnconditional)))
+      case "IMPL_LOOKUP" => Some(modeledStatics.getOrElseUpdate(field.name, lookupObject(ClassType.Object, LookupTrusted)))
+      // assertions are disabled in the classes of the JDK
+      case "$assertionsDisabled" => Some(bool(true))
+      case _ => None
 
   // VM internals: no CDS archive is dumped or used, lambda form invokers are not logged
   override def cdsIsDumpingClassList0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
@@ -503,6 +651,164 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def arraysSupportVectorizedMismatch(a: Value, aOffset: Value, b: Value, bOffset: Value, length: Value, log2ElementSize: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(Value.Int32(~int(length)))
   override def sharedSecretsGetJavaLangAccess()(using site: Site, fixed: Fixed): Option[Value] = Some(sharedJavaLangAccess)
+  // preview features are disabled (no --enable-preview), virtual threads have no continuations (they are bound to
+  // platform threads, as on platforms without continuation support), the module system and the native field ids of
+  // the file system need no initialization
+  override def previewFeaturesIsPreviewEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def continuationSupportIsSupported0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def bootLoaderSetBootLoaderUnnamedModule0(module: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // the stack walker: a walk (callStackWalk) has an anchor, which identifies the frames that it has not yet fetched.
+  // The frames are the ones of the interpreter's call stack below the frames of the stack walker (the methods of
+  // StackWalker and AbstractStackWalker and its subclasses, as in HotSpot), without the frames of the methods that
+  // are hidden from stack traces (@Hidden) unless the mode shows hidden frames. callStackWalk fills the first batch
+  // and calls doStackWalk on the walker, which consumes the frames (and fetches more with fetchStackFrames); the
+  // anchor is invalid afterward. Frames are Class objects (FILL_CLASS_REFS_ONLY) or the StackFrameInfo objects of
+  // the buffer, whose MemberName the interpreter fills with the class, name, descriptor and flags of the method (the
+  // VM leaves name and type to MethodHandleNatives.expand), and whose bci is the pc of the frame. Live stack frames
+  // (FILL_LIVE_STACK_FRAMES) have no locals, operands or monitors.
+  private case class Frame(method: Method, pc: Int)
+
+  private val stackWalks = mutable.Map[Long, List[Frame]]()
+  private var nextAnchor = 1L
+  // the frames of the StackFrameInfo objects that the walks filled, by their addresses
+  private val frameInfos = mutable.Map[Addr, Frame]()
+
+  private val StackWalkerClass = ClassType("java/lang/StackWalker")
+  private val AbstractStackWalkerClass = ClassType("java/lang/StackStreamFactory$AbstractStackWalker")
+  private val StackFrameInfoClass = ClassType("java/lang/StackFrameInfo")
+  private val MemberNameClass = ClassType("java/lang/invoke/MemberName")
+  private val HiddenAnnotation = ClassType("jdk/internal/vm/annotation/Hidden")
+  private val CallerSensitiveAnnotation = ClassType("jdk/internal/reflect/CallerSensitive")
+  private val FillClassRefsOnly = 0x2
+  private val ShowHiddenFrames = 0x20
+
+  private def isHidden(m: Method): Boolean = m.runtimeVisibleAnnotations.exists(_.annotationType == HiddenAnnotation)
+
+  // the frames of the current call stack, innermost first, without the frame of the native that walks the stack
+  private def stackFrames: List[Frame] =
+    val methods = interp.callStack.toList
+    val sites = interp.callSites.toList
+    methods.zipWithIndex.drop(1).map: (m, i) =>
+      Frame(m, sites(i - 1) match
+        case Site.Instruction(caller, pc) if caller == m => pc
+        case _ => 0)
+
+  private def isStackWalkerFrame(f: Frame): Boolean =
+    val cls = f.method.classFile
+    cls.thisType == StackWalkerClass || cls.thisType == AbstractStackWalkerClass || cls.superclassType.contains(AbstractStackWalkerClass)
+
+  // fills the frames buffer from the start index with at most batchSize frames, returns the end index
+  private def fillFrames(anchor: Long, mode: Int, batchSize: Int, startIndex: Int, frames: Value)(using site: Site): Int =
+    val buffer = arrayElements(frames)
+    val n = math.max(0, math.min(batchSize, buffer.size - startIndex))
+    val (batch, rest) = stackWalks.getOrElse(anchor, List()).splitAt(n)
+    stackWalks(anchor) = rest
+    batch.zipWithIndex.foreach: (frame, i) =>
+      if (mode & FillClassRefsOnly) != 0 then
+        arrayOps.set(site)(frames, Value.Int32(startIndex + i), classObject(frame.method.classFile.thisType))
+      else
+        val info = buffer(startIndex + i)
+        if isNull(info) then throwNPE
+        fillFrameInfo(info, frame)
+    startIndex + batch.size
+
+  private def fillFrameInfo(info: Value, frame: Frame)(using site: Site): Unit =
+    val m = frame.method
+    val memberName = readField(info, FieldIdent(StackFrameInfoClass, "memberName", ClassType.Object))
+    val refKind = if m.isStatic then 6 else if m.isConstructor then 8 else if m.classFile.isInterfaceDeclaration then 9 else if m.isPrivate then 7 else 5
+    val flags = (m.accessFlags & 0xffff) | (if m.isConstructor then 0x00020000 else 0x00010000) |
+      (if m.runtimeVisibleAnnotations.exists(_.annotationType == CallerSensitiveAnnotation) then 0x00100000 else 0) |
+      (if isHidden(m) then 0x00400000 else 0) | (refKind << 24)
+    writeField(memberName, FieldIdent(MemberNameClass, "clazz", ClassType.Class), classObject(m.classFile.thisType))
+    writeField(memberName, FieldIdent(MemberNameClass, "name", ClassType.String), newString(m.name))
+    writeField(memberName, FieldIdent(MemberNameClass, "type", ClassType.Object), newString(m.descriptor.toJVMDescriptor))
+    writeField(memberName, FieldIdent(MemberNameClass, "flags", IntegerType), Value.Int32(flags))
+    writeField(info, FieldIdent(StackFrameInfoClass, "bci", IntegerType), Value.Int32(frame.pc))
+    ref(info) match
+      case RefValue.Object(oid, _, _) => frameInfos(oid) = frame
+      case _ => ()
+
+  override def abstractStackWalkerCallStackWalk(walker: Value, mode: Value, skipFrames: Value, contScope: Value, continuation: Value, batchSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(frames) then throwNPE
+    val m = mode.asInt64.toInt
+    val visible = stackFrames.dropWhile(isStackWalkerFrame).drop(int(skipFrames))
+      .filter(f => (m & ShowHiddenFrames) != 0 || !isHidden(f.method))
+    val anchor = nextAnchor
+    nextAnchor += 1
+    stackWalks(anchor) = visible
+    try
+      val end = fillFrames(anchor, m, int(batchSize), int(startIndex), frames)
+      val doStackWalk = findMethod(AbstractStackWalkerClass, "doStackWalk", "(JIIII)Ljava/lang/Object;")
+      Some(interp.invoke(doStackWalk, Seq(walker, Value.Int64(anchor), skipFrames, batchSize, startIndex, Value.Int32(end))))
+    finally stackWalks.remove(anchor)
+
+  override def abstractStackWalkerFetchStackFrames(walker: Value, mode: Value, anchor: Value, batchSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(frames) then throwNPE
+    if !stackWalks.contains(anchor.asInt64) then throwClassWithMessage(ClassType("java/lang/InternalError"), "doStackWalk: corrupted buffers on stack")
+    Some(Value.Int32(fillFrames(anchor.asInt64, mode.asInt64.toInt, int(batchSize), int(startIndex), frames)))
+
+  // the interpreter has no continuations
+  override def abstractStackWalkerSetContinuation(walker: Value, anchor: Value, frames: Value, continuation: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(void)
+
+  // the class, method, source file and line number of the frame (-2 for native methods, -1 if unknown); the module
+  // and the class loader are not recorded
+  override def stackTraceElementInitStackTraceElement(element: Value, frame: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(element) || isNull(frame) then throwNPE
+    val f = ref(frame) match
+      case RefValue.Object(oid, _, _) => frameInfos.getOrElse(oid, throwClassWithMessage(ClassType("java/lang/InternalError"), "frame is not filled"))
+      case _ => throwNPE
+    val ste = ClassType("java/lang/StackTraceElement")
+    val cls = f.method.classFile
+    writeField(element, FieldIdent(ste, "declaringClassObject", ClassType.Class), classObject(cls.thisType))
+    writeField(element, FieldIdent(ste, "declaringClass", ClassType.String), newString(cls.thisType.toJava))
+    writeField(element, FieldIdent(ste, "methodName", ClassType.String), newString(f.method.name))
+    writeField(element, FieldIdent(ste, "fileName", ClassType.String), cls.sourceFile.map(newString(_)).getOrElse(nullValue))
+    val line = if f.method.isNative then -2 else f.method.body.flatMap(_.lineNumber(f.pc)).getOrElse(-1)
+    writeField(element, FieldIdent(ste, "lineNumber", IntegerType), Value.Int32(line))
+    Some(void)
+
+  // the time and processes of the host: the nanoseconds since the offset (getNanoTimeAdjustment is -1 if the offset
+  // is not within 2^32 seconds of the current time), the processes of ProcessHandle (isAlive0 is the start time of a
+  // live process in milliseconds, 0 if it is unknown, -1 if the process is not alive; parent0 is -1 if the process has
+  // no parent or another start time)
+  override def vmGetNanoTimeAdjustment(offsetInSeconds: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val now = java.time.Instant.now
+    val seconds = now.getEpochSecond - offsetInSeconds.asInt64
+    Some(Value.Int64(if math.abs(seconds) > (1L << 32) then -1 else seconds * 1000000000L + now.getNano))
+  override def processHandleInitNative()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def processHandleGetCurrentPid0()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(ProcessHandle.current.pid))
+  private def startTime(p: ProcessHandle): Long =
+    p.info.startInstant.map[Long](_.toEpochMilli).orElse(0L)
+  override def processHandleIsAlive0(pid: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val p = ProcessHandle.of(pid.asInt64)
+    Some(Value.Int64(if p.isPresent && p.get.isAlive then startTime(p.get) else -1))
+  override def processHandleDestroy0(pid: Value, startTime: Value, force: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(processes.destroy(pid.asInt64, startTime.asInt64, int(force) != 0)))
+  // the children of the process (all processes for 0): their pids, the pids of their parents and their start times,
+  // as many as fit into the arrays (ppids and startTimes may be null), and their number
+  override def processHandleGetProcessPids0(pid: Value, pids: Value, ppids: Value, startTimes: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(pids) then throwNPE
+    val ps = (if pid.asInt64 == 0 then ProcessHandle.allProcesses
+      else ProcessHandle.of(pid.asInt64).map[java.util.stream.Stream[ProcessHandle]](_.children).orElse(java.util.stream.Stream.empty()))
+      .toList.toArray(Array[ProcessHandle]()).toSeq
+    def set(array: Value, i: Int, v: Long) =
+      if !isNull(array) && i < arrayElements(array).size then arrayOps.set(site)(array, Value.Int32(i), Value.Int64(v))
+    ps.zipWithIndex.foreach: (p, i) =>
+      set(pids, i, p.pid)
+      set(ppids, i, p.parent.map[Long](_.pid).orElse(0L))
+      set(startTimes, i, startTime(p))
+    Some(Value.Int32(ps.size))
+  override def processHandleCompletion(pid: Value, shouldReap: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(processes.completion(pid.asInt64))
+  // the native initialization (the search path, the SIGCHLD handler) has no effect on the interpreter
+  override def processImplInit()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def processImplForkAndExec(process: Value, mode: Value, helperPath: Value, prog: Value, argBlock: Value, argc: Value, envBlock: Value, envc: Value, dir: Value, fds: Value, redirectErrorStream: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(processes.forkAndExec(prog, argBlock, argc, envBlock, envc, dir, fds, redirectErrorStream))
+  override def processHandleParent0(pid: Value, start: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val p = ProcessHandle.of(pid.asInt64)
+    val matches = p.isPresent && (start.asInt64 == 0 || startTime(p.get) == 0 || startTime(p.get) == start.asInt64)
+    Some(Value.Int64(if matches then p.get.parent.map[Long](_.pid).orElse(-1L) else -1))
 
   // JAXP (java.xml) configuration: the JDK loads $java.home/conf/jaxp.properties (with stax, stax.properties if
   // there is no jaxp.properties) and the file of the system property java.xml.config.file, with the file system:

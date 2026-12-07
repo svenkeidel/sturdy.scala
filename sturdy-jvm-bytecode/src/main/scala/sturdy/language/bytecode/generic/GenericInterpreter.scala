@@ -662,12 +662,15 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       // monitorenter opcode 194, monitorexit opcode 195
       // the interpreter is single-threaded, hence locking a monitor always succeeds immediately.
       // we only need to check for null references (and ignore IllegalMonitorStateExceptions,
-      // which javac-generated code never triggers).
+      // which javac-generated code never triggers). The instances record the monitors that the thread holds
+      // (monitorEntered, monitorExited), e.g., for Thread.holdsLock.
       case MONITORENTER | MONITOREXIT =>
         val objectref = stack.popOrAbort()
         branchOpsUnit.boolBranch(objectOps.isNull(objectref)) {
           throwClass(ClassType.NullPointerException)
-        } {}
+        } {
+          if inst == MONITORENTER then monitorEntered(objectref) else monitorExited(objectref)
+        }
 
       // WIDE opcode 196
       case WIDE =>
@@ -856,7 +859,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     createObject(ClassType.Class)
 
   // handle invoke{interface, special, virtual}, including all side effects
+  // the descriptor of the last invokevirtual, invokespecial or invokeinterface instruction, which gives the types of
+  // the arguments of signature polymorphic methods (MethodHandle.invokeExact): their models read it before they
+  // invoke other methods
+  var invokedDescriptor: MethodDescriptor = MethodDescriptor.NoArgsAndReturnVoid
+
   private def handleObjectInvocation(mth: Method)(declaringClass: ReferenceType, name: String, methodDescriptor: MethodDescriptor)(invType: InvokeType)(using site: Site)(using Fixed): Unit =
+    invokedDescriptor = methodDescriptor
     val numArgs = methodDescriptor.parametersCount
     val args = stack.popNOrAbort(numArgs)
     val obj = stack.popOrAbort()
@@ -888,6 +897,10 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
   def invokeWrapper(using Site)(obj: V, mth: Method, args: Seq[V])(using Fixed): V =
     invoke(mth, obj +: args)
+
+  // the thread entered or exited the monitor of the object (monitorenter, monitorexit, synchronized methods)
+  protected def monitorEntered(obj: V): Unit = ()
+  protected def monitorExited(obj: V): Unit = ()
 
   // models of methods whose semantics are not (or cannot be) given by their bytecode, most importantly native methods.
   // returns None if the method has no model and should be executed normally.

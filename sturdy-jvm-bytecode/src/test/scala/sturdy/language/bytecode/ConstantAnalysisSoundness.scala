@@ -2,7 +2,7 @@ package sturdy.language.bytecode
 
 import org.opalj.br.ClassType
 import sturdy.{IsSound, Soundness}
-import sturdy.language.bytecode.abstractions.{Addr, Site}
+import sturdy.language.bytecode.abstractions.{Addr, HandleKind, Site}
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.values.Topped
@@ -37,8 +37,11 @@ object ConstantAnalysisSoundness {
               o.oid.addrs.exists:
                 case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
                 case _ => false)) ||
-              // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels)
-              (ConstantAnalysis.isLibraryView(o) && interp.project.classHierarchy.isSubtypeOf(cls.thisType, o.cls.thisType))),
+              // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels),
+              // or Proxy for proxies, whose concrete classes are not part of the project (ConcreteProxies)
+              (ConstantAnalysis.isLibraryView(o) && sturdy.language.bytecode.algorithms.java6.isSubtypeOf(cls, o.cls.thisType)(using interp.project)) ||
+              // the instances of lambdas of LambdaMetafactory, whose concrete classes are synthesized (ConcreteMethodHandleModel)
+              (ConstantAnalysis.isLibraryView(o) && interp.jdkModels.methodHandleModel.lambdaClassFile(cls.thisType).exists(_.interfaceTypes.exists(i => i == o.cls.thisType || interp.project.classHierarchy.isSubtypeOf(i, o.cls.thisType))))),
               s"no abstract object describes the object of class ${cls.thisType.toJava} allocated at $site")
           case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
             IsSound(ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||
@@ -63,6 +66,18 @@ object ConstantAnalysisSoundness {
       case Site.ReflectiveMember(m) => reflectedMember(interp, c).contains(m)
       case Site.BoxedConstant(bt, v) => boxedValue(interp, c, bt).contains(v)
       case Site.Box(_) => true
+      // the objects of the method handle model (ConstantMethodHandleModel)
+      case Site.LookupObject(cls, modes) => lookupOf(interp, c).contains((cls, modes))
+      case Site.MethodTypeObject(d) => methodTypeOf(interp, c).contains(d)
+      case Site.MethodHandleObject(kind, tpe, varargs, allocation) =>
+        interp.jdkModels.methodHandleModel.handleInfo(c).exists: h =>
+          tpe.forall(d => d.parameterTypes == h.tpe.params && d.returnType == h.tpe.ret) && h.varargs == varargs && ((kind, h.kind) match
+            case (HandleKind.Invoke(m, _), interp.jdkModels.methodHandleModel.Kind.Invoke(cm, _)) => m == cm
+            case (HandleKind.GetField(f), interp.jdkModels.methodHandleModel.Kind.GetField(cf)) => f == cf
+            case (HandleKind.PutField(f), interp.jdkModels.methodHandleModel.Kind.PutField(cf)) => f == cf
+            case (HandleKind.Invoke(_, _) | HandleKind.GetField(_) | HandleKind.PutField(_), _) => false
+            // adapted handles are allocated at the call site of the combinator (or in the library)
+            case _ => allocation == concreteSite || isModeledLibraryAllocation(interp, concreteSite, allocation))
       // the instances of a service provider class that ServiceLoader creates (with reflection, in the library)
       case Site.ServiceProvider(_) => isModeledLibraryAllocation(interp, concreteSite, Site.External)
       case _ => isModeledLibraryAllocation(interp, concreteSite, abstractSite)
@@ -87,6 +102,26 @@ object ConstantAnalysisSoundness {
       // allocated by the library (e.g., the service providers)
       case Site.External => inLibrary(concreteSite)
       case _ => false
+
+  private val LookupClass = ClassType("java/lang/invoke/MethodHandles$Lookup")
+  private val MethodTypeClass = ClassType("java/lang/invoke/MethodType")
+
+  // the lookup class and the access modes of a concrete lookup
+  private def lookupOf(interp: ConcreteInterpreter.Instance, c: CValue): Option[(ClassType, Int)] =
+    try
+      val cls = interp.typeOfClassObject(interp.jdkModels.readField(c, abstractions.FieldIdent(LookupClass, "lookupClass", ClassType.Class)))
+      val modes = interp.jdkModels.readField(c, abstractions.FieldIdent(LookupClass, "allowedModes", org.opalj.br.IntegerType)).asInt32(using interp.failure)
+      Some((cls.asClassType, modes))
+    catch case _: Exception => None
+
+  // the descriptor of a concrete method type
+  private def methodTypeOf(interp: ConcreteInterpreter.Instance, c: CValue): Option[org.opalj.br.MethodDescriptor] =
+    try
+      val ret = interp.typeOfClassObject(interp.jdkModels.readField(c, abstractions.FieldIdent(MethodTypeClass, "rtype", ClassType.Class)))
+      val params = interp.jdkModels.arrayElements(interp.jdkModels.readField(c, abstractions.FieldIdent(MethodTypeClass, "ptypes", org.opalj.br.ArrayType(ClassType.Class))))
+        .map(p => interp.typeOfClassObject(p).asFieldType)
+      Some(org.opalj.br.MethodDescriptor(scala.collection.immutable.ArraySeq.from(params), ret))
+    catch case _: Exception => None
 
   // the class member reflected by a concrete java.lang.reflect.Method, Constructor or Field object
   private def reflectedMember(interp: ConcreteInterpreter.Instance, c: CValue): Option[org.opalj.br.ClassMember] =

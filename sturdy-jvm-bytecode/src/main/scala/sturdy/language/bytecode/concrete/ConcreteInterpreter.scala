@@ -86,6 +86,9 @@ object ConcreteInterpreter extends Interpreter:
       case RefValue.Null => throw IllegalArgumentException("can't get type of null")
 
     override def ifInstanceOf[A](v: RefValue, target: ReferenceType)(ifTrue: => A)(ifFalse: => A): A = v match
+      // the class files of proxies (ConcreteProxies) are not part of the project
+      case RefValue.Object(_, cf, _) if target.isClassType && project.classFile(cf.thisType).isEmpty =>
+        if sturdy.language.bytecode.algorithms.java6.isSubtypeOf(cf, target) then ifTrue else ifFalse
       case RefValue.Object(_, cf, _) =>
         if checkInstanceOf(cf.thisType, target)(using project.classHierarchy) then ifTrue else ifFalse
       case RefValue.Array(_, _, ty, _) =>
@@ -238,6 +241,9 @@ object ConcreteInterpreter extends Interpreter:
     val stderr: StringBuilder = StringBuilder()
     // whether output of the interpreted program should also be printed to the console
     var echoOutput: Boolean = false
+    // system properties of the program in addition to the ones copied from the host (ConcreteJDKModels), e.g. the
+    // -D options of its command line; set before the program runs
+    val extraSystemProperties: scala.collection.mutable.Map[String, String] = scala.collection.mutable.LinkedHashMap()
 
     val newFrameData: FrameData = 0
     val args: List[Value] = List()
@@ -329,8 +335,11 @@ object ConcreteInterpreter extends Interpreter:
           case None =>
             throwObject(exception, pc)
 
-    // the methods currently being executed, used for debugging
+    // the methods currently being executed (innermost first)
     val callStack: scala.collection.mutable.Stack[Method] = scala.collection.mutable.Stack()
+    // the sites of the calls of the methods of callStack (the instruction of the caller that called the method), for
+    // the frames of the stack walker (ConcreteJDKModels.abstractStackWalkerCallStackWalk)
+    val callSites: scala.collection.mutable.Stack[Site] = scala.collection.mutable.Stack()
     // the call stack at the point where the interpreter failed (not set for exceptions of the interpreted program)
     var failureCallStack: List[Method] = List()
 
@@ -338,13 +347,39 @@ object ConcreteInterpreter extends Interpreter:
       // allows stopping the interpreter, e.g., on timeouts
       if Thread.interrupted() then throw InterruptedException("interpreter interrupted")
       callStack.push(mth)
+      callSites.push(site)
+      // a synchronized method holds the monitor of the receiver or of its class while it runs
+      val monitor = Option.when(mth.isSynchronized)(if mth.isStatic then classObject(mth.classFile.thisType) else args.head)
+      monitor.foreach(monitorEntered)
       try super.invoke(mth, args)
       catch
         case e: ConcreteSturdyException[?] => throw e
         case e: Throwable =>
           if failureCallStack.isEmpty then failureCallStack = callStack.toList
           throw e
-      finally callStack.pop()
+      finally
+        callStack.pop()
+        callSites.pop()
+        monitor.foreach(monitorExited)
+
+    // the number of times that the thread entered the monitors that it holds, by the address of the object
+    private val heldMonitors = scala.collection.mutable.Map[Addr, Int]()
+
+    private def monitorAddr(obj: Value): Option[Addr] = obj.asRef(using failure) match
+      case RefValue.Object(oid, _, _) => Some(oid)
+      case RefValue.Array(aid, _, _, _) => Some(aid)
+      case RefValue.Null => None
+
+    override protected def monitorEntered(obj: Value): Unit =
+      monitorAddr(obj).foreach(a => heldMonitors(a) = heldMonitors.getOrElse(a, 0) + 1)
+
+    override protected def monitorExited(obj: Value): Unit =
+      monitorAddr(obj).foreach: a =>
+        heldMonitors.getOrElse(a, 0) match
+          case n if n <= 1 => heldMonitors.remove(a)
+          case n => heldMonitors(a) = n - 1
+
+    def holdsMonitor(obj: Value): Boolean = monitorAddr(obj).exists(heldMonitors.contains)
 
     // models of native methods and of JDK methods that rely on VM initialization
     lazy val jdkModels: ConcreteJDKModels = ConcreteJDKModels(this)
@@ -358,9 +393,32 @@ object ConcreteInterpreter extends Interpreter:
     override protected def requiresInitialization(classType: ClassType): Boolean =
       !jdkModels.modeledClasses.contains(classType.fqn)
 
+    // the instances of proxy classes, which are not part of the project
+    override def createObject(classType: ClassType)(using site: Site): Value =
+      jdkModels.proxies.classFile(classType) match
+        case Some(cf) => jdkModels.proxies.createInstance(cf)
+        case None => super.createObject(classType)
+
+    // the classes of proxies and lambdas, which are not part of the project
+    override def getClassFile(classType: ClassType)(using Site): ClassFile =
+      jdkModels.syntheticClassFile(classType).getOrElse(super.getClassFile(classType))
+
+    override protected def staticFieldOfUninitializedClass(field: Field)(using Site): Value =
+      jdkModels.staticFieldOfModeledClass(field).getOrElse(super.staticFieldOfUninitializedClass(field))
+
     // class objects are unique per type
     private val classObjects = scala.collection.mutable.Map[Type, Value]()
     private val classObjectTypes = scala.collection.mutable.Map[Addr, Type]()
+
+    // all classes are defined by the boot loader (their class loader is null) and are members of its unnamed module
+    // (a Module without name, loader and descriptor, as Module(ClassLoader) creates it), since the module system is
+    // not initialized
+    private val ModuleClass = ClassType("java/lang/Module")
+    private var bootUnnamedModule: Option[Value] = None
+    private def unnamedModule(using Site): Value = bootUnnamedModule.getOrElse:
+      val m = createObject(ModuleClass)
+      bootUnnamedModule = Some(m)
+      m
 
     override def classObject(t: Type)(using site: Site): Value =
       classObjects.get(t) match
@@ -372,11 +430,17 @@ object ConcreteInterpreter extends Interpreter:
           val obj = createObject(ClassType.Class)
           val classCF = getClassFile(ClassType.Class)
           componentObj.foreach(objectOps.setField(site, classCF)(obj, FieldIdent.ClassComponentType, _))
+          objectOps.setField(site, classCF)(obj, FieldIdent(ClassType.Class, "module", ModuleClass), unnamedModule)
           classObjects += t -> obj
           obj.asRef(using failure) match
             case RefValue.Object(oid, _, _) => classObjectTypes += oid -> t
             case _ => ()
           obj
+
+    // the type represented by the object, if it is a class object
+    def classObjectType(v: Value): Option[Type] = v.asRef(using failure) match
+      case RefValue.Object(oid, _, _) => classObjectTypes.get(oid)
+      case _ => None
 
     // the type represented by a class object
     def typeOfClassObject(v: Value): Type = v.asRef(using failure) match

@@ -55,6 +55,33 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   def classGetEnclosingMethod0(cls: V)(using Site, Fixed): Option[V] = None
   def classGetEnumConstantsShared(cls: V)(using Site, Fixed): Option[V] = None
   def classNewInstance(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetNestHost0(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetPermittedSubclasses0(cls: V)(using Site, Fixed): Option[V] = None
+  def classIsRecord0(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetRecordComponents0(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetInterfaces0(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetProtectionDomain0(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetGenericSignature0(cls: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // annotations: the VM passes the attributes that hold the annotations (RuntimeVisibleAnnotations, ...) to the JDK
+  // as byte arrays in the format of the class file, whose indices refer to the constant pool of the class
+  // (jdk.internal.reflect.ConstantPool), which the JDK parses (sun.reflect.annotation.AnnotationParser)
+
+  def classGetRawAnnotations(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetRawTypeAnnotations(cls: V)(using Site, Fixed): Option[V] = None
+  def classGetConstantPool(cls: V)(using Site, Fixed): Option[V] = None
+  def executableGetTypeAnnotationBytes0(executable: V)(using Site, Fixed): Option[V] = None
+  def fieldGetTypeAnnotationBytes0(field: V)(using Site, Fixed): Option[V] = None
+  // the natives of jdk.internal.reflect.ConstantPool, whose receiver is the ConstantPool object and whose first
+  // parameter is the class (constantPoolOop)
+  def constantPoolGetSize0(pool: V, cls: V)(using Site, Fixed): Option[V] = None
+  def constantPoolGetTagAt0(pool: V, cls: V, index: V)(using Site, Fixed): Option[V] = None
+  def constantPoolGetIntAt0(pool: V, cls: V, index: V)(using Site, Fixed): Option[V] = None
+  def constantPoolGetLongAt0(pool: V, cls: V, index: V)(using Site, Fixed): Option[V] = None
+  def constantPoolGetFloatAt0(pool: V, cls: V, index: V)(using Site, Fixed): Option[V] = None
+  def constantPoolGetDoubleAt0(pool: V, cls: V, index: V)(using Site, Fixed): Option[V] = None
+  def constantPoolGetUTF8At0(pool: V, cls: V, index: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.Class: the members
@@ -71,11 +98,26 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   def classGetConstructor(cls: V, parameterTypes: V)(using Site, Fixed): Option[V] = None
   def classGetDeclaredField(cls: V, name: V)(using Site, Fixed): Option[V] = None
   def classGetField(cls: V, name: V)(using Site, Fixed): Option[V] = None
+  // the natives of the JDK's implementations of getDeclaredMethods and getDeclaredConstructors (with publicOnly)
+  def classGetDeclaredMethods0(cls: V, publicOnly: V)(using Site, Fixed): Option[V] = None
+  def classGetDeclaredConstructors0(cls: V, publicOnly: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // jdk.internal.reflect.Reflection
 
   def reflectionGetCallerClass()(using Site, Fixed): Option[V] = None
+  // the access flags of the class file (unlike Class.getModifiers, not those of the InnerClasses attribute)
+  def reflectionGetClassAccessFlags(cls: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.reflect.Proxy: the JDK generates the class of a proxy and defines it in a dynamic module, which the
+  // interpreters do not support. The methods of a proxy call the invocation handler (InvocationHandler.invoke). The
+  // JDK creates proxies for annotations (AnnotationParser.annotationForMap).
+
+  def proxyNewProxyInstance(loader: V, interfaces: V, handler: V)(using Site, Fixed): Option[V] = None
+  def proxyIsProxyClass(cls: V)(using Site, Fixed): Option[V] = None
+  def proxyGetProxyClass(loader: V, interfaces: V)(using Site, Fixed): Option[V] = None
+  def proxyGetInvocationHandler(proxy: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.reflect.Method, Constructor and Field
@@ -91,6 +133,8 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   def memberGetModifiers(member: V)(using Site, Fixed): Option[V] = None
   // Executable.getParameterCount (Method and Constructor)
   def executableGetParameterCount(executable: V)(using Site, Fixed): Option[V] = None
+  // the parameters of the MethodParameters attribute (Method and Constructor), null without the attribute
+  def executableGetParameters0(executable: V)(using Site, Fixed): Option[V] = None
   def methodGetReturnType(method: V)(using Site, Fixed): Option[V] = None
   def methodInvoke(method: V, obj: V, args: V)(using Site, Fixed): Option[V] = None
   def constructorNewInstance(ctor: V, args: V)(using Site, Fixed): Option[V] = None
@@ -134,6 +178,8 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   private val Field = "java/lang/reflect/Field"
   private val AccessibleObject = "java/lang/reflect/AccessibleObject"
   private val Array = "java/lang/reflect/Array"
+  private val Executable = "java/lang/reflect/Executable"
+  private val ConstantPool = "jdk/internal/reflect/ConstantPool"
   private val ClsArr = s"[$Cls"
   private val MethodD = "Ljava/lang/reflect/Method;"
   private val ConstructorD = "Ljava/lang/reflect/Constructor;"
@@ -168,6 +214,26 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
     op(s"$Class.getEnclosingMethod0()[$Obj")(a => classGetEnclosingMethod0(a(0))),
     op(s"$Class.getEnumConstantsShared()[$Obj")(a => classGetEnumConstantsShared(a(0))),
     op(s"$Class.newInstance()$Obj")(a => classNewInstance(a(0))),
+    op(s"$Class.getNestHost0()$Cls")(a => classGetNestHost0(a(0))),
+    op(s"$Class.getPermittedSubclasses0()$ClsArr")(a => classGetPermittedSubclasses0(a(0))),
+    op(s"$Class.isRecord0()Z")(a => classIsRecord0(a(0))),
+    op(s"$Class.getRecordComponents0()[Ljava/lang/reflect/RecordComponent;")(a => classGetRecordComponents0(a(0))),
+    op(s"$Class.getInterfaces0()$ClsArr")(a => classGetInterfaces0(a(0))),
+    op(s"$Class.getProtectionDomain0()Ljava/security/ProtectionDomain;")(a => classGetProtectionDomain0(a(0))),
+    op(s"$Class.getGenericSignature0()$Str")(a => classGetGenericSignature0(a(0))),
+
+    op(s"$Class.getRawAnnotations()[B")(a => classGetRawAnnotations(a(0))),
+    op(s"$Class.getRawTypeAnnotations()[B")(a => classGetRawTypeAnnotations(a(0))),
+    op(s"$Class.getConstantPool()L$ConstantPool;")(a => classGetConstantPool(a(0))),
+    op(s"$Executable.getTypeAnnotationBytes0()[B")(a => executableGetTypeAnnotationBytes0(a(0))),
+    op(s"$Field.getTypeAnnotationBytes0()[B")(a => fieldGetTypeAnnotationBytes0(a(0))),
+    op(s"$ConstantPool.getSize0($Obj)I")(a => constantPoolGetSize0(a(0), a(1))),
+    op(s"$ConstantPool.getTagAt0(${Obj}I)B")(a => constantPoolGetTagAt0(a(0), a(1), a(2))),
+    op(s"$ConstantPool.getIntAt0(${Obj}I)I")(a => constantPoolGetIntAt0(a(0), a(1), a(2))),
+    op(s"$ConstantPool.getLongAt0(${Obj}I)J")(a => constantPoolGetLongAt0(a(0), a(1), a(2))),
+    op(s"$ConstantPool.getFloatAt0(${Obj}I)F")(a => constantPoolGetFloatAt0(a(0), a(1), a(2))),
+    op(s"$ConstantPool.getDoubleAt0(${Obj}I)D")(a => constantPoolGetDoubleAt0(a(0), a(1), a(2))),
+    op(s"$ConstantPool.getUTF8At0(${Obj}I)$Str")(a => constantPoolGetUTF8At0(a(0), a(1), a(2))),
 
     op(s"$Class.getDeclaredMethods()[$MethodD")(a => classGetDeclaredMethods(a(0))),
     op(s"$Class.getMethods()[$MethodD")(a => classGetMethods(a(0))),
@@ -181,8 +247,17 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
     op(s"$Class.getConstructor($ClsArr)$ConstructorD")(a => classGetConstructor(a(0), a(1))),
     op(s"$Class.getDeclaredField($Str)$FieldD")(a => classGetDeclaredField(a(0), a(1))),
     op(s"$Class.getField($Str)$FieldD")(a => classGetField(a(0), a(1))),
+    op(s"$Class.getDeclaredMethods0(Z)[$MethodD")(a => classGetDeclaredMethods0(a(0), a(1))),
+    op(s"$Class.getDeclaredConstructors0(Z)[$ConstructorD")(a => classGetDeclaredConstructors0(a(0), a(1))),
+    op(s"$Executable.getParameters0()[Ljava/lang/reflect/Parameter;")(a => executableGetParameters0(a(0))),
 
     op(s"jdk/internal/reflect/Reflection.getCallerClass()$Cls")(_ => reflectionGetCallerClass()),
+    op(s"jdk/internal/reflect/Reflection.getClassAccessFlags($Cls)I")(a => reflectionGetClassAccessFlags(a(0))),
+    op(s"java/lang/reflect/Proxy.newProxyInstance(Ljava/lang/ClassLoader;[${Cls}Ljava/lang/reflect/InvocationHandler;)$Obj")(a =>
+      proxyNewProxyInstance(a(0), a(1), a(2))),
+    op(s"java/lang/reflect/Proxy.isProxyClass($Cls)Z")(a => proxyIsProxyClass(a(0))),
+    op(s"java/lang/reflect/Proxy.getProxyClass(Ljava/lang/ClassLoader;[$Cls)$Cls")(a => proxyGetProxyClass(a(0), a(1))),
+    op(s"java/lang/reflect/Proxy.getInvocationHandler($Obj)Ljava/lang/reflect/InvocationHandler;")(a => proxyGetInvocationHandler(a(0))),
 
     op(s"$AccessibleObject.setAccessible([Ljava/lang/reflect/AccessibleObject;Z)V")(a => accessibleObjectSetAccessibleAll(a(0), a(1))),
     op(s"$AccessibleObject.trySetAccessible()Z")(a => accessibleObjectTrySetAccessible(a(0))),

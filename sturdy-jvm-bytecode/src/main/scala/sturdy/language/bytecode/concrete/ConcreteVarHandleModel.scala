@@ -99,6 +99,29 @@ class ConcreteVarHandleModel(natives: ConcreteJDKModels) extends VarHandleModels
     val (addr, rest) = target(h, args)
     Some(f(store.read(addr).get, rest, store.write(addr, _)))
 
+  // the var handles that the JDK creates itself, which the models above do not register (e.g., the byte array views of
+  // MethodHandles.byteArrayViewVarHandle, which jdk.internal.util.ByteArray uses, and their copies with
+  // withInvokeExactBehavior): their access methods call the implementation of the access mode in the class of the
+  // handle, a static method with the name of the access method that takes the handle, the coordinates and the values
+  // (e.g., VarHandleByteArrayAsInts.ArrayHandle.get(VarHandle, Object, int)), as the access methods do in the JDK
+  override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    if mth.classFile.thisType == VarHandleClass && mth.isNative && mth.isNotStatic then
+      ref(args.head) match
+        case RefValue.Object(oid, cf, _) if !handles.contains(oid) && cf.thisType != VarHandleClass =>
+          implementation(cf, mth.name, args.size) match
+            case Some(impl) =>
+              ensureInitialization(impl)(impl.classFile.thisType)
+              Some(natives.interp.invoke(impl, args))
+            case None => super.invoke(mth, args)
+        case _ => super.invoke(mth, args)
+    else super.invoke(mth, args)
+
+  private def implementation(handleClass: ClassFile, accessMode: String, arity: Int): Option[Method] =
+    Iterator.iterate(Option(handleClass))(_.flatMap(_.superclassType).flatMap(interp.project.classFile)).takeWhile(_.isDefined).flatten
+      .flatMap(_.methods.find(m => m.isStatic && m.name == accessMode && m.parameterTypes.size == arity &&
+        m.parameterTypes.headOption.contains(VarHandleClass)))
+      .nextOption()
+
   override def methodHandlesArrayElementVarHandle(arrayClass: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(arrayHandle(arrayClass))
   override def lookupFindVarHandle(lookup: Value, declaringClass: Value, name: Value, fieldType: Value)(using site: Site, fixed: Fixed): Option[Value] =

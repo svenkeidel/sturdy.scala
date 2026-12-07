@@ -19,7 +19,7 @@ import sturdy.fix.{Fixpoint, Logger}
 import sturdy.language.bytecode.{Interpreter, abstractions}
 import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exceptions, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Numbers, Site, StaticMethodDeclaration, getIdent, given}
 import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveMethod, selectMethodForInvocation}
-import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, ReflectionLookup, ThrowClass, given}
+import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, MethodModels, ReflectionLookup, ThrowClass, given}
 import sturdy.language.bytecode.util.{ClassTypeValues, given}
 import sturdy.values.{Combine, Join, MaybeChanged, Topped, Widen, Widening, given}
 import sturdy.values.booleans.given
@@ -141,8 +141,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     if alternatives.isEmpty then throw IllegalStateException("no alternatives to join")
     mapJoin(alternatives, _())
 
-  // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object
-  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method])(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+  // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object.
+  // unknownCall: the effects on the arguments of a call of a method of an unknown object that is not summarized (as
+  // the effects of a library method without a model, see ConstantAnalysis.Instance.libraryModel).
+  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (Site, StaticMth, Seq[Value]) => Value)(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
 
     override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =
@@ -188,7 +190,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
           if isLibraryView(o) then
             // the class of a view (see ConstantJDKModels) is the interface that the library method declares, the method is
             // that of the interface (or of Object), which the models handle
-            declaredMethod(o.cls, staticMethod) match
+            // (or of the declaring class of the method, for the interfaces of proxies, whose class is Proxy)
+            declaredMethod(o.cls, staticMethod).orElse(project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod))) match
               case Some(mth) => invoke(objectRef(o), mth, args)
               case None => topOf(staticMethod.descriptor.returnType)
           else
@@ -203,10 +206,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         // methods of unknown objects are not analyzed, unless they are summarized library methods
         Option.when(ref.unknown)(() => libraryMethod(staticMethod) match
           case Some(mth) => invoke(topRef.copy(maybeNull = false), mth, args)
-          case None =>
-            // the method may throw the exceptions that its declaration declares
-            val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions)
-            joinAll((() => topOf(staticMethod.descriptor.returnType)) +: declared.map(c => () => throwClass(site)(c)))) ++
+          case None => unknownCall(site, staticMethod, args)) ++
         Option.when(ref.mayBeNull)(() => npe(site)))
 
     override def makeNull(): RefValue = nullRef
@@ -301,6 +301,19 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   // the exceptions in the throws clause of a method (the analysis assumes that library methods without a model or
   // summary only throw these)
   def declaredExceptions(m: Method): Seq[ClassType] = m.exceptionTable.toSeq.flatMap(_.exceptions)
+
+  // the access methods of VarHandle (signature polymorphic, JVM spec §2.9.3) declare no exceptions, but throw the
+  // exceptions of their access: NullPointerException, ClassCastException, IndexOutOfBoundsException (array elements
+  // and byte array views), IllegalStateException (misaligned atomic accesses of byte array views),
+  // UnsupportedOperationException (unsupported access modes). The invocation methods of MethodHandle (invokeExact,
+  // invoke) declare Throwable, but the invoke instructions name them with the descriptors of the call sites, which
+  // their declarations do not have.
+  def accessExceptions(declaringClass: ReferenceType, name: String)(using project: Project[URL]): Seq[ClassType] =
+    def polymorphic(cls: ClassType) = declaringClass == cls && project.classFile(cls).exists(_.methods.exists(m =>
+      m.name == name && m.isNative && m.isVarargs && m.parameterTypes == Seq(ArrayType(ClassType.Object))))
+    if polymorphic(ClassType("java/lang/invoke/VarHandle")) then Seq(ClassType("java/lang/RuntimeException"))
+    else if polymorphic(ClassType("java/lang/invoke/MethodHandle")) then Seq(ClassType.Throwable)
+    else Seq()
 
   // the declaration of a method in an interface, its superinterfaces or Object
   def declaredMethod(cf: ClassFile, m: StaticMethodDeclaration)(using project: Project[URL]): Option[Method] =
@@ -628,7 +641,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
       new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using AbstractObjectOps(summarizedLibraryMethod)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
+        using AbstractObjectOps(summarizedLibraryMethod, unknownLibraryCall)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
       )
 
     override val arrayOps: ArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin] =
@@ -640,7 +653,9 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       // template methods on objects of the program are analyzed (see templateClasses), even if a model exists
       reflection.invoke(mth, args)
+        .orElse(methodHandles.invoke(mth, args))
         .orElse(if isTemplateMethod(mth, args) then None else models.invoke(mth, args))
+        .orElse(fileSystem.invoke(mth, args))
         .orElse(libraryModel(mth, args))
 
     // models of the reflection API and of boxing
@@ -648,6 +663,12 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     // models of library methods that return objects of the program
     private lazy val models = ConstantJDKModels(this)
+
+    // models of method handles, method types and lambda metafactories
+    private lazy val methodHandles = ConstantMethodHandleModel(this, models, reflection)
+
+    // models of the natives of the file system
+    private lazy val fileSystem = ConstantFileSystemModel(this)
 
     private def libraryModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       if isTemplateMethod(mth, args) then None
@@ -659,8 +680,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
           case None =>
             models.writeArrayArguments(mth, args)
-            // the method may throw the exceptions that it declares (e.g., IOException)
-            Some(joinAll((() => topOf(mth.returnType)) +: declaredExceptions(mth).map(c => () => throwClass(site)(c))))
+            Some(unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name)))
           case Some(summary) => Some(applySummary(mth, args, summary))
       else None
 
@@ -718,11 +738,41 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case _ => topOf(ty)
 
     // the summarized library method that a call of the static method on an unknown object resolves to
+    // a method of an unknown object may add anything to the collections that it gets, and write the fields that
+    // library classes declare in the objects of the program and the arrays that it gets (as in libraryModel)
+    private def unknownLibraryCall(site: Site, staticMethod: StaticMth, args: Seq[Value]): Value =
+      args.foreach(models.makeUnknown)
+      models.writeLibraryFields(args)
+      val declaringClass = staticMethod.declaringClass match
+        case c: ClassType => c.fqn
+        case t => t.toJVMTypeName
+      models.writeArrayArguments(declaringClass, staticMethod.name, args)
+      // the method may throw the exceptions that its declaration declares
+      val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions) ++
+        accessExceptions(staticMethod.declaringClass, staticMethod.name)
+      unknownResult(staticMethod.descriptor.returnType, declared)(using site)
+
+    // the result of a library method that the analysis does not know: an unknown value of the return type, or one of
+    // the exceptions that the method declares (e.g., IOException). The method may throw any subclass of a declared
+    // exception (e.g., NoSuchFileException), so an exception that has subclasses may also be an unknown exception.
+    def unknownResult(returnType: Type, declared: Seq[ClassType], others: Seq[ClassType] = Seq())(using site: Site): Value =
+      val exceptions = (declared ++ others).distinct
+      val subclasses = declared.exists(c => project.classHierarchy.directSubtypesOf(c).nonEmpty)
+      joinAll(((() => topOf(returnType)) +: exceptions.map(c => () => throwClass(site)(c))) ++
+        Option.when(subclasses)(() => throwObject(Value.ReferenceValue(topRef.copy(maybeNull = false)), currentPC)))
+
+    private val MethodHandleType = ClassType("java/lang/invoke/MethodHandle")
+
     private def summarizedLibraryMethod(staticMethod: StaticMth): Option[Method] =
       project.classFile(staticMethod.declaringClass).filter(cf => !cf.isInterfaceDeclaration).flatMap: cf =>
         project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)
           .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
-      .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) && LibrarySummaries.hasSummary(m))
+          // the signature polymorphic methods of MethodHandle (invokeExact, invoke) match any descriptor
+          .orElse(Option.when(cf.thisType == MethodHandleType)(cf.methods.find(m => m.name == staticMethod.name && m.isNative && m.isVarargs)).flatten)
+      .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) &&
+        // a method with a model is only selected if no subclass can override it (e.g., StackWalker.walk)
+        (LibrarySummaries.hasSummary(m) || ((m.isFinal || m.classFile.isFinal) && (models.modeledMethods.contains(MethodModels.key(m)) ||
+          methodHandles.modeledMethods.contains(MethodModels.key(m))))))
       // the parsers of the XML factories call the handlers of the program (ConstantJDKModels)
       .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 
