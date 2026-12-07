@@ -136,6 +136,11 @@ class ConcreteMethodHandleModel(natives: ConcreteJDKModels) extends MethodHandle
       case None => throw UnsupportedOperationException(s"method handle that the JDK created: ${typeOf(v).toJava}"))
     case _ => throw IllegalArgumentException(s"not a method handle: $v")
 
+  // the handle of a method handle object of the model (for the soundness tests of the analysis)
+  def handleInfo(v: Value): Option[Handle] = ref(v) match
+    case RefValue.Object(oid, _, _) => handles.get(oid)
+    case _ => None
+
   def isHandle(v: Value): Boolean = ref(v) match
     case RefValue.Object(oid, _, _) => handles.contains(oid) || interp.methodHandles.contains(oid)
     case _ => false

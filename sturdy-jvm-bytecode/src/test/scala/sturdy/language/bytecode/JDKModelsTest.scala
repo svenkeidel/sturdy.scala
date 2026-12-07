@@ -84,7 +84,9 @@ class JDKModelsTest extends AnyFunSuite:
     val versionSpecific = Set("jdk/internal/misc/CDS.getCDSConfigStatus()I", "jdk/xml/internal/JdkXmlConfig.loadConfig(Z)V",
       "java/lang/Class.forName0(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
       "jdk/internal/misc/Unsafe.knownObjectFieldOffset0(Ljava/lang/Class;Ljava/lang/String;)J")
-    for (name, i) <- interfaces do
+    // the analysis models methods of java.lang.invoke whose bytecode the concrete interpreter executes
+    val analysisMethodHandles = sturdy.language.bytecode.analyses.ConstantMethodHandleModel(NjrTests.RecordingAnalysis(project, globalHeap = false), null, null)
+    for (name, i) <- interfaces :+ ("ConstantMethodHandleModel" -> analysisMethodHandles) do
       val missing = i.modeledMethods.filterNot(k => exists(k) || versionSpecific.contains(k))
       assert(missing.isEmpty, s"$name has operations for methods that are not in the JDK: ${missing.toSeq.sorted.mkString(", ")}")
 

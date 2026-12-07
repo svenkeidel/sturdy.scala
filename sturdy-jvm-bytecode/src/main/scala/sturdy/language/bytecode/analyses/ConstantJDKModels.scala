@@ -221,6 +221,8 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
         case _ => Seq()
       // the contents of a proxy (whose methods call its invocation handler) are unknown
       case Some(ViewKind.Proxy) => Seq(Source.Unknown)
+      // the contents of a lambda (whose method calls its implementation) are unknown
+      case Some(ViewKind.Lambda(_, _)) => Seq(Source.Unknown)
 
   // the contents of a slot, None if the slot is empty
   private def read(v: Value, slot: Slot)(using site: Site): Option[Value] =
@@ -883,6 +885,13 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   // the operations of the interface (generic.JDKModels). Operations on views that are not modeled: the result is
   // unknown, the method is not analyzed
+  // a lookup of the caller with full privileges (see ConstantMethodHandleModel)
+  override def methodHandlesLookup()(using site: Site, fixed: Fixed): Option[Value] =
+    val caller = site match
+      case Site.Instruction(m, _) => m.classFile.thisType
+      case _ => ClassType.Object
+    Some(interp.createObject(ClassType("java/lang/invoke/MethodHandles$Lookup"))(using Site.LookupObject(caller, 0x5f)))
+
   override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
     super.invoke(mth, args).orElse:
       if mth.isStatic then None

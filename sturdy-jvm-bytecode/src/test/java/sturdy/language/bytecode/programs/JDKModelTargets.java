@@ -1643,6 +1643,109 @@ public class JDKModelTargets {
         return r;
     }
 
+    // the methods, constructors and fields of the program that the method handles below refer to; handleCalls counts
+    // their calls (the result of a target depends on the calls that the analysis must analyze)
+    static int handleCalls;
+
+    static final class HandleTarget {
+        int value;
+        private final int secret = 5;
+        HandleTarget(int start) { value = start; handleCalls++; }
+        int add(int d) { value += d; handleCalls += 10; return value; }
+        static int twice(int x) { handleCalls += 100; return 2 * x; }
+        String describe(String prefix, Object... rest) { handleCalls += 1000; return prefix + value + rest.length; }
+        private int peek() { handleCalls += 10000; return secret; }
+        @Override public String toString() { handleCalls += 100000; return "T" + value; }
+    }
+
+    static class HandleBase { String who() { return "base"; } }
+    static final class HandleDerived extends HandleBase { @Override String who() { handleCalls += 1000000; return "derived"; } }
+
+    static int square(int x) { handleCalls += 7; return x * x; }
+
+    public interface IntOp { int apply(int x); }
+
+    // method handles of methods, constructors and fields of the program (Lookup.find*, invokeExact, invoke with
+    // conversions and varargs collection, bindTo, filterReturnValue, guardWithTest, catchException)
+    public static int programMethodHandles() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        handleCalls = 0;
+        java.lang.invoke.MethodHandle ctor = lookup.findConstructor(HandleTarget.class, java.lang.invoke.MethodType.methodType(void.class, int.class));
+        HandleTarget t = (HandleTarget) ctor.invokeExact(3);
+        java.lang.invoke.MethodHandle add = lookup.findVirtual(HandleTarget.class, "add", java.lang.invoke.MethodType.methodType(int.class, int.class));
+        int r = (int) add.invokeExact(t, 4) == 7 ? 1 : 0;
+        java.lang.invoke.MethodHandle twice = lookup.findStatic(HandleTarget.class, "twice", java.lang.invoke.MethodType.methodType(int.class, int.class));
+        Object boxed = twice.invoke(Integer.valueOf(21));
+        r += boxed.equals(42) ? 10 : 0;
+        java.lang.invoke.MethodHandle getter = lookup.findGetter(HandleTarget.class, "value", int.class);
+        java.lang.invoke.MethodHandle setter = lookup.findSetter(HandleTarget.class, "value", int.class);
+        setter.invokeExact(t, 100);
+        r += (int) getter.invokeExact(t) == 100 ? 100 : 0;
+        java.lang.invoke.MethodHandle peek = lookup.findVirtual(HandleTarget.class, "peek", java.lang.invoke.MethodType.methodType(int.class));
+        java.lang.invoke.MethodHandle bound = add.bindTo(t);
+        r += (int) peek.invokeExact(t) == 5 && (int) bound.invokeExact(1) == 101 ? 1000 : 0;
+        java.lang.invoke.MethodHandle describe = lookup.findVirtual(HandleTarget.class, "describe",
+            java.lang.invoke.MethodType.methodType(String.class, String.class, Object[].class));
+        r += ((String) describe.invoke(t, "v", "a", "b")).equals("v1012") ? 10000 : 0;
+        java.lang.invoke.MethodHandle who = lookup.findVirtual(HandleBase.class, "who", java.lang.invoke.MethodType.methodType(String.class));
+        r += ((String) who.invokeExact((HandleBase) new HandleDerived())).equals("derived") ? 100000 : 0;
+        // twice, then add to t
+        java.lang.invoke.MethodHandle filtered = java.lang.invoke.MethodHandles.filterReturnValue(twice, bound);
+        r += (int) filtered.invokeExact(5) == 111 ? 1000000 : 0;
+        try {
+            int wrong = (int) add.invokeExact(t, (long) 1);
+        } catch (java.lang.invoke.WrongMethodTypeException e) {
+            r += 10000000;
+        }
+        return handleCalls == 1011231 ? r : -r;
+    }
+
+    // lambdas of LambdaMetafactory whose implementations are methods of the program (non-capturing, capturing,
+    // generic interfaces with boxing), and the string concatenation of StringConcatFactory (which calls toString)
+    @SuppressWarnings("unchecked")
+    public static int programLambdas() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        handleCalls = 0;
+        java.lang.invoke.MethodType intToInt = java.lang.invoke.MethodType.methodType(int.class, int.class);
+        java.lang.invoke.MethodHandle impl = lookup.findStatic(JDKModelTargets.class, "square", intToInt);
+        IntOp op = (IntOp) java.lang.invoke.LambdaMetafactory.metafactory(lookup, "apply",
+            java.lang.invoke.MethodType.methodType(IntOp.class), intToInt, impl, intToInt).getTarget().invokeExact();
+        int r = op.apply(7) == 49 ? 1 : 0;
+        java.lang.invoke.MethodHandle add = lookup.findVirtual(HandleTarget.class, "add", intToInt);
+        HandleTarget t = new HandleTarget(10);
+        IntOp adder = (IntOp) java.lang.invoke.LambdaMetafactory.metafactory(lookup, "apply",
+            java.lang.invoke.MethodType.methodType(IntOp.class, HandleTarget.class), intToInt, add, intToInt).getTarget().invokeExact(t);
+        r += adder.apply(5) == 15 && t.value == 15 ? 10 : 0;
+        java.util.function.Function<Integer, Integer> f = (java.util.function.Function<Integer, Integer>)
+            java.lang.invoke.LambdaMetafactory.metafactory(lookup, "apply", java.lang.invoke.MethodType.methodType(java.util.function.Function.class),
+                java.lang.invoke.MethodType.methodType(Object.class, Object.class), impl,
+                java.lang.invoke.MethodType.methodType(Integer.class, Integer.class)).getTarget().invokeExact();
+        r += f.apply(3) == 9 ? 100 : 0;
+        String s = (String) java.lang.invoke.StringConcatFactory.makeConcatWithConstants(lookup, "concat",
+            java.lang.invoke.MethodType.methodType(String.class, Object.class), "<\u0001>").getTarget().invokeExact((Object) t);
+        r += s.equals("<T15>") ? 1000 : 0;
+        return handleCalls == 100025 ? r : -r;
+    }
+
+    // method handles that the analysis does not know (they are returned by a library method without a model): their
+    // invocation calls the methods of the program and writes the fields of the program that the handles refer to
+    public static int unknownProgramHandles() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        handleCalls = 0;
+        java.util.concurrent.atomic.AtomicReference<java.lang.invoke.MethodHandle> ref = new java.util.concurrent.atomic.AtomicReference<>(
+            lookup.findStatic(JDKModelTargets.class, "square", java.lang.invoke.MethodType.methodType(int.class, int.class)));
+        int r = (int) ref.get().invokeExact(6) == 36 ? 1 : 0;
+        HandleTarget t = new HandleTarget(1);
+        ref.set(lookup.findVirtual(HandleTarget.class, "add", java.lang.invoke.MethodType.methodType(int.class, int.class)));
+        r += (int) ref.get().invokeExact(t, 2) == 3 ? 10 : 0;
+        ref.set(lookup.findStaticSetter(JDKModelTargets.class, "handleCalls", int.class));
+        ref.get().invokeExact(handleCalls + 1000);
+        ref.set(lookup.findSetter(HandleTarget.class, "value", int.class));
+        ref.get().invokeExact(t, 40);
+        r += t.value == 40 ? 100 : 0;
+        return handleCalls == 1018 ? r : -r;
+    }
+
     // VM.getNanoTimeAdjustment (the system clock)
     public static int systemClock() {
         java.time.Instant now = java.time.Instant.now();

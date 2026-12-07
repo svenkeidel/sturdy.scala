@@ -653,6 +653,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       // template methods on objects of the program are analyzed (see templateClasses), even if a model exists
       reflection.invoke(mth, args)
+        .orElse(methodHandles.invoke(mth, args))
         .orElse(if isTemplateMethod(mth, args) then None else models.invoke(mth, args))
         .orElse(fileSystem.invoke(mth, args))
         .orElse(libraryModel(mth, args))
@@ -662,6 +663,9 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     // models of library methods that return objects of the program
     private lazy val models = ConstantJDKModels(this)
+
+    // models of method handles, method types and lambda metafactories
+    private lazy val methodHandles = ConstantMethodHandleModel(this, models, reflection)
 
     // models of the natives of the file system
     private lazy val fileSystem = ConstantFileSystemModel(this)
@@ -757,13 +761,18 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       joinAll(((() => topOf(returnType)) +: exceptions.map(c => () => throwClass(site)(c))) ++
         Option.when(subclasses)(() => throwObject(Value.ReferenceValue(topRef.copy(maybeNull = false)), currentPC)))
 
+    private val MethodHandleType = ClassType("java/lang/invoke/MethodHandle")
+
     private def summarizedLibraryMethod(staticMethod: StaticMth): Option[Method] =
       project.classFile(staticMethod.declaringClass).filter(cf => !cf.isInterfaceDeclaration).flatMap: cf =>
         project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)
           .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
+          // the signature polymorphic methods of MethodHandle (invokeExact, invoke) match any descriptor
+          .orElse(Option.when(cf.thisType == MethodHandleType)(cf.methods.find(m => m.name == staticMethod.name && m.isNative && m.isVarargs)).flatten)
       .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) &&
         // a method with a model is only selected if no subclass can override it (e.g., StackWalker.walk)
-        (LibrarySummaries.hasSummary(m) || ((m.isFinal || m.classFile.isFinal) && models.modeledMethods.contains(MethodModels.key(m)))))
+        (LibrarySummaries.hasSummary(m) || ((m.isFinal || m.classFile.isFinal) && (models.modeledMethods.contains(MethodModels.key(m)) ||
+          methodHandles.modeledMethods.contains(MethodModels.key(m))))))
       // the parsers of the XML factories call the handlers of the program (ConstantJDKModels)
       .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 

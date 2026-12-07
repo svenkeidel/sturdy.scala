@@ -12,7 +12,8 @@ import java.net.URL
 // that create call sites of method handles (LambdaMetafactory, StringConcatFactory), in the style of JDKModels: one
 // operation for each modeled JDK method, whose default (None) means that the method has its own semantics in the
 // instance. The JDK implements method handles with lambda forms, whose classes it generates at run time. The concrete
-// interpreter implements the interface (ConcreteMethodHandleModel). The analysis has the defaults.
+// interpreter implements the interface (ConcreteMethodHandleModel), and so does the constant analysis
+// (analyses.ConstantMethodHandleModel).
 //
 // The arguments of the signature polymorphic methods are passed as a sequence. Their types are the ones of the
 // descriptor of the invoke instruction (GenericInterpreter.invokedDescriptor).
