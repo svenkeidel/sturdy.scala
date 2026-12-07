@@ -346,7 +346,8 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     interp.invoke(init, Seq(props))
     val setProperty = findMethod(PropertiesClass, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;")
     val host = for name <- hostPropertyNames; value <- Option(System.getProperty(name)) yield name -> value
-    for (name, value) <- host ++ interp.extraSystemProperties do
+    // the working directory of the program is the one in its file system (ConcreteFileSystemRoot)
+    for (name, value) <- host ++ Seq("user.dir" -> fileSystem.root.cwd.toString) ++ interp.extraSystemProperties do
       interp.invoke(setProperty, Seq(props, makeStringObj(name), makeStringObj(value)))
     props
 

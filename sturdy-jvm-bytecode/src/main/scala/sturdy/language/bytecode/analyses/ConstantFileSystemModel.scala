@@ -4,13 +4,15 @@ import org.opalj.br.*
 import sturdy.language.bytecode.generic.{FileSystemModels, MethodModels}
 
 // The natives of the file system for the constant analysis (the abstract instance of generic.FileSystemModels, which
-// the concrete interpreter implements with the file system of the host in ConcreteFileSystemModel). The analysis does
+// the concrete interpreter implements with a root directory of the host in ConcreteFileSystemModel). The analysis does
 // not know the file system, so all natives have the same model, which follows from their signatures: they return an
 // unknown value of their return type, write unknown bytes into the arrays they get (the buffers of read), and may throw
 // the exceptions that they declare (IOException, FileNotFoundException, UnixException), a NullPointerException for
 // null arguments and an IndexOutOfBoundsException for the ranges of the arrays they get. The natives do not call
 // methods of the program, and they only write the fields of library objects (FileDescriptor.fd, the fields of
-// UnixFileAttributes) and off-heap memory, which the analysis does not track.
+// UnixFileAttributes) and off-heap memory, which the analysis does not track. The analysis neither reads nor writes
+// files of the host, so it does not depend on the root directory of the concrete interpreter (ConcreteFileSystemRoot),
+// and the system properties of the paths (user.dir, java.io.tmpdir, ...) are unknown.
 class ConstantFileSystemModel(interp: ConstantAnalysis.Instance) extends FileSystemModels[ConstantAnalysis.Value](interp.project):
   import ConstantAnalysis.*
   import interp.store

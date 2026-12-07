@@ -14,7 +14,8 @@ import java.net.URL
 //   - sun.nio.ch: the file channels (IOUtil, UnixFileDispatcherImpl, UnixDispatcher, NativeThread), which read and
 //     write off-heap memory.
 // File descriptors are ints (the field fd of java.io.FileDescriptor). The concrete interpreter implements the
-// interface with the file system of the host (ConcreteFileSystemModel); the analysis does not know the file system
+// interface with a root directory of the host, by default a temporary directory, in which the program reads and writes
+// its files (ConcreteFileSystemModel, ConcreteFileSystemRoot); the analysis does not know the file system
 // (ConstantFileSystemModel).
 abstract class FileSystemModels[V](modelProject: Project[URL]) extends MethodModels[V](modelProject):
   import MethodModels.*
