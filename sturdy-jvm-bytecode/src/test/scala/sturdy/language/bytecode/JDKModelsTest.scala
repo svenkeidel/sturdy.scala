@@ -80,7 +80,9 @@ class JDKModelsTest extends AnyFunSuite:
       val dot = key.lastIndexOf('.', paren)
       project.classFile(ClassType(key.take(dot))).exists(_.findMethod(key.substring(dot + 1, paren), MethodDescriptor(key.drop(paren))).isDefined)
     // the models of methods that only some versions of the JDK have (JDK 25)
-    val versionSpecific = Set("jdk/internal/misc/CDS.getCDSConfigStatus()I", "jdk/xml/internal/JdkXmlConfig.loadConfig(Z)V")
+    val versionSpecific = Set("jdk/internal/misc/CDS.getCDSConfigStatus()I", "jdk/xml/internal/JdkXmlConfig.loadConfig(Z)V",
+      "java/lang/Class.forName0(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+      "jdk/internal/misc/Unsafe.knownObjectFieldOffset0(Ljava/lang/Class;Ljava/lang/String;)J")
     for (name, i) <- interfaces do
       val missing = i.modeledMethods.filterNot(k => exists(k) || versionSpecific.contains(k))
       assert(missing.isEmpty, s"$name has operations for methods that are not in the JDK: ${missing.toSeq.sorted.mkString(", ")}")

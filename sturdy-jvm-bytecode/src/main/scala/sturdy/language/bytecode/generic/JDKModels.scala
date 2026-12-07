@@ -56,6 +56,35 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def runtimeAvailableProcessors(runtime: V)(using Site, Fixed): Option[V] = None
   def threadCurrentThread()(using Site, Fixed): Option[V] = None
   def throwableFillInStackTrace(throwable: V, dummy: V)(using Site, Fixed): Option[V] = None
+  def runtimeGc(runtime: V)(using Site, Fixed): Option[V] = None
+  def runtimeFreeMemory(runtime: V)(using Site, Fixed): Option[V] = None
+  def runtimeTotalMemory(runtime: V)(using Site, Fixed): Option[V] = None
+  def runtimeMaxMemory(runtime: V)(using Site, Fixed): Option[V] = None
+  // the address of the off-heap counter of the identifiers of new threads (Thread.ThreadIdentifiers)
+  def threadGetNextThreadIdOffset()(using Site, Fixed): Option[V] = None
+  def threadGetThreads()(using Site, Fixed): Option[V] = None
+  def threadHoldsLock(obj: V)(using Site, Fixed): Option[V] = None
+  def threadSetPriority0(thread: V, priority: V)(using Site, Fixed): Option[V] = None
+  def threadInterrupt0(thread: V)(using Site, Fixed): Option[V] = None
+  def threadStart0(thread: V)(using Site, Fixed): Option[V] = None
+  def threadSleep0(nanos: V)(using Site, Fixed): Option[V] = None
+  def threadYield0()(using Site, Fixed): Option[V] = None
+  def threadCurrentCarrierThread()(using Site, Fixed): Option[V] = None
+  def threadEnsureMaterializedForStackWalk(obj: V)(using Site, Fixed): Option[V] = None
+  def threadDumpThreads(threads: V)(using Site, Fixed): Option[V] = None
+  // the constructors of java.lang.Thread with a task, setUncaughtExceptionHandler and start: the concrete interpreter
+  // executes their bytecode (start calls start0); the analysis, which does not analyze the JDK, records the task and
+  // the handler, and runs the task when the thread is started
+  def threadInitWithTask(thread: V, task: V)(using Site, Fixed): Option[V] = None
+  def threadSetUncaughtExceptionHandler(thread: V, handler: V)(using Site, Fixed): Option[V] = None
+  def threadStart(thread: V)(using Site, Fixed): Option[V] = None
+  def nativeLibrariesFindBuiltinLib(name: V)(using Site, Fixed): Option[V] = None
+  def processEnvironmentEnviron()(using Site, Fixed): Option[V] = None
+  def systemMapLibraryName(name: V)(using Site, Fixed): Option[V] = None
+  def accessControllerGetStackAccessControlContext()(using Site, Fixed): Option[V] = None
+  def accessControllerGetInheritedAccessControlContext()(using Site, Fixed): Option[V] = None
+  def nullPointerExceptionGetExtendedNPEMessage(npe: V)(using Site, Fixed): Option[V] = None
+  def stackStreamFactoryCheckStackWalkModes()(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.ThreadLocal
@@ -140,6 +169,24 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def atomicLongVMSupportsCS8()(using Site, Fixed): Option[V] = None
   def arraysSupportVectorizedMismatch(a: V, aOffset: V, b: V, bOffset: V, length: V, log2ElementSize: V)(using Site, Fixed): Option[V] = None
   def sharedSecretsGetJavaLangAccess()(using Site, Fixed): Option[V] = None
+  def previewFeaturesIsPreviewEnabled()(using Site, Fixed): Option[V] = None
+  def continuationSupportIsSupported0()(using Site, Fixed): Option[V] = None
+  def bootLoaderSetBootLoaderUnnamedModule0(module: V)(using Site, Fixed): Option[V] = None
+  def unixFileSystemInitIDs()(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // the file system (java.io.UnixFileSystem, whose receiver is the file system object, and the file streams)
+
+  def fileInputStreamInitIDs()(using Site, Fixed): Option[V] = None
+  def fileOutputStreamInitIDs()(using Site, Fixed): Option[V] = None
+  def unixFileSystemCanonicalize0(fs: V, path: V)(using Site, Fixed): Option[V] = None
+  def unixFileSystemGetBooleanAttributes0(fs: V, file: V)(using Site, Fixed): Option[V] = None
+  def unixFileSystemCheckAccess0(fs: V, file: V, access: V)(using Site, Fixed): Option[V] = None
+  def unixFileSystemGetLastModifiedTime0(fs: V, file: V)(using Site, Fixed): Option[V] = None
+  def unixFileSystemGetLength0(fs: V, file: V)(using Site, Fixed): Option[V] = None
+  def unixFileSystemList0(fs: V, file: V)(using Site, Fixed): Option[V] = None
+  def unixFileSystemCreateFileExclusively0(fs: V, path: V)(using Site, Fixed): Option[V] = None
+  def unixFileSystemDelete0(fs: V, file: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // java.util.ServiceLoader
@@ -436,6 +483,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
         else families.iterator.filter(f => f.types.exists(isLibrarySubtype(cls, _))).flatMap(_.ops.get(key)).nextOption()
 
   private val Coll = "Ljava/util/Collection;"
+  private val FileD = "Ljava/io/File;"
 
   // the methods of a class or interface of the JDK, by their declaring class, name and descriptor
   protected lazy val methodOps: Map[String, Op] = Map(
@@ -454,6 +502,36 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/Runtime.availableProcessors()I")(a => runtimeAvailableProcessors(a(0))),
     op(s"java/lang/Thread.currentThread()Ljava/lang/Thread;")(_ => threadCurrentThread()),
     op(s"java/lang/Throwable.fillInStackTrace(I)Ljava/lang/Throwable;")(a => throwableFillInStackTrace(a(0), a(1))),
+    op(s"java/lang/Runtime.gc()V")(a => runtimeGc(a(0))),
+    op(s"java/lang/Runtime.freeMemory()J")(a => runtimeFreeMemory(a(0))),
+    op(s"java/lang/Runtime.totalMemory()J")(a => runtimeTotalMemory(a(0))),
+    op(s"java/lang/Runtime.maxMemory()J")(a => runtimeMaxMemory(a(0))),
+    op(s"java/lang/Thread.getNextThreadIdOffset()J")(_ => threadGetNextThreadIdOffset()),
+    op(s"java/lang/Thread.getThreads()[Ljava/lang/Thread;")(_ => threadGetThreads()),
+    op(s"java/lang/Thread.holdsLock($Obj)Z")(a => threadHoldsLock(a(0))),
+    op(s"java/lang/Thread.setPriority0(I)V")(a => threadSetPriority0(a(0), a(1))),
+    op(s"java/lang/Thread.interrupt0()V")(a => threadInterrupt0(a(0))),
+    op(s"java/lang/Thread.start0()V")(a => threadStart0(a(0))),
+    op(s"java/lang/Thread.sleep0(J)V")(a => threadSleep0(a(0))),
+    op(s"java/lang/Thread.yield0()V")(_ => threadYield0()),
+    op(s"java/lang/Thread.currentCarrierThread()Ljava/lang/Thread;")(_ => threadCurrentCarrierThread()),
+    op(s"java/lang/Thread.ensureMaterializedForStackWalk($Obj)V")(a => threadEnsureMaterializedForStackWalk(a(0))),
+    op(s"java/lang/Thread.dumpThreads([Ljava/lang/Thread;)[[Ljava/lang/StackTraceElement;")(a => threadDumpThreads(a(0))),
+    op(s"java/lang/Thread.<init>(Ljava/lang/Runnable;)V")(a => threadInitWithTask(a(0), a(1))),
+    op(s"java/lang/Thread.<init>(Ljava/lang/Runnable;$Str)V")(a => threadInitWithTask(a(0), a(1))),
+    op(s"java/lang/Thread.<init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V")(a => threadInitWithTask(a(0), a(2))),
+    op(s"java/lang/Thread.<init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;$Str)V")(a => threadInitWithTask(a(0), a(2))),
+    op(s"java/lang/Thread.<init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;${Str}J)V")(a => threadInitWithTask(a(0), a(2))),
+    op(s"java/lang/Thread.<init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;${Str}JZ)V")(a => threadInitWithTask(a(0), a(2))),
+    op(s"java/lang/Thread.setUncaughtExceptionHandler(Ljava/lang/Thread$$UncaughtExceptionHandler;)V")(a => threadSetUncaughtExceptionHandler(a(0), a(1))),
+    op(s"java/lang/Thread.start()V")(a => threadStart(a(0))),
+    op(s"jdk/internal/loader/NativeLibraries.findBuiltinLib($Str)$Str")(a => nativeLibrariesFindBuiltinLib(a(0))),
+    op(s"java/lang/ProcessEnvironment.environ()[[B")(_ => processEnvironmentEnviron()),
+    op(s"java/lang/System.mapLibraryName($Str)$Str")(a => systemMapLibraryName(a(0))),
+    op(s"java/security/AccessController.getStackAccessControlContext()Ljava/security/AccessControlContext;")(_ => accessControllerGetStackAccessControlContext()),
+    op(s"java/security/AccessController.getInheritedAccessControlContext()Ljava/security/AccessControlContext;")(_ => accessControllerGetInheritedAccessControlContext()),
+    op(s"java/lang/NullPointerException.getExtendedNPEMessage()$Str")(a => nullPointerExceptionGetExtendedNPEMessage(a(0))),
+    op(s"java/lang/StackStreamFactory.checkStackWalkModes()Z")(_ => stackStreamFactoryCheckStackWalkModes()),
 
     op(s"java/lang/ThreadLocal.<init>()V")(a => threadLocalInit(a(0))),
     op(s"java/lang/ThreadLocal.get()$Obj")(a => threadLocalGet(a(0))),
@@ -514,6 +592,20 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/util/concurrent/atomic/AtomicLong.VMSupportsCS8()Z")(_ => atomicLongVMSupportsCS8()),
     op(s"jdk/internal/util/ArraysSupport.vectorizedMismatch(${Obj}J${Obj}JII)I")(a => arraysSupportVectorizedMismatch(a(0), a(1), a(2), a(3), a(4), a(5))),
     op(s"jdk/internal/access/SharedSecrets.getJavaLangAccess()Ljdk/internal/access/JavaLangAccess;")(_ => sharedSecretsGetJavaLangAccess()),
+    op(s"jdk/internal/misc/PreviewFeatures.isPreviewEnabled()Z")(_ => previewFeaturesIsPreviewEnabled()),
+    op(s"jdk/internal/vm/ContinuationSupport.isSupported0()Z")(_ => continuationSupportIsSupported0()),
+    op(s"jdk/internal/loader/BootLoader.setBootLoaderUnnamedModule0(Ljava/lang/Module;)V")(a => bootLoaderSetBootLoaderUnnamedModule0(a(0))),
+    op(s"java/io/UnixFileSystem.initIDs()V")(_ => unixFileSystemInitIDs()),
+    op(s"java/io/FileInputStream.initIDs()V")(_ => fileInputStreamInitIDs()),
+    op(s"java/io/FileOutputStream.initIDs()V")(_ => fileOutputStreamInitIDs()),
+    op(s"java/io/UnixFileSystem.canonicalize0($Str)$Str")(a => unixFileSystemCanonicalize0(a(0), a(1))),
+    op(s"java/io/UnixFileSystem.getBooleanAttributes0($FileD)I")(a => unixFileSystemGetBooleanAttributes0(a(0), a(1))),
+    op(s"java/io/UnixFileSystem.checkAccess0(${FileD}I)Z")(a => unixFileSystemCheckAccess0(a(0), a(1), a(2))),
+    op(s"java/io/UnixFileSystem.getLastModifiedTime0($FileD)J")(a => unixFileSystemGetLastModifiedTime0(a(0), a(1))),
+    op(s"java/io/UnixFileSystem.getLength0($FileD)J")(a => unixFileSystemGetLength0(a(0), a(1))),
+    op(s"java/io/UnixFileSystem.list0($FileD)[$Str")(a => unixFileSystemList0(a(0), a(1))),
+    op(s"java/io/UnixFileSystem.createFileExclusively0($Str)Z")(a => unixFileSystemCreateFileExclusively0(a(0), a(1))),
+    op(s"java/io/UnixFileSystem.delete0($FileD)Z")(a => unixFileSystemDelete0(a(0), a(1))),
 
     op(s"java/util/ServiceLoader.load($Cls)Ljava/util/ServiceLoader;")(a => serviceLoaderLoad(a(0))),
     op(s"java/util/ServiceLoader.load(${Cls}Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;")(a => serviceLoaderLoad(a(0), a(1))),

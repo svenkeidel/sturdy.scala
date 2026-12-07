@@ -141,8 +141,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     if alternatives.isEmpty then throw IllegalStateException("no alternatives to join")
     mapJoin(alternatives, _())
 
-  // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object
-  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method])(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+  // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object.
+  // unknownCall: the effects on the arguments of a call of a method of an unknown object that is not summarized (as
+  // the effects of a library method without a model, see ConstantAnalysis.Instance.libraryModel).
+  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (StaticMth, Seq[Value]) => Unit)(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
 
     override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =
@@ -204,6 +206,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         Option.when(ref.unknown)(() => libraryMethod(staticMethod) match
           case Some(mth) => invoke(topRef.copy(maybeNull = false), mth, args)
           case None =>
+            unknownCall(staticMethod, args)
             // the method may throw the exceptions that its declaration declares
             val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions)
             joinAll((() => topOf(staticMethod.descriptor.returnType)) +: declared.map(c => () => throwClass(site)(c)))) ++
@@ -628,7 +631,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
       new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using AbstractObjectOps(summarizedLibraryMethod)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
+        using AbstractObjectOps(summarizedLibraryMethod, unknownLibraryCall)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
       )
 
     override val arrayOps: ArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin] =
@@ -718,6 +721,16 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case _ => topOf(ty)
 
     // the summarized library method that a call of the static method on an unknown object resolves to
+    // a method of an unknown object may add anything to the collections that it gets, and write the fields that
+    // library classes declare in the objects of the program and the arrays that it gets (as in libraryModel)
+    private def unknownLibraryCall(staticMethod: StaticMth, args: Seq[Value]): Unit =
+      args.foreach(models.makeUnknown)
+      models.writeLibraryFields(args)
+      val declaringClass = staticMethod.declaringClass match
+        case c: ClassType => c.fqn
+        case t => t.toJVMTypeName
+      models.writeArrayArguments(declaringClass, staticMethod.name, args)
+
     private def summarizedLibraryMethod(staticMethod: StaticMth): Option[Method] =
       project.classFile(staticMethod.declaringClass).filter(cf => !cf.isInterfaceDeclaration).flatMap: cf =>
         project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)

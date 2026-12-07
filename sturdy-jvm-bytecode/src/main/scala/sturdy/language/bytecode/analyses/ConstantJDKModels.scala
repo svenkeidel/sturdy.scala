@@ -274,8 +274,10 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   // a library method without a model or summary may write anything into the arrays that it gets, unless it is known
   // to only read them
-  def writeArrayArguments(mth: Method, args: Seq[Value]): Unit =
-    val readOnly = readsArrays.get(mth.classFile.thisType.fqn).exists(writing => !writing.contains(mth.name))
+  def writeArrayArguments(mth: Method, args: Seq[Value]): Unit = writeArrayArguments(mth.classFile.thisType.fqn, mth.name, args)
+
+  def writeArrayArguments(declaringClass: String, name: String, args: Seq[Value]): Unit =
+    val readOnly = readsArrays.get(declaringClass).exists(writing => !writing.contains(name))
     if !readOnly then args.foreach:
       case Value.ReferenceValue(r) => r.arrays.foreach(a => store.write(a.elements, topOf(a.arrayType.componentType)))
       case _ => ()
@@ -1278,3 +1280,126 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
       element(c, Slot.Elements, NoSuchElementException, ClassType.ClassCastException))
   override def collectionsMax(c: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c)
   override def collectionsMin(c: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // natives of the VM (Runtime, Thread, System, the security context, the file system): the concrete interpreter
+  // models them in ConcreteJDKModels. Without a model, the analysis would treat them like any library method, which
+  // may write the arrays and library fields of its arguments and throw the exceptions that it declares. The models
+  // describe their effects precisely: the natives without effects on the heap of the program return void or an
+  // unknown value of their type. Their results depend on the VM (memory, threads, the file system, the configuration
+  // of the VM), so they are unknown, except where the JDK fixes them (checkStackWalkModes) and for the
+  // NullPointerExceptions of null arguments. Thread.start0 has no model: the analysis models Thread.start (below).
+
+  private val unknownLong: Value = Value.Int64(Topped.Top)
+  private val unknownBoolean: Value = Value.Int32(Topped.Top)
+  private def unknownOf(t: Type): Value = topOf(t)
+
+  override def runtimeGc(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def runtimeFreeMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
+  override def runtimeTotalMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
+  override def runtimeMaxMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
+  override def threadGetNextThreadIdOffset()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
+  override def threadGetThreads()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownOf(ArrayType(ClassTypeValues.Thread)))
+  override def threadHoldsLock(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nonNull(obj)(_ => unknownBoolean))
+  override def threadSetPriority0(thread: Value, priority: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def threadInterrupt0(thread: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def threadYield0()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // an interrupted thread throws InterruptedException
+  override def threadSleep0(nanos: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(mayThrow(void, ClassType("java/lang/InterruptedException")))
+  override def threadCurrentCarrierThread()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownObject)
+  override def threadEnsureMaterializedForStackWalk(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def threadDumpThreads(threads: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(threads)(_ => unknownOf(ArrayType(ArrayType(ClassType("java/lang/StackTraceElement"))))))
+  override def nullPointerExceptionGetExtendedNPEMessage(npe: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownOf(ClassType.String))
+  override def stackStreamFactoryCheckStackWalkModes()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(Topped.Actual(1)))
+  // the platform-specific name of a native library: a constant for a constant name
+  override def systemMapLibraryName(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(name): n =>
+      knownString(n.asRef) match
+        case Some(s) => interp.makeStringObj(System.mapLibraryName(s))
+        case None => unknownOf(ClassType.String))
+  override def accessControllerGetStackAccessControlContext()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(unknownOf(ClassType("java/security/AccessControlContext")))
+  override def accessControllerGetInheritedAccessControlContext()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(unknownOf(ClassType("java/security/AccessControlContext")))
+  override def nativeLibrariesFindBuiltinLib(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownOf(ClassType.String))
+  override def processEnvironmentEnviron()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownOf(ArrayType(ArrayType(ByteType))))
+  override def previewFeaturesIsPreviewEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownBoolean)
+  override def continuationSupportIsSupported0()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownBoolean)
+  override def bootLoaderSetBootLoaderUnnamedModule0(module: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def unixFileSystemInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def fileInputStreamInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def fileOutputStreamInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+
+  // the file system: the natives read the field path of the File (a NullPointerException for null), whose contents
+  // are unknown; canonicalize0 and createFileExclusively0 may throw IOException
+  private val IOException = ClassType("java/io/IOException")
+  override def unixFileSystemCanonicalize0(fs: Value, path: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(path)(_ => mayThrow(unknownObject, IOException)))
+  override def unixFileSystemGetBooleanAttributes0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(file)(_ => topInt))
+  override def unixFileSystemCheckAccess0(fs: Value, file: Value, access: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(file)(_ => unknownBoolean))
+  override def unixFileSystemGetLastModifiedTime0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(file)(_ => unknownLong))
+  override def unixFileSystemGetLength0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(file)(_ => unknownLong))
+  override def unixFileSystemList0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(file)(_ => unknownOf(ArrayType(ClassType.String))))
+  override def unixFileSystemCreateFileExclusively0(fs: Value, path: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(path)(_ => mayThrow(unknownBoolean, IOException)))
+  override def unixFileSystemDelete0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(file)(_ => unknownBoolean))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.Thread: the task of a thread (the Runnable of its constructor) and its uncaught-exception handler are
+  // stored at synthetic fields of the thread object. start runs the thread (as in the concrete interpreter, which is
+  // single-threaded and runs a started thread to completion): it calls run on the thread, which is the run method of
+  // the program for subclasses of Thread that override it, and Thread.run otherwise, which calls run on the task. An
+  // exception that run throws goes to the handler of the thread (and to handlers that the analysis does not know: the
+  // default handler, the thread group). start may throw IllegalThreadStateException if the thread has been started.
+
+  private val ThreadType = ClassType("java/lang/Thread")
+  private val ThreadTask = FieldIdent(ThreadType, "$task", ClassType.Object)
+  private val ThreadHandler = FieldIdent(ThreadType, "$handler", ClassType.Object)
+  private val RunnableType = ClassType("java/lang/Runnable")
+  private val HandlerType = ClassType("java/lang/Thread$UncaughtExceptionHandler")
+
+  // the value of a synthetic field of the thread objects (unknown for unknown threads and threads whose field the
+  // program did not set)
+  private def threadField(thread: Value, field: FieldIdent): Value = thread match
+    case Value.ReferenceValue(r) =>
+      val stored = r.objects.toSeq.map(o => () => store.read(fieldAddr(o, field)).getOrElse(nullValue))
+      if stored.isEmpty then nullValue else alternatives(stored ++ Option.when(r.unknown)(() => unknownObject))
+    case _ => unknownObject
+
+  override def threadInitWithTask(thread: Value, task: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    writeLibraryFields(Seq(thread))
+    thread.asRef.objects.foreach(o => store.write(fieldAddr(o, ThreadTask), task))
+    Some(void)
+
+  override def threadSetUncaughtExceptionHandler(thread: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    thread.asRef.objects.foreach(o => store.write(fieldAddr(o, ThreadHandler), handler))
+    Some(void)
+
+  // whether the class or one of its superclasses in the program declares run (overriding Thread.run)
+  private def overridesRun(cls: ClassFile): Boolean =
+    !project.isLibraryType(cls.thisType) && (cls.findMethod("run", MethodDescriptor.NoArgsAndReturnVoid).exists(!_.isAbstract) ||
+      cls.superclassType.flatMap(project.classFile).exists(overridesRun))
+
+  override def threadStart(thread: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(alternatives(Seq(
+      () =>
+        interp.catchThrown[Unit]:
+          // the run methods of the program: of the thread, or of its task (Thread.run)
+          val programRun = thread.asRef.objects.filter(o => isProgramObject(o) && overridesRun(o.cls))
+          callBack(Value.ReferenceValue(AbstractReference(programRun, Set(), false, false)), ThreadType, "run", "()V", Seq())
+          if programRun.size < thread.asRef.objects.size || thread.asRef.unknown then
+            callBack(threadField(thread, ThreadTask), RunnableType, "run", "()V", Seq(), InvokeType.Interface)
+        .apply: exc =>
+          callBack(threadField(thread, ThreadHandler), HandlerType, "uncaughtException", "(Ljava/lang/Thread;Ljava/lang/Throwable;)V",
+            Seq(thread, exc), InvokeType.Interface)
+        void,
+      () => interp.throwClass(site)(ClassType("java/lang/IllegalThreadStateException")))))
+

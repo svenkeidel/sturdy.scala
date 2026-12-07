@@ -21,7 +21,9 @@ import sturdy.language.bytecode.generic.{ReflectionLookup, ReflectionModels}
 // Method, Constructor and Field objects are allocated with the fields that the Java code of the JDK reads (clazz, name,
 // returnType, parameterTypes, modifiers, ...), so that methods like getName, getParameterTypes, toString or equals
 // are interpreted from the bytecode of the JDK. The member that an object reflects is recovered from these fields.
-// Annotations, generic signatures and the module system are not modeled.
+// Generic signatures and annotations are passed to the JDK as the VM does: the signatures as strings, the annotations
+// as the bytes of their attributes with a synthetic constant pool per class (ConcreteAnnotations), which the JDK parses.
+// The module system is not modeled.
 class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionModels[Value](natives.interp.project):
   import natives.*
   import natives.interp.{arrayOps, catchThrown, createArray, createObject, ensureInitialization, project, readStaticField, store, throwClass, throwClassWithMessage, throwValue, writeStaticField, given}
@@ -31,6 +33,8 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
   private type Fixed = sturdy.language.bytecode.generic.MethodModels.Fixed
 
   private val ClassArray = ArrayType(ClassType.Class)
+  private val ParameterClass = ClassType("java/lang/reflect/Parameter")
+  private val RecordComponentClass = ClassType("java/lang/reflect/RecordComponent")
   private val Override = FieldIdent(AccessibleObjectClass, "override", BooleanType)
 
   private def ident(cls: ClassType, name: String, t: FieldType) = FieldIdent(cls, name, t)
@@ -60,8 +64,59 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
   // -------------------------------------------------------------------------------------------------------------
   // reflection objects
 
-  def methodObject(m: Method)(using site: Site): Value =
-    val obj = createObject(MethodClass)
+  // -------------------------------------------------------------------------------------------------------------
+  // annotations and signatures
+
+  private val ByteArray = ArrayType(ByteType)
+  private val ConstantPoolClass = ClassType("jdk/internal/reflect/ConstantPool")
+  private val ConstantPoolOop = FieldIdent(ConstantPoolClass, "constantPoolOop", ClassType.Object)
+
+  // the synthetic constant pools of the classes, which the serialized annotations of their members refer to
+  private val constantPools = scala.collection.mutable.Map[ClassType, ConcreteAnnotations.SyntheticConstantPool]()
+
+  private def constantPool(cls: ClassType): ConcreteAnnotations.SyntheticConstantPool =
+    constantPools.getOrElseUpdate(cls, ConcreteAnnotations.SyntheticConstantPool())
+
+  // the bytes of an attribute of a member of the class, null if the member does not have the attribute
+  private def attributeBytes(cls: ClassType, present: Boolean)(write: ConcreteAnnotations.Writer => ConcreteAnnotations.Writer)(using Site): Value =
+    if !present then nullValue
+    else newArray(ByteType, write(ConcreteAnnotations.Writer(constantPool(cls))).result.toSeq.map(b => Value.Int32(b)))
+
+  private def annotationBytes(cls: ClassType, as: Seq[Annotation])(using Site): Value =
+    attributeBytes(cls, as.nonEmpty)(_.annotations(as))
+
+  private def typeAnnotationBytes(cls: ClassType, as: Seq[TypeAnnotation])(using Site): Value =
+    attributeBytes(cls, as.nonEmpty)(_.typeAnnotations(as))
+
+  private def parameterAnnotationBytes(m: Method)(using Site): Value =
+    attributeBytes(m.classFile.thisType, m.runtimeVisibleParameterAnnotations.nonEmpty)(_.parameterAnnotations(m.runtimeVisibleParameterAnnotations))
+
+  private def signatureString(signature: Option[SignatureElement])(using Site): Value =
+    signature.map(sig => newString(sig.toJVMSignature)).getOrElse(nullValue)
+
+  // the attributes that the VM ignores in class files of earlier versions: NestHost (Java 11, version 55), Record
+  // (Java 16, version 60), PermittedSubclasses (Java 17, version 61)
+  private def recordAttribute(cls: Value): Option[Record] =
+    classFile(cls).filter(_.majorVersion >= 60).flatMap(_.attributes.collectFirst { case r: Record => r })
+
+  // the constant of the synthetic constant pool of the class at the index, as ConstantPool.getXXXAt0 reads it
+  private def constantAt(cls: Value, index: Value, tag: Byte)(using Site): ConcreteAnnotations.Constant =
+    val pool = classType(cls) match
+      case ct: ClassType => constantPools.get(ct)
+      case _ => None
+    pool.flatMap(_(int(index))).filter(_.tag == tag).getOrElse:
+      throwIAE(s"Wrong type at constant pool index")
+
+  // -------------------------------------------------------------------------------------------------------------
+
+  // a reflective object, whose class the VM initializes (AccessibleObject's initializer sets up
+  // SharedSecrets.getJavaLangReflectAccess, which ReflectionFactory uses)
+  private def reflectiveObject(cls: ClassType)(using Site, Fixed): Value =
+    ensureInitialization(initializingMethod)(cls)
+    createObject(cls)
+
+  def methodObject(m: Method)(using site: Site, fixed: Fixed): Value =
+    val obj = reflectiveObject(MethodClass)
     writeField(obj, ident(MethodClass, "clazz", ClassType.Class), interp.classObject(m.classFile.thisType))
     writeField(obj, ident(MethodClass, "slot", IntegerType), Value.Int32(m.classFile.methods.indexOf(m)))
     writeField(obj, ident(MethodClass, "name", ClassType.String), interp.makeStringObj(m.name))
@@ -69,25 +124,35 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
     writeField(obj, ident(MethodClass, "parameterTypes", ClassArray), classArray(m.parameterTypes))
     writeField(obj, ident(MethodClass, "exceptionTypes", ClassArray), classArray(exceptionTypes(m)))
     writeField(obj, ident(MethodClass, "modifiers", IntegerType), Value.Int32(methodModifiers(m)))
+    writeField(obj, ident(MethodClass, "signature", ClassType.String), signatureString(m.methodTypeSignature))
+    writeField(obj, ident(MethodClass, "annotations", ByteArray), annotationBytes(m.classFile.thisType, m.runtimeVisibleAnnotations))
+    writeField(obj, ident(MethodClass, "parameterAnnotations", ByteArray), parameterAnnotationBytes(m))
+    writeField(obj, ident(MethodClass, "annotationDefault", ByteArray),
+      attributeBytes(m.classFile.thisType, m.annotationDefault.isDefined)(_.annotationDefault(m.annotationDefault.get)))
     obj
 
-  def constructorObject(m: Method)(using site: Site): Value =
-    val obj = createObject(ConstructorClass)
+  def constructorObject(m: Method)(using site: Site, fixed: Fixed): Value =
+    val obj = reflectiveObject(ConstructorClass)
     writeField(obj, ident(ConstructorClass, "clazz", ClassType.Class), interp.classObject(m.classFile.thisType))
     writeField(obj, ident(ConstructorClass, "slot", IntegerType), Value.Int32(m.classFile.methods.indexOf(m)))
     writeField(obj, ident(ConstructorClass, "parameterTypes", ClassArray), classArray(m.parameterTypes))
     writeField(obj, ident(ConstructorClass, "exceptionTypes", ClassArray), classArray(exceptionTypes(m)))
     writeField(obj, ident(ConstructorClass, "modifiers", IntegerType), Value.Int32(methodModifiers(m)))
+    writeField(obj, ident(ConstructorClass, "signature", ClassType.String), signatureString(m.methodTypeSignature))
+    writeField(obj, ident(ConstructorClass, "annotations", ByteArray), annotationBytes(m.classFile.thisType, m.runtimeVisibleAnnotations))
+    writeField(obj, ident(ConstructorClass, "parameterAnnotations", ByteArray), parameterAnnotationBytes(m))
     obj
 
-  def fieldObject(f: Field)(using site: Site): Value =
-    val obj = createObject(FieldClass)
+  def fieldObject(f: Field)(using site: Site, fixed: Fixed): Value =
+    val obj = reflectiveObject(FieldClass)
     writeField(obj, ident(FieldClass, "clazz", ClassType.Class), interp.classObject(f.classFile.thisType))
     writeField(obj, ident(FieldClass, "slot", IntegerType), Value.Int32(f.classFile.fields.indexOf(f)))
     writeField(obj, ident(FieldClass, "name", ClassType.String), interp.makeStringObj(f.name))
     writeField(obj, ident(FieldClass, "type", ClassType.Class), interp.classObject(f.fieldType))
     writeField(obj, ident(FieldClass, "modifiers", IntegerType), Value.Int32(fieldModifiers(f)))
     writeField(obj, ident(FieldClass, "trustedFinal", BooleanType), bool(f.isFinal && (f.isStatic || isRecord(f.classFile))))
+    writeField(obj, ident(FieldClass, "signature", ClassType.String), signatureString(f.fieldTypeSignature))
+    writeField(obj, ident(FieldClass, "annotations", ByteArray), annotationBytes(f.classFile.thisType, f.runtimeVisibleAnnotations))
     obj
 
   private def isRecord(cf: ClassFile): Boolean = cf.superclassType.contains(ClassType("java/lang/Record"))
@@ -226,7 +291,7 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
     case ct: ClassType => classFileOf(ct)
     case _ => None
 
-  private def lookupMethod(cls: Value, nameV: Value, paramsV: Value, candidates: Seq[Method])(using Site): Value =
+  private def lookupMethod(cls: Value, nameV: Value, paramsV: Value, candidates: Seq[Method])(using Site, Fixed): Value =
     val name = string(nameV)
     val params = classTypes(paramsV)
     val found = if params.exists(_.isEmpty) then None else selectMethod(candidates, name, params.flatten)
@@ -236,7 +301,7 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
       case None =>
         throwClassWithMessage(NoSuchMethodException, s"${javaName(classType(cls))}.$name(${params.map(_.map(javaName).getOrElse("null")).mkString(",")})")
 
-  private def lookupField(cls: Value, nameV: Value, publicOnly: Boolean)(using Site): Value =
+  private def lookupField(cls: Value, nameV: Value, publicOnly: Boolean)(using Site, Fixed): Value =
     val name = string(nameV)
     val field =
       if publicOnly then findPublicField(classType(cls), name)
@@ -384,6 +449,87 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
     case ct: ClassType if classFileOf(ct).exists(_.isEnumDeclaration) => invokeStatic(ct, "values", s"()[L${ct.fqn};", Seq())
     case _ => nullValue)
   override def classNewInstance(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(classNewInstanceOf(cls))
+  // the host of the nest of the class (NestHost attribute), the class itself if it is the host. The VM checks that the
+  // host lists the class as a member; the interpreter trusts the attribute
+  override def classGetNestHost0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classFile(cls).filter(_.majorVersion >= 55).flatMap(_.attributes.collectFirst { case NestHost(host) => host })
+      .map(interp.classObject).getOrElse(cls))
+  // the permitted subclasses that can be loaded; null if the class is not sealed
+  override def classGetPermittedSubclasses0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classFile(cls).filter(_.majorVersion >= 61).flatMap(_.attributes.collectFirst { case p: PermittedSubclasses => p.classes })
+      .map(cs => classArray(cs.filter(c => project.classFile(c).isDefined))).getOrElse(nullValue))
+  override def classIsRecord0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(recordAttribute(cls).isDefined))
+  // the components of the Record attribute, with their accessors, signatures and annotations, null without it
+  override def classGetRecordComponents0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classFile(cls).zip(recordAttribute(cls)) match
+      case None => nullValue
+      case Some((cf, record)) =>
+        newArray(RecordComponentClass, record.components.map: c =>
+          val obj = createObject(RecordComponentClass)
+          def set(name: String, t: FieldType, v: Value) = writeField(obj, ident(RecordComponentClass, name, t), v)
+          set("clazz", ClassType.Class, cls)
+          set("name", ClassType.String, interp.makeStringObj(c.name))
+          set("type", ClassType.Class, interp.classObject(c.componentType))
+          set("accessor", MethodClass, cf.findMethod(c.name, MethodDescriptor.withNoArgs(c.componentType)).map(methodObject).getOrElse(nullValue))
+          set("signature", ClassType.String, signatureString(c.attributes.collectFirst { case s: FieldTypeSignature => s }))
+          val annotations = c.attributes.collectFirst { case t: RuntimeVisibleAnnotationTable => t.annotations }.getOrElse(Seq())
+          set("annotations", ByteArray, annotationBytes(cf.thisType, annotations))
+          val typeAnnotations = c.attributes.collectFirst { case t: RuntimeVisibleTypeAnnotationTable => t.typeAnnotations }.getOrElse(Seq())
+          set("typeAnnotations", ByteArray, typeAnnotationBytes(cf.thisType, typeAnnotations))
+          obj))
+  override def classGetInterfaces0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = classGetInterfaces(cls)
+  // the classes have no protection domains, like the classes of the boot loader (Class.getProtectionDomain then
+  // returns a domain with all permissions)
+  override def classGetProtectionDomain0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  override def classGetGenericSignature0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(signatureString(classFile(cls).flatMap(_.classSignature)))
+
+  // annotations
+  override def classGetRawAnnotations(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classFile(cls).map(cf => annotationBytes(cf.thisType, cf.runtimeVisibleAnnotations)).getOrElse(nullValue))
+  override def classGetRawTypeAnnotations(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classFile(cls).map(cf => typeAnnotationBytes(cf.thisType, cf.runtimeVisibleTypeAnnotations)).getOrElse(nullValue))
+  // the constant pool object of the class refers to its class object, as in HotSpot
+  override def classGetConstantPool(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val pool = createObject(ConstantPoolClass)
+    writeField(pool, ConstantPoolOop, cls)
+    Some(pool)
+  override def executableGetTypeAnnotationBytes0(executable: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val m = reflectedMethod(executable)
+    Some(typeAnnotationBytes(m.classFile.thisType, m.runtimeVisibleTypeAnnotations))
+  override def fieldGetTypeAnnotationBytes0(field: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val f = reflectedFieldOf(field)
+    Some(typeAnnotationBytes(f.classFile.thisType, f.runtimeVisibleTypeAnnotations))
+  override def constantPoolGetSize0(pool: Value, cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int32(classType(cls) match
+      case ct: ClassType => constantPools.get(ct).map(_.size).getOrElse(0)
+      case _ => 0))
+  override def constantPoolGetTagAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val constant = classType(cls) match
+      case ct: ClassType => constantPools.get(ct).flatMap(_(int(index)))
+      case _ => None
+    Some(Value.Int32(constant.map(_.tag.toInt).getOrElse(0)))
+  override def constantPoolGetIntAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    constantAt(cls, index, ConcreteAnnotations.IntegerTag) match
+      case ConcreteAnnotations.Constant.Integer(i) => Some(Value.Int32(i))
+      case _ => None
+  override def constantPoolGetLongAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    constantAt(cls, index, ConcreteAnnotations.LongTag) match
+      case ConcreteAnnotations.Constant.Long(l) => Some(Value.Int64(l))
+      case _ => None
+  override def constantPoolGetFloatAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    constantAt(cls, index, ConcreteAnnotations.FloatTag) match
+      case ConcreteAnnotations.Constant.Float(bits) => Some(Value.Float32(java.lang.Float.intBitsToFloat(bits)))
+      case _ => None
+  override def constantPoolGetDoubleAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    constantAt(cls, index, ConcreteAnnotations.DoubleTag) match
+      case ConcreteAnnotations.Constant.Double(bits) => Some(Value.Float64(java.lang.Double.longBitsToDouble(bits)))
+      case _ => None
+  override def constantPoolGetUTF8At0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    constantAt(cls, index, ConcreteAnnotations.Utf8Tag) match
+      case ConcreteAnnotations.Constant.Utf8(str) => Some(newString(str))
+      case _ => None
 
   override def classGetDeclaredMethods(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(newArray(MethodClass, classFile(cls).toSeq.flatMap(declaredMethods).map(methodObject)))
@@ -409,12 +555,26 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
     Some(lookupField(cls, name, publicOnly = false))
   override def classGetField(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(lookupField(cls, name, publicOnly = true))
+  override def classGetDeclaredMethods0(cls: Value, publicOnly: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(MethodClass, classFile(cls).toSeq.flatMap(declaredMethods).filter(m => int(publicOnly) == 0 || m.isPublic).map(methodObject)))
+  override def classGetDeclaredConstructors0(cls: Value, publicOnly: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(ConstructorClass, classFile(cls).toSeq.flatMap(declaredConstructors).filter(m => int(publicOnly) == 0 || m.isPublic).map(constructorObject)))
 
   override def reflectionGetCallerClass()(using site: Site, fixed: Fixed): Option[Value] =
     // the top of the call stack is getCallerClass itself, followed by the caller-sensitive method and its caller
     Some(interp.callStack.lift(2).map(m => interp.classObject(m.classFile.thisType)).getOrElse(nullValue))
 
   // java.lang.reflect
+  // the parameters of the MethodParameters attribute, which the JDK checks (Executable.verifyParameters)
+  override def executableGetParameters0(executable: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(reflectedMethod(executable).methodParameters match
+      case None => nullValue
+      case Some(table) =>
+        val init = findMethod(ParameterClass, "<init>", "(Ljava/lang/String;ILjava/lang/reflect/Executable;I)V")
+        newArray(ParameterClass, table.parameters.zipWithIndex.map: (p, i) =>
+          val param = createObject(ParameterClass)
+          interp.invoke(init, Seq(param, p.name.map(newString(_)).getOrElse(nullValue), Value.Int32(p.accessFlags), executable, Value.Int32(i)))
+          param))
   override def methodInvoke(method: Value, obj: Value, args: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(invokeMethod(method, obj, args))
   override def constructorNewInstance(ctor: Value, args: Value)(using site: Site, fixed: Fixed): Option[Value] =

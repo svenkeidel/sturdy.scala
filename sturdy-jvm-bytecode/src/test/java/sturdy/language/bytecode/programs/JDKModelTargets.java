@@ -1047,4 +1047,379 @@ public class JDKModelTargets {
             System.clearProperty(key);
         }
     }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // natives of the VM: threads, the runtime, the system, files
+
+    static final class Counter implements Runnable {
+        int runs = 0;
+        @Override public void run() { runs++; }
+    }
+
+    static final class Failing extends Thread {
+        @Override public void run() { throw new IllegalStateException(); }
+    }
+
+    static final class Recorder implements Thread.UncaughtExceptionHandler {
+        int calls = 0;
+        @Override public void uncaughtException(Thread t, Throwable e) { calls += e instanceof IllegalStateException ? 1 : 10; }
+    }
+
+    // Thread.getNextThreadIdOffset
+    public static int threadIdsIncrease() {
+        Thread a = new Thread(new Counter());
+        Thread b = new Thread(new Counter());
+        return (b.threadId() > a.threadId() ? 1 : 0) + (a.threadId() > Thread.currentThread().threadId() ? 10 : 0);
+    }
+
+    // Thread.start0
+    public static int threadStartJoin() throws InterruptedException {
+        Counter c = new Counter();
+        Thread t = new Thread(c);
+        t.start();
+        t.join();
+        return c.runs * 100 + (t.isAlive() ? 10 : 0) + (t.getState() == Thread.State.TERMINATED ? 1 : 0);
+    }
+
+    // Thread.start0, an uncaught exception goes to the handler of the thread
+    public static int threadUncaughtException() throws InterruptedException {
+        Recorder r = new Recorder();
+        Thread t = new Failing();
+        t.setUncaughtExceptionHandler(r);
+        t.start();
+        t.join();
+        return r.calls;
+    }
+
+    // Thread.holdsLock
+    public static int threadHoldsLock() {
+        Object o = new Object();
+        int r = Thread.holdsLock(o) ? 1 : 0;
+        synchronized (o) { r = r * 10 + (Thread.holdsLock(o) ? 1 : 0); }
+        return r * 10 + (Thread.holdsLock(o) ? 1 : 0);
+    }
+
+    static synchronized int lockedByStaticMethod() { return Thread.holdsLock(JDKModelTargets.class) ? 1 : 0; }
+
+    // Thread.holdsLock in a synchronized method
+    public static int threadHoldsLockOfSynchronizedMethod() {
+        return lockedByStaticMethod() * 10 + (Thread.holdsLock(JDKModelTargets.class) ? 1 : 0);
+    }
+
+    // Thread.holdsLock(null)
+    public static int threadHoldsLockNull() {
+        try { return Thread.holdsLock(null) ? 1 : 2; } catch (NullPointerException e) { return 3; }
+    }
+
+    // Thread.interrupt0 and Thread.sleep0
+    public static int threadInterruptSleep() {
+        Thread.currentThread().interrupt();
+        try {
+            Thread.sleep(1);
+            return 0;
+        } catch (InterruptedException e) {
+            return Thread.currentThread().isInterrupted() ? 2 : 1;
+        }
+    }
+
+    // Thread.sleep0 and Thread.yield0
+    public static int threadSleepYield() throws InterruptedException {
+        Thread.sleep(0, 1);
+        Thread.yield();
+        return 1;
+    }
+
+    // Thread.setPriority0
+    public static int threadSetPriority() {
+        Thread t = Thread.currentThread();
+        int old = t.getPriority();
+        t.setPriority(3);
+        int p = t.getPriority();
+        t.setPriority(old);
+        return p;
+    }
+
+    // Thread.getThreads and Thread.dumpThreads
+    public static int threadAllStackTraces() {
+        return Thread.getAllStackTraces().containsKey(Thread.currentThread()) ? 1 : 0;
+    }
+
+    // Runtime.gc, freeMemory, totalMemory and maxMemory
+    public static int runtimeMemory() {
+        Runtime r = Runtime.getRuntime();
+        r.gc();
+        System.gc();
+        long free = r.freeMemory(), total = r.totalMemory(), max = r.maxMemory();
+        return (0 <= free && free <= total ? 1 : 0) + (total <= max ? 10 : 0);
+    }
+
+    // NullPointerException.getExtendedNPEMessage (the message differs between the VM and the interpreter)
+    public static int extendedNPEMessage() {
+        try {
+            Object o = null;
+            return o.hashCode();
+        } catch (NullPointerException e) {
+            e.getMessage();
+            return 2;
+        }
+    }
+
+    // System.mapLibraryName
+    public static int mapLibraryName() {
+        String n = System.mapLibraryName("sturdy");
+        return n.contains("sturdy") ? 1 : 0;
+    }
+
+    // ProcessEnvironment.environ
+    public static int environmentVariable() {
+        return System.getenv("STURDY_JDK_MODELS_UNDEFINED_VARIABLE") == null ? 1 : 0;
+    }
+
+    // AccessController.getStackAccessControlContext and getInheritedAccessControlContext
+    @SuppressWarnings("removal")
+    public static int accessControlContext() {
+        return java.security.AccessController.getContext() != null ? 1 : 0;
+    }
+
+    // UnixFileSystem.getBooleanAttributes0, checkAccess0, getLength0, getLastModifiedTime0 and list0 of a file that does
+    // not exist
+    public static int fileThatDoesNotExist() {
+        java.io.File f = new java.io.File("/sturdy-jdk-models-file-that-does-not-exist");
+        return (f.exists() ? 1 : 0) + (f.isDirectory() ? 2 : 0) + (f.canRead() ? 4 : 0) + (int) f.length()
+            + (int) f.lastModified() + (f.list() == null ? 8 : 0) + (f.delete() ? 16 : 0);
+    }
+
+    // UnixFileSystem.getBooleanAttributes0, checkAccess0 and canonicalize0 of the root directory
+    public static int rootDirectory() throws java.io.IOException {
+        java.io.File f = new java.io.File("/");
+        return (f.exists() ? 1 : 0) + (f.isDirectory() ? 2 : 0) + (f.isFile() ? 4 : 0) + (f.canRead() ? 8 : 0)
+            + (new java.io.File("/./").getCanonicalPath().equals("/") ? 16 : 0);
+    }
+
+    // UnixFileSystem.createFileExclusively0 in a directory that does not exist
+    public static int createFileInDirectoryThatDoesNotExist() {
+        try {
+            return new java.io.File("/sturdy-jdk-models-file-that-does-not-exist/f").createNewFile() ? 1 : 2;
+        } catch (java.io.IOException e) {
+            return 3;
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // natives of the reflection API
+
+    static final class Nested { }
+
+    public record Point(int x, int y) { }
+
+    public sealed interface Shape permits Square, Circle { }
+    public static final class Square implements Shape { }
+    public static final class Circle implements Shape { }
+
+    public static class Generic<A, B extends Comparable<B>> { public A a; public B b; }
+
+    public @interface Defaults {
+        int i() default 5;
+        long l() default 6L;
+        float f() default 1.5f;
+        double d() default 2.5;
+        String s() default "abc";
+        Class<?> c() default Item.class;
+    }
+
+    // Class.getNestHost0
+    public static int nestHost() {
+        return (Nested.class.getNestHost() == JDKModelTargets.class ? 1 : 0) + (Nested.class.isNestmateOf(Point.class) ? 10 : 0)
+            + (String.class.getNestHost() == String.class ? 100 : 0);
+    }
+
+    // Class.isRecord0 and Class.getRecordComponents0
+    public static int recordComponents() {
+        java.lang.reflect.RecordComponent[] cs = Point.class.getRecordComponents();
+        return (Point.class.isRecord() ? 1 : 0) + (Nested.class.isRecord() ? 2 : 0) + cs.length * 10
+            + (cs[1].getName().equals("y") ? 100 : 0) + (cs[0].getType() == int.class ? 1000 : 0)
+            + (Nested.class.getRecordComponents() == null ? 10000 : 0);
+    }
+
+    // Class.getPermittedSubclasses0
+    public static int permittedSubclasses() {
+        Class<?>[] cs = Shape.class.getPermittedSubclasses();
+        return (Shape.class.isSealed() ? 1 : 0) + (Nested.class.isSealed() ? 2 : 0) + cs.length * 10
+            + (Arrays.asList(cs).contains(Circle.class) ? 100 : 0);
+    }
+
+    // Class.getInterfaces0
+    public static int interfaces() {
+        Class<?>[] is = Item.class.getInterfaces();
+        return is.length * 10 + (is[0] == Comparable.class ? 1 : 0) + int[].class.getInterfaces().length * 100;
+    }
+
+    // Class.getGenericSignature0
+    public static int genericSignature() {
+        java.lang.reflect.TypeVariable<?>[] ps = Generic.class.getTypeParameters();
+        return ps.length * 10 + (ps[1].getName().equals("B") ? 1 : 0) + Nested.class.getTypeParameters().length * 100;
+    }
+
+    // Class.getDeclaredMethods0 and getDeclaredConstructors0
+    public static int declaredMembers() {
+        return Plain.class.getDeclaredMethods().length + Plain.class.getDeclaredConstructors().length * 10
+            + Plain.class.getConstructors().length * 100 + Point.class.getConstructors().length * 1000;
+    }
+
+    // Executable.getParameters0 (the program is compiled without -parameters: the names are synthesized)
+    public static int methodParameters() throws NoSuchMethodException {
+        java.lang.reflect.Parameter[] ps = Item.class.getDeclaredMethod("compareTo", Item.class).getParameters();
+        return ps.length * 10 + (ps[0].getName().equals("arg0") ? 1 : 0);
+    }
+
+    // Class.getRawAnnotations and Class.getConstantPool of a class without annotations
+    public static int classWithoutAnnotations() {
+        return Plain.class.getAnnotations().length + Plain.class.getDeclaredAnnotations().length;
+    }
+
+    // Class.getRawTypeAnnotations, Executable.getTypeAnnotationBytes0 and Field.getTypeAnnotationBytes0
+    public static int typeAnnotations() throws ReflectiveOperationException {
+        return Plain.class.getAnnotatedSuperclass().getAnnotations().length
+            + Plain.class.getDeclaredMethod("copy").getAnnotatedReturnType().getAnnotations().length
+            + Plain.class.getDeclaredField("value").getAnnotatedType().getAnnotations().length
+            + (Plain.class.getDeclaredField("value").getAnnotatedType().getType() == int.class ? 10 : 0);
+    }
+
+    // the defaults of the elements of an annotation (Method.getDefaultValue): ConstantPool.getIntAt0, getLongAt0,
+    // getFloatAt0, getDoubleAt0 and getUTF8At0
+    public static int annotationDefaults() throws NoSuchMethodException {
+        Class<Defaults> d = Defaults.class;
+        int i = (Integer) d.getDeclaredMethod("i").getDefaultValue();
+        long l = (Long) d.getDeclaredMethod("l").getDefaultValue();
+        float f = (Float) d.getDeclaredMethod("f").getDefaultValue();
+        double x = (Double) d.getDeclaredMethod("d").getDefaultValue();
+        String s = (String) d.getDeclaredMethod("s").getDefaultValue();
+        Class<?> c = (Class<?>) d.getDeclaredMethod("c").getDefaultValue();
+        return i + (int) l * 10 + (int) (f * 2) * 100 + (int) (x * 2) * 1000 + s.length() * 10000 + (c == Item.class ? 100000 : 0);
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // natives of Unsafe: memory off the heap and static fields
+
+    static int staticCounter = 3;
+
+    // Unsafe.allocateMemory0, setMemory0, copyMemory0 and the accesses of memory off the heap
+    public static int directBuffer() {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocateDirect(32);
+        int zero = b.getLong(8) == 0 ? 1 : 0;
+        b.putInt(0, 0x01020304);
+        b.put(16, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
+        byte[] back = new byte[10];
+        b.get(16, back);
+        java.nio.ByteBuffer le = b.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        return zero + b.get(0) * 10 + b.get(3) * 100 + back[9] * 1000 + (le.getInt(0) == 0x04030201 ? 100000 : 0)
+            + (b.getShort(18) == 0x0304 ? 1000000 : 0);
+    }
+
+    // Unsafe.staticFieldBase0, staticFieldOffset0 and shouldBeInitialized0 (VarHandles of static fields)
+    public static int staticVarHandle() throws ReflectiveOperationException {
+        java.lang.invoke.VarHandle h = java.lang.invoke.MethodHandles.lookup().findStaticVarHandle(JDKModelTargets.class, "staticCounter", int.class);
+        int old = (int) h.get();
+        h.set(old + 4);
+        boolean swapped = h.compareAndSet(old + 4, 9);
+        int now = staticCounter;
+        staticCounter = old;
+        return now * 10 + (swapped ? 1 : 0);
+    }
+
+    // Unsafe.park and Unsafe.unpark: the permit of unpark lets park return
+    public static int parkUnpark() {
+        java.util.concurrent.locks.LockSupport.unpark(Thread.currentThread());
+        java.util.concurrent.locks.LockSupport.park();
+        return 1;
+    }
+
+    static sun.misc.Unsafe theUnsafe() throws ReflectiveOperationException {
+        java.lang.reflect.Field f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        f.setAccessible(true);
+        return (sun.misc.Unsafe) f.get(null);
+    }
+
+    // Unsafe.allocateMemory0, setMemory0, reallocateMemory0, copyMemory0 and freeMemory0
+    public static int rawMemory() throws ReflectiveOperationException {
+        sun.misc.Unsafe u = theUnsafe();
+        long a = u.allocateMemory(8);
+        u.setMemory(a, 8, (byte) 1);
+        u.putInt(a + 4, 0x05060708);
+        long b = u.reallocateMemory(a, 16);
+        u.putLong(b + 8, 0x1122334455667788L);
+        long c = u.allocateMemory(16);
+        u.copyMemory(b, c, 16);
+        int r = u.getByte(c) * 10 + (u.getInt(c + 4) == 0x05060708 ? 100 : 0) + (u.getByte(c + 8) == (byte) 0x88 ? 1000 : 0)
+            + (u.getLong(c) == 0x0506070801010101L ? 10000 : 0);
+        u.freeMemory(b);
+        u.freeMemory(c);
+        return r;
+    }
+
+    // Unsafe.copyMemory0 from an array to memory off the heap and back, and Unsafe.setMemory0 on an array
+    public static int arrayMemory() throws ReflectiveOperationException {
+        sun.misc.Unsafe u = theUnsafe();
+        byte[] src = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        long a = u.allocateMemory(8);
+        u.copyMemory(src, sun.misc.Unsafe.ARRAY_BYTE_BASE_OFFSET, null, a, 8);
+        int[] dst = new int[2];
+        u.copyMemory(null, a, dst, sun.misc.Unsafe.ARRAY_INT_BASE_OFFSET, 8);
+        long[] filled = new long[1];
+        u.setMemory(filled, sun.misc.Unsafe.ARRAY_LONG_BASE_OFFSET, 8, (byte) 2);
+        u.freeMemory(a);
+        return (dst[0] == 0x04030201 ? 1 : 0) + (dst[1] == 0x08070605 ? 10 : 0) + (filled[0] == 0x0202020202020202L ? 100 : 0);
+    }
+
+    static final class Uninitialized { static int value = 7; static int inits = 0; static { inits++; } }
+
+    // Unsafe.staticFieldBase0, staticFieldOffset0, shouldBeInitialized0 and ensureClassInitialized0
+    @SuppressWarnings({"deprecation", "removal"})
+    public static int unsafeStaticField() throws ReflectiveOperationException {
+        sun.misc.Unsafe u = theUnsafe();
+        int before = u.shouldBeInitialized(Uninitialized.class) ? 1 : 0;
+        u.ensureClassInitialized(Uninitialized.class);
+        int after = u.shouldBeInitialized(Uninitialized.class) ? 1 : 0;
+        java.lang.reflect.Field f = Uninitialized.class.getDeclaredField("value");
+        Object base = u.staticFieldBase(f);
+        long offset = u.staticFieldOffset(f);
+        int v = u.getInt(base, offset);
+        u.putInt(base, offset, 9);
+        return before * 10000 + after * 1000 + v * 100 + Uninitialized.value * 10 + Uninitialized.inits;
+    }
+
+    // Class.getDeclaredMethods0 (Class.getMethods)
+    public static int publicMethods() {
+        return Plain.class.getMethods().length + Point.class.getMethods().length * 100;
+    }
+
+    // Class.getDeclaredConstructors0 (Class.newInstance)
+    @SuppressWarnings("deprecation")
+    public static int classNewInstance() throws ReflectiveOperationException {
+        return ((Plain) Plain.class.newInstance()).value;
+    }
+
+    // Class.getProtectionDomain0
+    public static int protectionDomain() {
+        return Plain.class.getProtectionDomain() != null ? 1 : 0;
+    }
+
+    // NullPointerException.getExtendedNPEMessage of an exception that the VM did not throw
+    public static int explicitNPEMessage() {
+        return new NullPointerException().getMessage() == null ? 1 : 0;
+    }
+
+    // Class.getDeclaredMethods0 and getDeclaredConstructors0 (the enclosing method and constructor of local classes)
+    static final class Encloser {
+        final Class<?> local;
+        Encloser() { class InConstructor { } local = InConstructor.class; }
+    }
+
+    public static int enclosingMembers() {
+        class InMethod { }
+        java.lang.reflect.Method m = InMethod.class.getEnclosingMethod();
+        java.lang.reflect.Constructor<?> c = new Encloser().local.getEnclosingConstructor();
+        return (m.getName().equals("enclosingMembers") ? 1 : 0) + (c.getDeclaringClass() == Encloser.class ? 10 : 0)
+            + (InMethod.class.getEnclosingConstructor() == null ? 100 : 0);
+    }
 }

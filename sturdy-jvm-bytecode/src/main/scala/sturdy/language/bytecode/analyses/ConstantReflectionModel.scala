@@ -603,3 +603,76 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
 
   override def objectGetClass(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onRef(obj)(o => classObject(typeOf(o)))(a => classObject(a.arrayType))(unknownObject)(npe))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // natives of java.lang.Class and java.lang.reflect that the JDK's implementations of the reflection API call
+  // (the concrete interpreter models them in ConcreteReflectionModel). The results that only depend on the class
+  // files (nest hosts, records, sealed classes, interfaces, generic signatures, the declared members) are computed as
+  // by the concrete interpreter, for the class objects that the analysis knows. The annotations are byte arrays in the
+  // format of the class file (with indices into a constant pool) that the JDK parses, which the analysis does not
+  // track: they are unknown arrays, and null if the class has no annotations.
+
+  private val ByteArray = ArrayType(ByteType)
+
+  private def classArray(types: Seq[Type])(using Site): Value = objectArray(ClassType.Class, types.map(classObject))
+
+  // the attributes that the VM ignores in class files of earlier versions (see ConcreteReflectionModel)
+  private def recordAttribute(t: Type): Option[Record] =
+    classFile(t).filter(_.majorVersion >= 60).flatMap(_.attributes.collectFirst { case r: Record => r })
+
+  // the result of an operation on the bytes of annotations: unknown if there are annotations, null otherwise
+  private def annotationBytes(present: Boolean): Value = if present then topOf(ByteArray) else nullValue
+
+  // the alternatives for the values of a boolean flag
+  private def onFlag(flag: Value)(f: Boolean => Value): Value = flag match
+    case Value.Int32(Topped.Actual(b)) => f(b != 0)
+    case _ => alternatives(Seq(() => f(true), () => f(false)))
+
+  override def classGetNestHost0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ClassType.Class): t =>
+      classFile(t).filter(_.majorVersion >= 55).flatMap(_.attributes.collectFirst { case NestHost(host) => host })
+        .map(classObject).getOrElse(classObject(t)))
+  override def classGetPermittedSubclasses0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ArrayType(ClassType.Class)): t =>
+      classFile(t).filter(_.majorVersion >= 61).flatMap(_.attributes.collectFirst { case p: PermittedSubclasses => p.classes })
+        .map(cs => classArray(cs.filter(c => project.classFile(c).isDefined))).getOrElse(nullValue))
+  override def classIsRecord0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, BooleanType)(t => bool(recordAttribute(t).isDefined)))
+  override def classGetRecordComponents0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val components = ArrayType(ClassType("java/lang/reflect/RecordComponent"))
+    Some(onClass(cls, components)(t => if recordAttribute(t).isDefined then topOf(components) else nullValue))
+  override def classGetInterfaces0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ArrayType(ClassType.Class)):
+      case _: ArrayType => classArray(Seq(ClassType.Cloneable, ClassType.Serializable))
+      case t => classArray(classFile(t).toSeq.flatMap(_.interfaceTypes)))
+  override def classGetProtectionDomain0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ClassType("java/security/ProtectionDomain"))(_ => topOf(ClassType("java/security/ProtectionDomain"))))
+  override def classGetGenericSignature0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ClassType.String)(t => classFile(t).flatMap(_.classSignature).map(s => makeStringObj(s.toJVMSignature)).getOrElse(nullValue)))
+  override def classGetDeclaredMethods0(cls: Value, publicOnly: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onFlag(publicOnly)(p => members(cls, MethodClass)(declared(_)(declaredMethods).filter(m => !p || m.asMethod.isPublic)).get))
+  override def classGetDeclaredConstructors0(cls: Value, publicOnly: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onFlag(publicOnly)(p => members(cls, ConstructorClass)(declared(_)(declaredConstructors).filter(m => !p || m.asMethod.isPublic)).get))
+  override def executableGetParameters0(executable: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val parameters = ArrayType(ClassType("java/lang/reflect/Parameter"))
+    Some(onMethod(executable, parameters)((_, m) => if m.methodParameters.isDefined then topOf(parameters) else nullValue))
+
+  override def classGetRawAnnotations(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ByteArray)(t => annotationBytes(classFile(t).exists(_.runtimeVisibleAnnotations.nonEmpty))))
+  override def classGetRawTypeAnnotations(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ByteArray)(t => annotationBytes(classFile(t).exists(_.runtimeVisibleTypeAnnotations.nonEmpty))))
+  override def classGetConstantPool(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, ClassType.Object)(_ => unknownObject))
+  override def executableGetTypeAnnotationBytes0(executable: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onMethod(executable, ByteArray)((_, m) => annotationBytes(m.runtimeVisibleTypeAnnotations.nonEmpty)))
+  override def fieldGetTypeAnnotationBytes0(field: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onField(field, ByteArray)((_, f) => annotationBytes(f.runtimeVisibleTypeAnnotations.nonEmpty)))
+  // the constant pool is unknown: any constant of the type, or an IllegalArgumentException for a wrong index or type
+  private def constantAt(t: Type)(using Site): Option[Value] = Some(mayThrow(topOf(t), IllegalArgumentException))
+  override def constantPoolGetSize0(pool: Value, cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(topOf(IntegerType))
+  override def constantPoolGetTagAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(ByteType)
+  override def constantPoolGetIntAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(IntegerType)
+  override def constantPoolGetLongAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(LongType)
+  override def constantPoolGetFloatAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(FloatType)
+  override def constantPoolGetDoubleAt0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(DoubleType)
+  override def constantPoolGetUTF8At0(pool: Value, cls: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] = constantAt(ClassType.String)

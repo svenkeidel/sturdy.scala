@@ -35,6 +35,12 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   // the java.lang.Thread object returned by Thread.currentThread
   private var mainThread: Option[Value] = None
 
+  // the off-heap address of the counter of the thread identifiers
+  private var nextThreadIdAddress: Option[Long] = None
+
+  // the threads that the program started and that run (innermost first): Thread.start0 runs the thread to completion
+  private var runningThreads: List[Value] = List()
+
   private val identityHashes = mutable.Map[Any, Int]()
 
   // the concrete instances of the interfaces of the models of the reflection API, Unsafe and VarHandle
@@ -99,8 +105,15 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
       arrayOps.set(site)(arr, Value.Int32(i), e)
     arr
 
-  private def staticFieldAddr(cls: ClassType, name: String, fieldType: FieldType): Option[Addr] =
-    staticFieldTable.get((), FieldIdent(cls, name, fieldType)).option(None)(Some(_))
+  // the address of a static field, None if its class has not been initialized
+  def staticFieldAddr(cls: ClassType, name: String, fieldType: FieldType): Option[Addr] =
+    try staticFieldTable.get((), FieldIdent(cls, name, fieldType)).option(None)(Some(_))
+    catch case _: NoSuchElementException => None
+
+  // whether the class has been initialized (or its initialization is in progress or failed)
+  def isInitializationStarted(cls: ClassType): Boolean =
+    try classInitializationState.get((), cls).option(false)(_ => true)
+    catch case _: NoSuchElementException => false
 
   private def writeStatic(cls: ClassType, name: String, fieldType: FieldType, v: Value): Unit =
     staticFieldAddr(cls, name, fieldType).foreach(store.write(_, v))
@@ -158,6 +171,13 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
       writeStatic(ClassTypeValues.System, "err", ClassTypeValues.PrintStream, err)
       writeStatic(ClassTypeValues.System, "lineSeparator", ClassType.String, makeStringObj("\n"))
       writeStatic(ClassTypeValues.System, "props", PropertiesClass, systemProperties)
+    else if classType == UnsafeConstantsClass then
+      // the VM injects the constants of the platform after the static initializer, which sets them to zero: the
+      // values of HotSpot on x86-64 (8-byte addresses, 4K pages, little-endian, unaligned accesses)
+      writeStatic(UnsafeConstantsClass, "ADDRESS_SIZE0", IntegerType, Value.Int32(8))
+      writeStatic(UnsafeConstantsClass, "PAGE_SIZE", IntegerType, Value.Int32(4096))
+      writeStatic(UnsafeConstantsClass, "BIG_ENDIAN", BooleanType, bool(false))
+      writeStatic(UnsafeConstantsClass, "UNALIGNED_ACCESS", BooleanType, bool(true))
 
   // -------------------------------------------------------------------------------------------------------------
   // models
@@ -266,6 +286,17 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
         invokeWith(selected, Some(args.head), args.tail)
       case h => throw UnsupportedOperationException(s"unsupported method handle $h")
 
+  private val ThreadHolderClass = ClassType("java/lang/Thread$FieldHolder")
+  private val ThreadHolder = FieldIdent(ClassTypeValues.Thread, "holder", ThreadHolderClass)
+  private val ThreadStatus = FieldIdent(ThreadHolderClass, "threadStatus", IntegerType)
+  private val ThreadEetop = FieldIdent(ClassTypeValues.Thread, "eetop", LongType)
+  private val ThreadInterrupted = FieldIdent(ClassTypeValues.Thread, "interrupted", BooleanType)
+
+  private def theMainThread(using Site): Value = mainThread.getOrElse:
+    val t = createMainThread
+    mainThread = Some(t)
+    t
+
   // the thread that runs the interpreted program, initialized as by Thread's constructor (the VM creates it at startup)
   private def createMainThread(using site: Site): Value =
     val ThreadClass = ClassTypeValues.Thread
@@ -288,9 +319,11 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     writeField(thread, FieldIdent(ThreadClass, "holder", HolderClass), holder)
     writeField(thread, FieldIdent(ThreadClass, "name", ClassType.String), makeStringObj("main"))
     writeField(thread, FieldIdent(ThreadClass, "tid", LongType), Value.Int64(1))
+    writeField(thread, ThreadEetop, Value.Int64(1))
     thread
 
   private val PropertiesClass = ClassType("java/util/Properties")
+  private val UnsafeConstantsClass = ClassType("jdk/internal/misc/UnsafeConstants")
 
   // the system properties that are copied from the JVM that runs the interpreter
   val hostPropertyNames: Seq[String] = Seq(
@@ -424,12 +457,86 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def systemGetenv(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
   override def runtimeAvailableProcessors(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(1))
   override def threadCurrentThread()(using site: Site, fixed: Fixed): Option[Value] =
-    Some(mainThread.getOrElse:
-      val t = createMainThread
-      mainThread = Some(t)
-      t)
+    Some(runningThreads.headOption.getOrElse(theMainThread))
+  override def threadCurrentCarrierThread()(using site: Site, fixed: Fixed): Option[Value] = threadCurrentThread()
   // we do not record stack traces
   override def throwableFillInStackTrace(throwable: Value, dummy: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(throwable)
+  // the interpreter has no garbage collector; the memory is the one of the JVM that runs the interpreter
+  override def runtimeGc(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def runtimeFreeMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(Runtime.getRuntime.freeMemory()))
+  override def runtimeTotalMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(Runtime.getRuntime.totalMemory()))
+  override def runtimeMaxMemory(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(Runtime.getRuntime.maxMemory()))
+  // the identifiers of new threads are drawn from a counter in off-heap memory, which Thread.ThreadIdentifiers
+  // increments with Unsafe.getAndAddLong. As in HotSpot, it starts at 2; the main thread has the identifier 1.
+  override def threadGetNextThreadIdOffset()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int64(nextThreadIdAddress.getOrElse:
+      val address = unsafe.allocate(8, java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(2).array())
+      nextThreadIdAddress = Some(address)
+      address))
+  // the live threads: the interpreter runs the program in the main thread
+  override def threadGetThreads()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(ClassTypeValues.Thread, theMainThread +: runningThreads.reverse))
+  override def threadHoldsLock(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(obj) then throwNPE
+    Some(bool(interp.holdsMonitor(obj)))
+  // the Java fields of the thread (holder.priority, interrupted) are set by the callers
+  override def threadSetPriority0(thread: Value, priority: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def threadInterrupt0(thread: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // The interpreter is single-threaded: a started thread runs to completion before start returns, as if the starting
+  // thread was suspended until the thread terminated. While the thread runs, it is the current thread. As in the VM,
+  // the thread is alive (eetop) and runnable while it runs, its uncaught exception is dispatched to its handler
+  // (dispatchUncaughtException), and the thread exits (exit) and is terminated afterward. Threads that wait for each
+  // other (e.g., with wait and notify) do not terminate.
+  override def threadStart0(thread: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val holder = readField(thread, ThreadHolder)
+    writeField(holder, ThreadStatus, Value.Int32(5)) // JVMTI_THREAD_STATE_ALIVE | JVMTI_THREAD_STATE_RUNNABLE
+    writeField(thread, ThreadEetop, Value.Int64(1))
+    runningThreads = thread :: runningThreads
+    try
+      val run = sturdy.language.bytecode.algorithms.java6.selectVirtualMethod(
+        findMethod(ClassTypeValues.Thread, "run", "()V"), project.classFile(typeOf(thread).asClassType).get)(using throwClass(site))
+      catchThrown[Value](interp.invoke(run, Seq(thread))): exc =>
+        interp.invoke(findMethod(ClassTypeValues.Thread, "dispatchUncaughtException", "(Ljava/lang/Throwable;)V"), Seq(thread, exc))
+      interp.invoke(findMethod(ClassTypeValues.Thread, "exit", "()V"), Seq(thread))
+    finally
+      runningThreads = runningThreads.tail
+      writeField(thread, ThreadEetop, Value.Int64(0))
+      writeField(holder, ThreadStatus, Value.Int32(2)) // JVMTI_THREAD_STATE_TERMINATED
+    Some(void)
+  // sleeping takes no time, but an interrupted thread does not sleep: its interrupt status is cleared and it throws
+  // an InterruptedException
+  override def threadSleep0(nanos: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val thread = threadCurrentThread().get
+    if int(readField(thread, ThreadInterrupted)) != 0 then
+      writeField(thread, ThreadInterrupted, bool(false))
+      throwClass(site)(ClassType("java/lang/InterruptedException"))
+    Some(void)
+  override def threadYield0()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // the frames of virtual threads need not be materialized, there are none
+  override def threadEnsureMaterializedForStackWalk(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // stack traces are not recorded (see throwableFillInStackTrace): the stack traces of the threads are empty
+  override def threadDumpThreads(threads: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(threads) then throwNPE
+    val StackTraceElement = ClassType("java/lang/StackTraceElement")
+    Some(newArray(ArrayType(StackTraceElement), arrayElements(threads).map(_ => newArray(StackTraceElement, Seq()))))
+  // no native libraries are linked into the VM (System.loadLibrary then looks for them in the library paths)
+  override def nativeLibrariesFindBuiltinLib(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  // the environment of the process is empty, as for System.getenv
+  override def processEnvironmentEnviron()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(ArrayType(ByteType), Seq()))
+  override def systemMapLibraryName(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE
+    Some(newString(System.mapLibraryName(hostString(name))))
+  // there are no protection domains on the stack (see ReflectionModel.classGetProtectionDomain0), and the threads
+  // inherit the context of the field inheritedAccessControlContext
+  override def accessControllerGetStackAccessControlContext()(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  override def accessControllerGetInheritedAccessControlContext()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(readField(threadCurrentThread().get, FieldIdent(ClassTypeValues.Thread, "inheritedAccessControlContext", ClassType("java/security/AccessControlContext"))))
+  // the helpful messages of NullPointerExceptions (JEP 358) are not computed, as with
+  // -XX:-ShowCodeDetailsInExceptionMessages
+  override def nullPointerExceptionGetExtendedNPEMessage(npe: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  // the stack walking modes of the JDK and the VM agree
+  override def stackStreamFactoryCheckStackWalkModes()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(true))
 
   // java.lang.ref.Reference: the interpreter has no garbage collector, so references are only cleared explicitly
   override def referenceRefersTo0(reference: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -503,6 +610,54 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def arraysSupportVectorizedMismatch(a: Value, aOffset: Value, b: Value, bOffset: Value, length: Value, log2ElementSize: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(Value.Int32(~int(length)))
   override def sharedSecretsGetJavaLangAccess()(using site: Site, fixed: Fixed): Option[Value] = Some(sharedJavaLangAccess)
+  // preview features are disabled (no --enable-preview), virtual threads have no continuations (they are bound to
+  // platform threads, as on platforms without continuation support), the module system and the native field ids of
+  // the file system need no initialization
+  override def previewFeaturesIsPreviewEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def continuationSupportIsSupported0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+  override def bootLoaderSetBootLoaderUnnamedModule0(module: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def unixFileSystemInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+
+  // the file system is the one of the JVM that runs the interpreter, whose working directory is the one of the
+  // program (the system property user.dir is copied from it)
+  private val FileClass = ClassType("java/io/File")
+
+  private def hostFile(file: Value)(using Site): java.io.File =
+    if isNull(file) then throwNPE
+    java.io.File(hostString(readField(file, FieldIdent(FileClass, "path", ClassType.String))))
+
+  private def throwIOException(message: String)(using Site): Nothing =
+    throwClassWithMessage(ClassType("java/io/IOException"), message)
+
+  override def fileInputStreamInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def fileOutputStreamInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def unixFileSystemCanonicalize0(fs: Value, path: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(path) then throwNPE
+    try Some(newString(java.io.File(hostString(path)).getCanonicalPath))
+    catch case e: java.io.IOException => throwIOException(String.valueOf(e.getMessage))
+  override def unixFileSystemGetBooleanAttributes0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val f = hostFile(file)
+    // BA_EXISTS, BA_REGULAR, BA_DIRECTORY (UnixFileSystem computes BA_HIDDEN from the name)
+    Some(Value.Int32((if f.exists then 0x01 else 0) | (if f.isFile then 0x02 else 0) | (if f.isDirectory then 0x04 else 0)))
+  override def unixFileSystemCheckAccess0(fs: Value, file: Value, access: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val f = hostFile(file)
+    Some(bool(int(access) match
+      case 0x04 => f.canRead
+      case 0x02 => f.canWrite
+      case 0x01 => f.canExecute
+      case _ => f.exists))
+  override def unixFileSystemGetLastModifiedTime0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int64(hostFile(file).lastModified))
+  override def unixFileSystemGetLength0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int64(hostFile(file).length))
+  override def unixFileSystemList0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Option(hostFile(file).list).map(names => newArray(ClassType.String, names.toSeq.map(newString(_)))).getOrElse(nullValue))
+  override def unixFileSystemCreateFileExclusively0(fs: Value, path: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(path) then throwNPE
+    try Some(bool(java.io.File(hostString(path)).createNewFile))
+    catch case e: java.io.IOException => throwIOException(String.valueOf(e.getMessage))
+  override def unixFileSystemDelete0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(hostFile(file).delete))
 
   // JAXP (java.xml) configuration: the JDK loads $java.home/conf/jaxp.properties (with stax, stax.properties if
   // there is no jaxp.properties) and the file of the system property java.xml.config.file, with the file system:

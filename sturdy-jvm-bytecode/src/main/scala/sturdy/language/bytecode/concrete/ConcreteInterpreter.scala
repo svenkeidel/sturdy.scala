@@ -338,13 +338,37 @@ object ConcreteInterpreter extends Interpreter:
       // allows stopping the interpreter, e.g., on timeouts
       if Thread.interrupted() then throw InterruptedException("interpreter interrupted")
       callStack.push(mth)
+      // a synchronized method holds the monitor of the receiver or of its class while it runs
+      val monitor = Option.when(mth.isSynchronized)(if mth.isStatic then classObject(mth.classFile.thisType) else args.head)
+      monitor.foreach(monitorEntered)
       try super.invoke(mth, args)
       catch
         case e: ConcreteSturdyException[?] => throw e
         case e: Throwable =>
           if failureCallStack.isEmpty then failureCallStack = callStack.toList
           throw e
-      finally callStack.pop()
+      finally
+        callStack.pop()
+        monitor.foreach(monitorExited)
+
+    // the number of times that the thread entered the monitors that it holds, by the address of the object
+    private val heldMonitors = scala.collection.mutable.Map[Addr, Int]()
+
+    private def monitorAddr(obj: Value): Option[Addr] = obj.asRef(using failure) match
+      case RefValue.Object(oid, _, _) => Some(oid)
+      case RefValue.Array(aid, _, _, _) => Some(aid)
+      case RefValue.Null => None
+
+    override protected def monitorEntered(obj: Value): Unit =
+      monitorAddr(obj).foreach(a => heldMonitors(a) = heldMonitors.getOrElse(a, 0) + 1)
+
+    override protected def monitorExited(obj: Value): Unit =
+      monitorAddr(obj).foreach: a =>
+        heldMonitors.getOrElse(a, 0) match
+          case n if n <= 1 => heldMonitors.remove(a)
+          case n => heldMonitors(a) = n - 1
+
+    def holdsMonitor(obj: Value): Boolean = monitorAddr(obj).exists(heldMonitors.contains)
 
     // models of native methods and of JDK methods that rely on VM initialization
     lazy val jdkModels: ConcreteJDKModels = ConcreteJDKModels(this)
@@ -377,6 +401,11 @@ object ConcreteInterpreter extends Interpreter:
             case RefValue.Object(oid, _, _) => classObjectTypes += oid -> t
             case _ => ()
           obj
+
+    // the type represented by the object, if it is a class object
+    def classObjectType(v: Value): Option[Type] = v.asRef(using failure) match
+      case RefValue.Object(oid, _, _) => classObjectTypes.get(oid)
+      case _ => None
 
     // the type represented by a class object
     def typeOfClassObject(v: Value): Type = v.asRef(using failure) match
