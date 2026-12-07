@@ -147,10 +147,13 @@ object OpenJdkTests:
       case Some(main) =>
         val interp = ConcreteInterpreter.Instance(proj, Map())
         // the system properties of jtreg and of the -D options of the test, as on the JVM (passesOnJvm)
+        // the VM ignores -D options for the properties that it reserves (Arguments::is_internal_module_property,
+        // the unwriteable properties of the VM)
         interp.extraSystemProperties ++= jtregProperties(run) ++ run.vmOptions.collect:
           case o if o.startsWith("-D") => o.drop(2).split("=", 2) match
             case Array(k, v) => k -> v
             case Array(k) => k -> ""
+        .filterNot((k, _) => k.startsWith("java.vm.") || k == "jdk.boot.class.path.append" || k == "jdk.debug")
         given Site = Site.External
         val args = interp.jdkModels.newArray(ClassType.String, run.args.map(interp.createStringObj))
         interp.stack.push(args)
