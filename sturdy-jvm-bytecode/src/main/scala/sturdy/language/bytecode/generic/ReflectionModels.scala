@@ -106,6 +106,18 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   // jdk.internal.reflect.Reflection
 
   def reflectionGetCallerClass()(using Site, Fixed): Option[V] = None
+  // the access flags of the class file (unlike Class.getModifiers, not those of the InnerClasses attribute)
+  def reflectionGetClassAccessFlags(cls: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.reflect.Proxy: the JDK generates the class of a proxy and defines it in a dynamic module, which the
+  // interpreters do not support. The methods of a proxy call the invocation handler (InvocationHandler.invoke). The
+  // JDK creates proxies for annotations (AnnotationParser.annotationForMap).
+
+  def proxyNewProxyInstance(loader: V, interfaces: V, handler: V)(using Site, Fixed): Option[V] = None
+  def proxyIsProxyClass(cls: V)(using Site, Fixed): Option[V] = None
+  def proxyGetProxyClass(loader: V, interfaces: V)(using Site, Fixed): Option[V] = None
+  def proxyGetInvocationHandler(proxy: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.reflect.Method, Constructor and Field
@@ -240,6 +252,12 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
     op(s"$Executable.getParameters0()[Ljava/lang/reflect/Parameter;")(a => executableGetParameters0(a(0))),
 
     op(s"jdk/internal/reflect/Reflection.getCallerClass()$Cls")(_ => reflectionGetCallerClass()),
+    op(s"jdk/internal/reflect/Reflection.getClassAccessFlags($Cls)I")(a => reflectionGetClassAccessFlags(a(0))),
+    op(s"java/lang/reflect/Proxy.newProxyInstance(Ljava/lang/ClassLoader;[${Cls}Ljava/lang/reflect/InvocationHandler;)$Obj")(a =>
+      proxyNewProxyInstance(a(0), a(1), a(2))),
+    op(s"java/lang/reflect/Proxy.isProxyClass($Cls)Z")(a => proxyIsProxyClass(a(0))),
+    op(s"java/lang/reflect/Proxy.getProxyClass(Ljava/lang/ClassLoader;[$Cls)$Cls")(a => proxyGetProxyClass(a(0), a(1))),
+    op(s"java/lang/reflect/Proxy.getInvocationHandler($Obj)Ljava/lang/reflect/InvocationHandler;")(a => proxyGetInvocationHandler(a(0))),
 
     op(s"$AccessibleObject.setAccessible([Ljava/lang/reflect/AccessibleObject;Z)V")(a => accessibleObjectSetAccessibleAll(a(0), a(1))),
     op(s"$AccessibleObject.trySetAccessible()Z")(a => accessibleObjectTrySetAccessible(a(0))),

@@ -166,27 +166,29 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def cdsInitializeFromArchive(cls: V)(using Site, Fixed): Option[V] = None
   def vmGetSavedProperty(key: V)(using Site, Fixed): Option[V] = None
   def vmInitialize()(using Site, Fixed): Option[V] = None
+  def vmGetNanoTimeAdjustment(offsetInSeconds: V)(using Site, Fixed): Option[V] = None
+  // java.lang.ProcessHandleImpl: the processes of the host
+  def processHandleInitNative()(using Site, Fixed): Option[V] = None
+  def processHandleGetCurrentPid0()(using Site, Fixed): Option[V] = None
+  def processHandleIsAlive0(pid: V)(using Site, Fixed): Option[V] = None
+  def processHandleParent0(pid: V, startTime: V)(using Site, Fixed): Option[V] = None
   def atomicLongVMSupportsCS8()(using Site, Fixed): Option[V] = None
   def arraysSupportVectorizedMismatch(a: V, aOffset: V, b: V, bOffset: V, length: V, log2ElementSize: V)(using Site, Fixed): Option[V] = None
   def sharedSecretsGetJavaLangAccess()(using Site, Fixed): Option[V] = None
   def previewFeaturesIsPreviewEnabled()(using Site, Fixed): Option[V] = None
   def continuationSupportIsSupported0()(using Site, Fixed): Option[V] = None
   def bootLoaderSetBootLoaderUnnamedModule0(module: V)(using Site, Fixed): Option[V] = None
-  def unixFileSystemInitIDs()(using Site, Fixed): Option[V] = None
-
-  // -------------------------------------------------------------------------------------------------------------
-  // the file system (java.io.UnixFileSystem, whose receiver is the file system object, and the file streams)
-
-  def fileInputStreamInitIDs()(using Site, Fixed): Option[V] = None
-  def fileOutputStreamInitIDs()(using Site, Fixed): Option[V] = None
-  def unixFileSystemCanonicalize0(fs: V, path: V)(using Site, Fixed): Option[V] = None
-  def unixFileSystemGetBooleanAttributes0(fs: V, file: V)(using Site, Fixed): Option[V] = None
-  def unixFileSystemCheckAccess0(fs: V, file: V, access: V)(using Site, Fixed): Option[V] = None
-  def unixFileSystemGetLastModifiedTime0(fs: V, file: V)(using Site, Fixed): Option[V] = None
-  def unixFileSystemGetLength0(fs: V, file: V)(using Site, Fixed): Option[V] = None
-  def unixFileSystemList0(fs: V, file: V)(using Site, Fixed): Option[V] = None
-  def unixFileSystemCreateFileExclusively0(fs: V, path: V)(using Site, Fixed): Option[V] = None
-  def unixFileSystemDelete0(fs: V, file: V)(using Site, Fixed): Option[V] = None
+  // the stack walker (java.lang.StackWalker): the natives of StackStreamFactory.AbstractStackWalker fill the buffers of
+  // the walker with the frames of the stack (Class objects or StackFrameInfo objects, depending on the mode); the
+  // frames of a StackFrameInfo become StackTraceElements with StackTraceElement.initStackTraceElement
+  def abstractStackWalkerCallStackWalk(walker: V, mode: V, skipFrames: V, contScope: V, continuation: V, batchSize: V, startIndex: V, frames: V)(using Site, Fixed): Option[V] = None
+  def abstractStackWalkerFetchStackFrames(walker: V, mode: V, anchor: V, batchSize: V, startIndex: V, frames: V)(using Site, Fixed): Option[V] = None
+  def abstractStackWalkerSetContinuation(walker: V, anchor: V, frames: V, continuation: V)(using Site, Fixed): Option[V] = None
+  def stackTraceElementInitStackTraceElement(element: V, frame: V)(using Site, Fixed): Option[V] = None
+  // StackWalker.walk and forEach, which call the function or action of the program (the analysis does not analyze
+  // the walk of the JDK, the concrete interpreter does)
+  def stackWalkerWalk(walker: V, function: V)(using Site, Fixed): Option[V] = None
+  def stackWalkerForEach(walker: V, action: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // java.util.ServiceLoader
@@ -483,7 +485,6 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
         else families.iterator.filter(f => f.types.exists(isLibrarySubtype(cls, _))).flatMap(_.ops.get(key)).nextOption()
 
   private val Coll = "Ljava/util/Collection;"
-  private val FileD = "Ljava/io/File;"
 
   // the methods of a class or interface of the JDK, by their declaring class, name and descriptor
   protected lazy val methodOps: Map[String, Op] = Map(
@@ -532,6 +533,16 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/security/AccessController.getInheritedAccessControlContext()Ljava/security/AccessControlContext;")(_ => accessControllerGetInheritedAccessControlContext()),
     op(s"java/lang/NullPointerException.getExtendedNPEMessage()$Str")(a => nullPointerExceptionGetExtendedNPEMessage(a(0))),
     op(s"java/lang/StackStreamFactory.checkStackWalkModes()Z")(_ => stackStreamFactoryCheckStackWalkModes()),
+    op(s"java/lang/StackStreamFactory$$AbstractStackWalker.callStackWalk(JILjdk/internal/vm/ContinuationScope;Ljdk/internal/vm/Continuation;II[$Obj)$Obj")(a =>
+      abstractStackWalkerCallStackWalk(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7))),
+    op(s"java/lang/StackStreamFactory$$AbstractStackWalker.fetchStackFrames(JJII[$Obj)I")(a =>
+      abstractStackWalkerFetchStackFrames(a(0), a(1), a(2), a(3), a(4), a(5))),
+    op(s"java/lang/StackStreamFactory$$AbstractStackWalker.setContinuation(J[${Obj}Ljdk/internal/vm/Continuation;)V")(a =>
+      abstractStackWalkerSetContinuation(a(0), a(1), a(2), a(3))),
+    op(s"java/lang/StackWalker.walk(Ljava/util/function/Function;)$Obj")(a => stackWalkerWalk(a(0), a(1))),
+    op(s"java/lang/StackWalker.forEach(Ljava/util/function/Consumer;)V")(a => stackWalkerForEach(a(0), a(1))),
+    op(s"java/lang/StackTraceElement.initStackTraceElement(Ljava/lang/StackTraceElement;Ljava/lang/StackFrameInfo;)V")(a =>
+      stackTraceElementInitStackTraceElement(a(0), a(1))),
 
     op(s"java/lang/ThreadLocal.<init>()V")(a => threadLocalInit(a(0))),
     op(s"java/lang/ThreadLocal.get()$Obj")(a => threadLocalGet(a(0))),
@@ -589,23 +600,17 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"jdk/internal/misc/CDS.initializeFromArchive($Cls)V")(a => cdsInitializeFromArchive(a(0))),
     op(s"jdk/internal/misc/VM.getSavedProperty($Str)$Str")(a => vmGetSavedProperty(a(0))),
     op(s"jdk/internal/misc/VM.initialize()V")(_ => vmInitialize()),
+    op(s"jdk/internal/misc/VM.getNanoTimeAdjustment(J)J")(a => vmGetNanoTimeAdjustment(a(0))),
+    op(s"java/lang/ProcessHandleImpl.initNative()V")(_ => processHandleInitNative()),
+    op(s"java/lang/ProcessHandleImpl.getCurrentPid0()J")(_ => processHandleGetCurrentPid0()),
+    op(s"java/lang/ProcessHandleImpl.isAlive0(J)J")(a => processHandleIsAlive0(a(0))),
+    op(s"java/lang/ProcessHandleImpl.parent0(JJ)J")(a => processHandleParent0(a(0), a(1))),
     op(s"java/util/concurrent/atomic/AtomicLong.VMSupportsCS8()Z")(_ => atomicLongVMSupportsCS8()),
     op(s"jdk/internal/util/ArraysSupport.vectorizedMismatch(${Obj}J${Obj}JII)I")(a => arraysSupportVectorizedMismatch(a(0), a(1), a(2), a(3), a(4), a(5))),
     op(s"jdk/internal/access/SharedSecrets.getJavaLangAccess()Ljdk/internal/access/JavaLangAccess;")(_ => sharedSecretsGetJavaLangAccess()),
     op(s"jdk/internal/misc/PreviewFeatures.isPreviewEnabled()Z")(_ => previewFeaturesIsPreviewEnabled()),
     op(s"jdk/internal/vm/ContinuationSupport.isSupported0()Z")(_ => continuationSupportIsSupported0()),
     op(s"jdk/internal/loader/BootLoader.setBootLoaderUnnamedModule0(Ljava/lang/Module;)V")(a => bootLoaderSetBootLoaderUnnamedModule0(a(0))),
-    op(s"java/io/UnixFileSystem.initIDs()V")(_ => unixFileSystemInitIDs()),
-    op(s"java/io/FileInputStream.initIDs()V")(_ => fileInputStreamInitIDs()),
-    op(s"java/io/FileOutputStream.initIDs()V")(_ => fileOutputStreamInitIDs()),
-    op(s"java/io/UnixFileSystem.canonicalize0($Str)$Str")(a => unixFileSystemCanonicalize0(a(0), a(1))),
-    op(s"java/io/UnixFileSystem.getBooleanAttributes0($FileD)I")(a => unixFileSystemGetBooleanAttributes0(a(0), a(1))),
-    op(s"java/io/UnixFileSystem.checkAccess0(${FileD}I)Z")(a => unixFileSystemCheckAccess0(a(0), a(1), a(2))),
-    op(s"java/io/UnixFileSystem.getLastModifiedTime0($FileD)J")(a => unixFileSystemGetLastModifiedTime0(a(0), a(1))),
-    op(s"java/io/UnixFileSystem.getLength0($FileD)J")(a => unixFileSystemGetLength0(a(0), a(1))),
-    op(s"java/io/UnixFileSystem.list0($FileD)[$Str")(a => unixFileSystemList0(a(0), a(1))),
-    op(s"java/io/UnixFileSystem.createFileExclusively0($Str)Z")(a => unixFileSystemCreateFileExclusively0(a(0), a(1))),
-    op(s"java/io/UnixFileSystem.delete0($FileD)Z")(a => unixFileSystemDelete0(a(0), a(1))),
 
     op(s"java/util/ServiceLoader.load($Cls)Ljava/util/ServiceLoader;")(a => serviceLoaderLoad(a(0))),
     op(s"java/util/ServiceLoader.load(${Cls}Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;")(a => serviceLoaderLoad(a(0), a(1))),

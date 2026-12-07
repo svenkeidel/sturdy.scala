@@ -116,11 +116,15 @@ object OpenJdkTests:
     if !jvmResultsFile.exists then Map()
     else Files.readAllLines(jvmResultsFile.toPath).asScala.map(_.split("\t")).collect { case Array(id, ok) => id -> ok.toBoolean }.toMap
 
+  // the system properties that jtreg defines for a test
+  def jtregProperties(run: TestRun): Seq[(String, String)] =
+    val testSrc = run.id.takeWhile(c => c != '#' && c != '[')
+    Seq("test.src" -> File(baseDir, "sources/" + testSrc).getAbsoluteFile.getParent, "test.classes" -> run.classesDir.getAbsolutePath)
+
   // whether the test passes on the JVM, with the system properties that jtreg defines
   def passesOnJvm(run: TestRun): Boolean = cachedJvmResults.getOrElse(run.id, {
     val javaBin = Paths.get(System.getProperty("java.home"), "bin", "java").toString
-    val testSrc = run.id.takeWhile(c => c != '#' && c != '[')
-    val props = Seq(s"-Dtest.src=${File(baseDir, "sources/" + testSrc).getAbsoluteFile.getParent}", s"-Dtest.classes=${run.classesDir.getAbsolutePath}")
+    val props = jtregProperties(run).map((k, v) => s"-D$k=$v")
     val cmd = Seq(javaBin, "-cp", run.classesDir.getAbsolutePath) ++ props ++ run.vmOptions.filterNot(_.startsWith("-XX:")) ++ Seq(run.mainClass) ++ run.args
     // tests may write files into the working directory, which is a scratch directory as in jtreg
     val scratch = File(baseDir, "scratch")
@@ -142,6 +146,11 @@ object OpenJdkTests:
       case None => Outcome.Unsupported(s"no main method in ${run.mainClass}")
       case Some(main) =>
         val interp = ConcreteInterpreter.Instance(proj, Map())
+        // the system properties of jtreg and of the -D options of the test, as on the JVM (passesOnJvm)
+        interp.extraSystemProperties ++= jtregProperties(run) ++ run.vmOptions.collect:
+          case o if o.startsWith("-D") => o.drop(2).split("=", 2) match
+            case Array(k, v) => k -> v
+            case Array(k) => k -> ""
         given Site = Site.External
         val args = interp.jdkModels.newArray(ClassType.String, run.args.map(interp.createStringObj))
         interp.stack.push(args)

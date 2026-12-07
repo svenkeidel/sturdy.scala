@@ -40,3 +40,5 @@ enum ViewKind:
   case Entry
   // a collection with its own contents (e.g., Collections.singletonList)
   case Owned
+  // a proxy (java.lang.reflect.Proxy, see analyses.ConstantReflectionModel)
+  case Proxy

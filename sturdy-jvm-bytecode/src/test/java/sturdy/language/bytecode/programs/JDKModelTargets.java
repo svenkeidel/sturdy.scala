@@ -1422,4 +1422,234 @@ public class JDKModelTargets {
         return (m.getName().equals("enclosingMembers") ? 1 : 0) + (c.getDeclaringClass() == Encloser.class ? 10 : 0)
             + (InMethod.class.getEnclosingConstructor() == null ? 100 : 0);
     }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // the file system (java.io streams, NIO files and channels), the stack walker, processes, time
+
+    static java.io.File scratchFile(String name) {
+        return new java.io.File(System.getProperty("java.io.tmpdir"), "sturdy-jdk-models-" + name);
+    }
+
+    // FileOutputStream.open0/write/writeBytes, FileInputStream.open0/read0/readBytes/available0/skip0/position0,
+    // FileDescriptor.close0, UnixFileSystem.createDirectory0/rename0/delete0
+    public static int fileStreams() throws java.io.IOException {
+        java.io.File dir = scratchFile("streams");
+        dir.mkdir();
+        java.io.File f = new java.io.File(dir, "a.bin");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+            out.write(7);
+            out.write(new byte[] { 1, 2, 3, 4, 5 }, 1, 3);
+        }
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f, true)) {
+            out.write(new byte[] { 9, 9 });
+        }
+        int r;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            int first = in.read();
+            int available = in.available();
+            long skipped = in.skip(1);
+            byte[] b = new byte[8];
+            int n = in.read(b, 0, 8);
+            r = first * 1000 + available * 100 + (int) skipped * 10 + n + b[0] * 10000 + (in.read() == -1 ? 100000 : 0);
+        }
+        java.io.File g = new java.io.File(dir, "b.bin");
+        boolean renamed = f.renameTo(g);
+        boolean deleted = g.delete() && dir.delete();
+        return r + (renamed ? 1000000 : 0) + (deleted ? 10000000 : 0);
+    }
+
+    // FileInputStream of a file that does not exist and of a directory
+    public static int fileStreamNotFound() {
+        int r = 0;
+        try { new java.io.FileInputStream("/sturdy-jdk-models-file-that-does-not-exist").close(); } catch (java.io.IOException e) { r += e instanceof java.io.FileNotFoundException ? 1 : 2; }
+        try { new java.io.FileInputStream("/").close(); } catch (java.io.IOException e) { r += e.getMessage().endsWith("(Is a directory)") ? 10 : 20; }
+        return r;
+    }
+
+    // RandomAccessFile.open0/write0/writeBytes0/seek0/getFilePointer/read0/readBytes0/length0/setLength0
+    public static int randomAccessFile() throws java.io.IOException {
+        java.io.File f = scratchFile("raf.bin");
+        int r;
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "rw")) {
+            raf.setLength(0);
+            raf.write(new byte[] { 1, 2, 3, 4 });
+            raf.write(5);
+            raf.seek(2);
+            int b = raf.read();
+            long pointer = raf.getFilePointer();
+            raf.setLength(8);
+            long length = raf.length();
+            byte[] rest = new byte[8];
+            int n = raf.read(rest);
+            raf.setLength(2);
+            r = b + (int) pointer * 10 + (int) length * 100 + n * 1000 + (int) raf.length() * 10000 + (int) raf.getFilePointer() * 100000;
+        }
+        f.delete();
+        return r;
+    }
+
+    // the NIO file system (UnixNativeDispatcher: stat, open, mkdir, opendir/readdir, rename, unlink, rmdir) and file
+    // channels (UnixFileDispatcherImpl: read, write, size, position, truncate)
+    public static int nioFiles() throws java.io.IOException {
+        java.nio.file.Path dir = java.nio.file.Paths.get(System.getProperty("java.io.tmpdir"), "sturdy-jdk-models-nio");
+        java.nio.file.Files.createDirectories(dir);
+        java.nio.file.Path a = dir.resolve("a.txt");
+        java.nio.file.Files.write(a, new byte[] { 65, 66, 67 });
+        byte[] read = java.nio.file.Files.readAllBytes(a);
+        int r = read.length + read[2] * 10 + (java.nio.file.Files.isDirectory(dir) ? 1000 : 0) + (int) java.nio.file.Files.size(a) * 10000;
+        int entries = 0;
+        try (java.nio.file.DirectoryStream<java.nio.file.Path> ds = java.nio.file.Files.newDirectoryStream(dir)) {
+            for (java.nio.file.Path p : ds) entries++;
+        }
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(a, java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)) {
+            ch.position(1);
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(4);
+            int n = ch.read(buf);
+            ch.truncate(1);
+            r += n * 100000 + (int) ch.size() * 1000000;
+        }
+        java.nio.file.Path b = dir.resolve("b.txt");
+        java.nio.file.Files.move(a, b);
+        boolean moved = !java.nio.file.Files.exists(a) && java.nio.file.Files.exists(b);
+        java.nio.file.Files.delete(b);
+        java.nio.file.Files.delete(dir);
+        return r + entries * 100 + (moved ? 10000000 : 0) + (java.nio.file.Files.notExists(dir) ? 100000000 : 0);
+    }
+
+    // a NoSuchFileException from the errno of a system call (UnixException)
+    public static int nioNoSuchFile() throws java.io.IOException {
+        try {
+            java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("/sturdy-jdk-models-file-that-does-not-exist"));
+            return 0;
+        } catch (java.nio.file.NoSuchFileException e) {
+            return 1;
+        }
+    }
+
+    static final class TopFrames implements java.util.function.Function<java.util.stream.Stream<StackWalker.StackFrame>, String> {
+        @Override public String apply(java.util.stream.Stream<StackWalker.StackFrame> frames) {
+            java.util.Iterator<StackWalker.StackFrame> it = frames.iterator();
+            StackWalker.StackFrame top = it.next();
+            StackWalker.StackFrame next = it.next();
+            return top.getMethodName() + "," + next.getMethodName() + "," + top.getClassName() + "," + top.getFileName()
+                + "," + (top.getLineNumber() > 0) + "," + (top.toStackTraceElement().getLineNumber() == top.getLineNumber());
+        }
+    }
+
+    static String walkTop() { return StackWalker.getInstance().walk(new TopFrames()); }
+
+    static Class<?> callerClass() { return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass(); }
+
+    // AbstractStackWalker.callStackWalk/fetchStackFrames, StackTraceElement.initStackTraceElement
+    public static int stackWalker() {
+        String top = walkTop();
+        return (top.equals("walkTop,stackWalker,sturdy.language.bytecode.programs.JDKModelTargets,JDKModelTargets.java,true,true") ? 1 : 0)
+            + (callerClass() == JDKModelTargets.class ? 10 : 0);
+    }
+
+    // ProcessHandleImpl.initNative/getCurrentPid0/isAlive0/parent0
+    public static int processHandle() {
+        ProcessHandle current = ProcessHandle.current();
+        return (current.pid() > 0 ? 1 : 0) + (current.isAlive() ? 10 : 0) + (current.parent().isPresent() ? 100 : 0);
+    }
+
+    // VM.getNanoTimeAdjustment (the system clock)
+    public static int systemClock() {
+        java.time.Instant now = java.time.Instant.now();
+        return (now.getEpochSecond() > 1600000000L ? 1 : 0) + (now.getNano() < 1000000000 ? 10 : 0);
+    }
+
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface Tag {
+        String value();
+        int weight() default 3;
+    }
+
+    @Tag("tagged")
+    static final class Tagged {
+        @Tag(value = "field", weight = 7) int f;
+    }
+
+    // annotations are proxies (AnnotationParser.annotationForMap calls Proxy.newProxyInstance), whose methods call
+    // AnnotationInvocationHandler.invoke
+    public static int annotationProxies() throws NoSuchFieldException {
+        Tag t = Tagged.class.getAnnotation(Tag.class);
+        Tag f = Tagged.class.getDeclaredField("f").getAnnotation(Tag.class);
+        return (t.value().equals("tagged") ? 1 : 0) + t.weight() * 10 + f.weight() * 100
+            + (t.annotationType() == Tag.class ? 1000 : 0) + (t.equals(Tagged.class.getAnnotation(Tag.class)) ? 10000 : 0)
+            + (t.equals(f) ? 0 : 100000) + (t.toString().contains("tagged") ? 1000000 : 0)
+            + (java.lang.reflect.Proxy.isProxyClass(t.getClass()) ? 10000000 : 0);
+    }
+
+    public interface Greeter {
+        String greet(String name);
+        int count(int a, long b);
+        default String twice(String name) { return greet(name) + greet(name); }
+    }
+
+    static final class RecordingHandler implements java.lang.reflect.InvocationHandler {
+        final StringBuilder calls = new StringBuilder();
+        @Override public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) {
+            calls.append(method.getName()).append(args == null ? 0 : args.length).append(';');
+            switch (method.getName()) {
+                case "greet": return "hi " + args[0];
+                case "count": return (Integer) args[0] + (int) (long) (Long) args[1];
+                case "hashCode": return 42;
+                case "equals": return proxy == args[0];
+                default: return method.getDeclaringClass().getSimpleName();
+            }
+        }
+    }
+
+    // Proxy.newProxyInstance, isProxyClass and getInvocationHandler: the methods of a proxy (of the interface, its
+    // default methods and hashCode, equals and toString) call the invocation handler
+    public static int proxies() {
+        RecordingHandler h = new RecordingHandler();
+        Greeter g = (Greeter) java.lang.reflect.Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class<?>[] { Greeter.class }, h);
+        int r = (g.greet("a").equals("hi a") ? 1 : 0) + g.count(3, 4L) * 10 + (g.twice("b").equals("Greeter") ? 100 : 0)
+            + (g.hashCode() == 42 ? 1000 : 0) + (g.equals(g) ? 10000 : 0) + (g.toString().equals("Object") ? 100000 : 0)
+            + (java.lang.reflect.Proxy.isProxyClass(g.getClass()) ? 1000000 : 0)
+            + (java.lang.reflect.Proxy.getInvocationHandler(g) == h ? 10000000 : 0)
+            + (g instanceof Runnable ? 0 : 100000000);
+        return h.calls.toString().equals("greet1;count2;twice1;hashCode0;equals1;toString0;") ? r : -r;
+    }
+
+    // Proxy.getProxyClass: the proxy class has a constructor that takes the invocation handler. The analysis does not
+    // track proxy classes (their instances are unknown objects, see ConstantReflectionModel), so the methods of the
+    // instance are not called here (the proxies target calls the methods of proxies)
+    @SuppressWarnings("deprecation")
+    public static int proxyClass() throws ReflectiveOperationException {
+        Class<?> c = java.lang.reflect.Proxy.getProxyClass(Greeter.class.getClassLoader(), Greeter.class);
+        RecordingHandler h = new RecordingHandler();
+        Greeter g = (Greeter) c.getConstructor(java.lang.reflect.InvocationHandler.class).newInstance(h);
+        return (java.lang.reflect.Proxy.getInvocationHandler(g) == h ? 1 : 0) + (java.lang.reflect.Proxy.isProxyClass(c) ? 10 : 0)
+            + (c == java.lang.reflect.Proxy.getProxyClass(Greeter.class.getClassLoader(), Greeter.class) ? 100 : 0)
+            + (java.lang.reflect.Proxy.class.isAssignableFrom(c) ? 1000 : 0) + (Greeter.class.isAssignableFrom(c) ? 10000 : 0)
+            + (java.lang.reflect.Modifier.isFinal(c.getModifiers()) ? 100000 : 0);
+    }
+
+    // the errors of proxies: classes that are not interfaces, null handlers, null results of primitive methods
+    public static int proxyErrors() {
+        int r = 0;
+        try {
+            java.lang.reflect.Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class<?>[] { String.class }, new RecordingHandler());
+        } catch (IllegalArgumentException e) { r += 1; }
+        try {
+            java.lang.reflect.Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class<?>[] { Greeter.class }, null);
+        } catch (NullPointerException e) { r += 10; }
+        Greeter g = (Greeter) java.lang.reflect.Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class<?>[] { Greeter.class },
+            (proxy, method, args) -> null);
+        try { g.count(1, 2L); } catch (NullPointerException e) { r += 100; }
+        try { java.lang.reflect.Proxy.getInvocationHandler("not a proxy"); } catch (IllegalArgumentException e) { r += 1000; }
+        return r + (g.greet("x") == null ? 10000 : 0);
+    }
+
+    // a daemon thread may not run before the program ends
+    public static int daemonThread() {
+        Thread t = new Thread(new Counter());
+        t.setDaemon(true);
+        t.start();
+        return t.isDaemon() ? 1 : 0;
+    }
 }
+

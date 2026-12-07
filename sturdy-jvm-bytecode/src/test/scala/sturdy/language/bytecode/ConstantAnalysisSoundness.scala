@@ -37,8 +37,9 @@ object ConstantAnalysisSoundness {
               o.oid.addrs.exists:
                 case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
                 case _ => false)) ||
-              // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels)
-              (ConstantAnalysis.isLibraryView(o) && interp.project.classHierarchy.isSubtypeOf(cls.thisType, o.cls.thisType))),
+              // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels),
+              // or Proxy for proxies, whose concrete classes are not part of the project (ConcreteProxies)
+              (ConstantAnalysis.isLibraryView(o) && sturdy.language.bytecode.algorithms.java6.isSubtypeOf(cls, o.cls.thisType)(using interp.project))),
               s"no abstract object describes the object of class ${cls.thisType.toJava} allocated at $site")
           case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
             IsSound(ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||

@@ -167,7 +167,7 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
     val (name, returnType) =
       if cls == ConstructorClass then ("<init>", VoidType)
       else (hostString(readField(obj, ident(cls, "name", ClassType.String))), classType(readField(obj, ident(cls, "returnType", ClassType.Class))))
-    project.classFile(clazz).flatMap(_.findMethod(name, MethodDescriptor(scala.collection.immutable.ArraySeq.from(params), returnType))).getOrElse:
+    classFileOf(clazz).flatMap(_.findMethod(name, MethodDescriptor(scala.collection.immutable.ArraySeq.from(params), returnType))).getOrElse:
       throw IllegalStateException(s"reflected method ${methodToString(clazz, name, params)} not found")
 
   // the field reflected by a Field object
@@ -563,6 +563,19 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
   override def reflectionGetCallerClass()(using site: Site, fixed: Fixed): Option[Value] =
     // the top of the call stack is getCallerClass itself, followed by the caller-sensitive method and its caller
     Some(interp.callStack.lift(2).map(m => interp.classObject(m.classFile.thisType)).getOrElse(nullValue))
+
+  override def proxyNewProxyInstance(loader: Value, interfaces: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(proxies.newProxyInstance(interfaces, handler))
+  override def proxyIsProxyClass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(cls) then throwNPE
+    Some(bool(proxies.isProxyClass(classType(cls))))
+  override def proxyGetProxyClass(loader: Value, interfaces: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(proxies.getProxyClass(interfaces))
+  override def proxyGetInvocationHandler(proxy: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(proxies.invocationHandler(proxy))
+
+  override def reflectionGetClassAccessFlags(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(Value.Int32(classAccessFlags(classType(cls))(using natives.interp.project)))
 
   // java.lang.reflect
   // the parameters of the MethodParameters attribute, which the JDK checks (Executable.verifyParameters)

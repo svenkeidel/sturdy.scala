@@ -35,6 +35,12 @@ object ReflectionLookup:
     val inner = cf.innerClasses.flatMap(_.find(ic => ic.innerClassType == cf.thisType).map(_.innerClassAccessFlags))
     inner.getOrElse(cf.accessFlags) & 0xffdf
 
+  // the access flags of a class as reported by Reflection.getClassAccessFlags: the flags of its class file (for arrays
+  // and primitive types, public, final and abstract)
+  def classAccessFlags(t: Type)(using project: Project[URL]): Int = t match
+    case ct: ClassType => project.classFile(ct).map(_.accessFlags & 0xffff).getOrElse(0)
+    case _ => 0x1 | 0x10 | 0x400
+
   // the type named by the argument of Class.forName: a binary name (java.lang.String) or the descriptor of an array
   // type ([I, [Ljava.lang.String;). primitive types cannot be loaded by name.
   def typeForName(name: String)(using project: Project[URL]): Option[ReferenceType] =

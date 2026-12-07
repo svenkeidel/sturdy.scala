@@ -371,6 +371,8 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
     Some(onClass(cls, BooleanType)(t => bool(t.isBaseType || t.isVoidType)))
   override def classIsEnum(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, BooleanType)(t => bool(classFile(t).exists(cf => cf.isEnumDeclaration && cf.superclassType.contains(ClassType("java/lang/Enum"))))))
+  override def reflectionGetClassAccessFlags(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, IntegerType)(t => int(classAccessFlags(t))))
   override def classGetSuperclass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ClassType.Class):
       case _: ArrayType => classObject(ClassType.Object)
@@ -553,6 +555,62 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
     Some(setField(field, obj, value, Some(as)))
 
   // -------------------------------------------------------------------------------------------------------------
+  // proxies (java.lang.reflect.Proxy): a proxy is a view (Site.LibraryView(Proxy), allocated at the call site) of class
+  // Proxy, whose field h is the invocation handler. Its interfaces are not tracked, so instanceof checks on it are only
+  // decided for Proxy and its supertypes (as for the other views). The methods of a proxy call InvocationHandler.invoke
+  // of the handler with the proxy, the Method of the interface (or of Object) and the boxed arguments (null without
+  // arguments), at the call of the method (invokeProxy).
+
+  private val ProxyClass = ClassType("java/lang/reflect/Proxy")
+  private val InvocationHandlerClass = ClassType("java/lang/reflect/InvocationHandler")
+  private val ProxyHandler = FieldIdent(ProxyClass, "h", InvocationHandlerClass)
+
+  private def isProxy(o: AbstractObject): Boolean = objectSite(o) match
+    case Some(Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.Proxy, _)) => true
+    case _ => false
+
+  override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    invokeProxy(mth, args).orElse(super.invoke(mth, args))
+
+  private def invokeProxy(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    // of the methods of Object, proxies only override hashCode, equals and toString
+    if mth.isStatic || mth.isConstructor || (mth.classFile.thisType == ClassType.Object &&
+      !Set("hashCode()I", "equals(Ljava/lang/Object;)Z", "toString()Ljava/lang/String;").contains(mth.name + mth.descriptor.toJVMDescriptor)) then return None
+    args.head match
+      case Value.ReferenceValue(r) if r.objects.nonEmpty && r.objects.forall(isProxy) && r.arrays.isEmpty && !r.unknown =>
+        val handler = r.objects.toSeq.map(readField(_, ProxyHandler)).reduce(join)
+        val params = args.tail.zip(mth.parameterTypes).map((v, t) => box(t, v))
+        val argArray = if params.isEmpty then nullValue else objectArray(ClassType.Object, params)
+        val invoke = sturdy.language.bytecode.abstractions.StaticMethodDeclaration(InvocationHandlerClass, "invoke",
+          MethodDescriptor("(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;"))
+        val result = objectOps.invokeMethod(site, sturdy.language.bytecode.abstractions.InvokeType.Interface, project.classFile(ClassType.Object).get)(
+          invoke, handler, Seq(Value.ReferenceValue(r), memberObject(mth), argArray))(interp.invokeWrapper)
+        Some(mth.returnType match
+          case VoidType => Value.Void
+          // the result is unboxed, a null result throws a NullPointerException
+          case bt: BaseType => if ref(result).mayBeNull then alternatives(Seq(() => topOf(bt), () => npe)) else topOf(bt)
+          case _ => result)
+      case _ => None
+
+  override def proxyNewProxyInstance(loader: Value, interfaces: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val h = ref(handler)
+    def proxy(): Value =
+      val p = createObject(ProxyClass)(using Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.Proxy, site))
+      ref(p).objects.foreach(writeField(_, ProxyHandler, Value.ReferenceValue(h.copy(maybeNull = false))))
+      p
+    // the interfaces may be invalid (not interfaces, duplicates), null handlers and arrays throw NullPointerExceptions
+    Some(alternatives(Seq(() => proxy(), () => iae) ++
+      Option.when(h.mayBeNull || ref(interfaces).mayBeNull)(() => npe)))
+  override def proxyIsProxyClass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onClass(cls, BooleanType)(t => if t.isArrayType || t.isBaseType || t.isVoidType then bool(false) else topOf(BooleanType)))
+  // the proxy class is unknown. Limitation: its instances, created by its constructor through the reflection API, are
+  // unknown objects, whose methods are not analyzed, so the analysis does not call their invocation handlers.
+  override def proxyGetProxyClass(loader: Value, interfaces: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(alternatives(Seq(() => unknownObject, () => iae) ++ Option.when(ref(interfaces).mayBeNull)(() => npe)))
+  override def proxyGetInvocationHandler(proxy: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onRef(proxy)(o => if isProxy(o) then readField(o, ProxyHandler) else iae)(_ => iae)(unknownResult(InvocationHandlerClass))(npe))
+
+  // -------------------------------------------------------------------------------------------------------------
   // arrays
 
   private def onArray(arrayV: Value, resultType: Type)(f: AbstractArray => Value)(using Site): Value =
@@ -602,7 +660,8 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
   // java.lang.Object
 
   override def objectGetClass(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onRef(obj)(o => classObject(typeOf(o)))(a => classObject(a.arrayType))(unknownObject)(npe))
+    // the concrete class of a view (of a library model or a proxy) is unknown, its class is a supertype
+    Some(onRef(obj)(o => if isLibraryView(o) then unknownObject else classObject(typeOf(o)))(a => classObject(a.arrayType))(unknownObject)(npe))
 
   // -------------------------------------------------------------------------------------------------------------
   // natives of java.lang.Class and java.lang.reflect that the JDK's implementations of the reflection API call

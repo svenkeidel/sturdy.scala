@@ -184,7 +184,7 @@ def selectMethodForInvocation(invokeType: InvokeType, staticMethod: StaticMethod
     else resolveMethod(staticMethod, callingClass.thisType)
   invokeType match
     case InvokeType.Interface =>
-      if !project.classHierarchy.isSubtypeOf(receiverClass.thisType, staticMethod.declaringClass) then
+      if !isSubtypeOf(receiverClass, staticMethod.declaringClass) then
         throwClass(ClassTypeValues.IncompatibleClassChangeError)
       val resolvedMethod = resolveInterfaceMethod(staticMethod, callingClass.thisType)
       val selectedMethod = selectInterfaceMethod(resolvedMethod, receiverClass)
@@ -248,3 +248,10 @@ def superClassFileIterator(cf: ClassFile)(using Project[URL], ClassType => Nothi
     val cf = state.get
     state = cf.superclassType.map(getCF)
     cf
+
+// whether the class of the class file is a subtype of t, also for a class file that is not part of the project (the
+// proxy classes that the concrete interpreter defines at run time, whose superclass and interfaces are in the project)
+def isSubtypeOf(cf: ClassFile, t: ReferenceType)(using project: Project[URL]): Boolean =
+  val hierarchy = project.classHierarchy
+  if project.classFile(cf.thisType).isDefined then hierarchy.isSubtypeOf(cf.thisType, t)
+  else cf.thisType == t || (cf.superclassType.toSeq ++ cf.interfaceTypes).exists(s => hierarchy.isSubtypeOf(s, t))

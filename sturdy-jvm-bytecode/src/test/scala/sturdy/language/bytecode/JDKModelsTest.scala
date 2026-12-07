@@ -71,7 +71,8 @@ class JDKModelsTest extends AnyFunSuite:
   // of the JDK (a misspelled descriptor would leave the method without a model)
   test("the interfaces of the models cover disjoint sets of methods of the JDK"):
     val jdkModels = ConcreteInterpreter.Instance(project, Map()).jdkModels
-    val interfaces = Seq("JDKModels" -> jdkModels, "ReflectionModels" -> jdkModels.reflection, "UnsafeModels" -> jdkModels.unsafe, "VarHandleModels" -> jdkModels.varHandles)
+    val interfaces = Seq("JDKModels" -> jdkModels, "ReflectionModels" -> jdkModels.reflection, "UnsafeModels" -> jdkModels.unsafe, "VarHandleModels" -> jdkModels.varHandles,
+      "FileSystemModels" -> jdkModels.fileSystem)
     for (n1, i1) <- interfaces; (n2, i2) <- interfaces if n1 < n2 do
       val shared = i1.modeledMethods intersect i2.modeledMethods
       assert(shared.isEmpty, s"$n1 and $n2 share operations for ${shared.mkString(", ")}")

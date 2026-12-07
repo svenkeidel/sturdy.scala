@@ -219,6 +219,8 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
       case Some(ViewKind.Entries) => slot match
         case Slot.Elements => Seq(Source.Entries(backing(o)))
         case _ => Seq()
+      // the contents of a proxy (whose methods call its invocation handler) are unknown
+      case Some(ViewKind.Proxy) => Seq(Source.Unknown)
 
   // the contents of a slot, None if the slot is empty
   private def read(v: Value, slot: Slot)(using site: Site): Option[Value] =
@@ -1282,11 +1284,11 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   override def collectionsMin(c: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c)
 
   // -------------------------------------------------------------------------------------------------------------
-  // natives of the VM (Runtime, Thread, System, the security context, the file system): the concrete interpreter
+  // natives of the VM (Runtime, Thread, System, the security context, processes): the concrete interpreter
   // models them in ConcreteJDKModels. Without a model, the analysis would treat them like any library method, which
   // may write the arrays and library fields of its arguments and throw the exceptions that it declares. The models
   // describe their effects precisely: the natives without effects on the heap of the program return void or an
-  // unknown value of their type. Their results depend on the VM (memory, threads, the file system, the configuration
+  // unknown value of their type. Their results depend on the VM (memory, threads, the time, the configuration
   // of the VM), so they are unknown, except where the JDK fixes them (checkStackWalkModes) and for the
   // NullPointerExceptions of null arguments. Thread.start0 has no model: the analysis models Thread.start (below).
 
@@ -1328,29 +1330,29 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   override def previewFeaturesIsPreviewEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownBoolean)
   override def continuationSupportIsSupported0()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownBoolean)
   override def bootLoaderSetBootLoaderUnnamedModule0(module: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
-  override def unixFileSystemInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
-  override def fileInputStreamInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
-  override def fileOutputStreamInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
-
-  // the file system: the natives read the field path of the File (a NullPointerException for null), whose contents
-  // are unknown; canonicalize0 and createFileExclusively0 may throw IOException
-  private val IOException = ClassType("java/io/IOException")
-  override def unixFileSystemCanonicalize0(fs: Value, path: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(path)(_ => mayThrow(unknownObject, IOException)))
-  override def unixFileSystemGetBooleanAttributes0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(file)(_ => topInt))
-  override def unixFileSystemCheckAccess0(fs: Value, file: Value, access: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(file)(_ => unknownBoolean))
-  override def unixFileSystemGetLastModifiedTime0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(file)(_ => unknownLong))
-  override def unixFileSystemGetLength0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(file)(_ => unknownLong))
-  override def unixFileSystemList0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(file)(_ => unknownOf(ArrayType(ClassType.String))))
-  override def unixFileSystemCreateFileExclusively0(fs: Value, path: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(path)(_ => mayThrow(unknownBoolean, IOException)))
-  override def unixFileSystemDelete0(fs: Value, file: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(file)(_ => unknownBoolean))
+  // the stack walker calls back the walker (doStackWalk), which only the JDK calls, so the models are not reached
+  // from the program: the result of the walk and the frames are unknown
+  override def abstractStackWalkerCallStackWalk(walker: Value, mode: Value, skipFrames: Value, contScope: Value, continuation: Value, batchSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(frames)(_ => unknownValue))
+  override def abstractStackWalkerFetchStackFrames(walker: Value, mode: Value, anchor: Value, batchSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(frames)(_ => mayThrow(topInt, ClassType("java/lang/InternalError"))))
+  override def abstractStackWalkerSetContinuation(walker: Value, anchor: Value, frames: Value, continuation: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def stackTraceElementInitStackTraceElement(element: Value, frame: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(element)(_ => nonNull(frame)(_ => mayThrow(void, ClassType("java/lang/InternalError")))))
+  // StackWalker.walk calls the function on the stream of the frames (unknown) and returns its result; forEach calls
+  // the action on each frame (any number of times)
+  override def stackWalkerWalk(walker: Value, function: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(function)(f => callResult(f, ClassType("java/util/function/Function"), "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", Seq(unknownObject), InvokeType.Interface)))
+  override def stackWalkerForEach(walker: Value, action: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(action): a =>
+      untilStable(maybe(callBack(a, ClassType("java/util/function/Consumer"), "accept", "(Ljava/lang/Object;)V", Seq(unknownObject), InvokeType.Interface)))
+      void)
+  // the time and the processes of the host are unknown
+  override def vmGetNanoTimeAdjustment(offsetInSeconds: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
+  override def processHandleInitNative()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def processHandleGetCurrentPid0()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
+  override def processHandleIsAlive0(pid: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
+  override def processHandleParent0(pid: Value, startTime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
 
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.Thread: the task of a thread (the Runnable of its constructor) and its uncaught-exception handler are
@@ -1359,6 +1361,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   // the program for subclasses of Thread that override it, and Thread.run otherwise, which calls run on the task. An
   // exception that run throws goes to the handler of the thread (and to handlers that the analysis does not know: the
   // default handler, the thread group). start may throw IllegalThreadStateException if the thread has been started.
+  // A daemon thread may not run at all (the concrete interpreter does not schedule daemon threads).
 
   private val ThreadType = ClassType("java/lang/Thread")
   private val ThreadTask = FieldIdent(ThreadType, "$task", ClassType.Object)
@@ -1401,5 +1404,6 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
           callBack(threadField(thread, ThreadHandler), HandlerType, "uncaughtException", "(Ljava/lang/Thread;Ljava/lang/Throwable;)V",
             Seq(thread, exc), InvokeType.Interface)
         void,
+      () => void,
       () => interp.throwClass(site)(ClassType("java/lang/IllegalThreadStateException")))))
 

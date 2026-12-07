@@ -177,6 +177,20 @@ class ConcreteUnsafeModel(natives: ConcreteJDKModels) extends UnsafeModels[Value
     if matches then write(obj, offset.asInt64, value, t)
     (matches, current)
 
+  // the bytes of off-heap memory at the address (for the natives that get addresses of buffers, see
+  // ConcreteFileSystemModel)
+  def readMemory(address: Long, n: Int): Array[Byte] =
+    checkOffHeap(address, n)
+    Array.tabulate(n)(i => offHeap.getOrElse(address + i, 0: Byte))
+
+  def writeMemory(address: Long, bytes: Array[Byte]): Unit =
+    checkOffHeap(address, bytes.length)
+    bytes.zipWithIndex.foreach((b, i) => offHeap(address + i) = b)
+
+  // the NUL-terminated string at the address
+  def readCString(address: Long): Array[Byte] =
+    Iterator.from(0).map(i => readMemory(address + i, 1)(0)).takeWhile(_ != 0).toArray
+
   // allocates a block of off-heap memory with the given contents, returns its address
   def allocate(size: Long, contents: Array[Byte] = Array()): Long =
     val address = nextAddress
