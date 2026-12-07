@@ -154,6 +154,9 @@ object OpenJdkTests:
             case Array(k, v) => k -> v
             case Array(k) => k -> ""
         .filterNot((k, _) => k.startsWith("java.vm.") || k == "jdk.boot.class.path.append" || k == "jdk.debug")
+        // the test reads the files of test.src and test.classes; it writes into its working directory, which is in
+        // the file system of the program (a temporary directory, as jtreg's scratch directory)
+        interp.readOnlyHostDirectories ++= jtregProperties(run).map((_, dir) => Paths.get(dir))
         given Site = Site.External
         val args = interp.jdkModels.newArray(ClassType.String, run.args.map(interp.createStringObj))
         interp.stack.push(args)

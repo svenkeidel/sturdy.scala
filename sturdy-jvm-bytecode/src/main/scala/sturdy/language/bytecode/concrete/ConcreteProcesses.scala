@@ -11,7 +11,8 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
 // The child processes of the program in the concrete interpreter (java.lang.ProcessImpl on Unix): they are processes
-// of the host.
+// of the host, which run in the working directory in the root of the program's file system (ConcreteFileSystemRoot),
+// but see the file system of the host.
 //
 // ProcessImpl.forkAndExec starts the process with the host's ProcessBuilder. The file descriptors fds of the child's
 // standard streams are -1 for a pipe to the parent, 0, 1 or 2 to inherit the parent's stream, or a file descriptor of
@@ -68,7 +69,8 @@ class ConcreteProcesses(natives: ConcreteJDKModels):
         entry.split("=", 2) match
           case Array(k, v) => env.put(k, v)
           case _ => ()
-    if !isNull(dir) then builder.directory(File(cString(dir)))
+    // the working directory of the child is in the file system of the program (ConcreteFileSystemRoot)
+    builder.directory(fileSystem.root.host(if isNull(dir) then fileSystem.root.cwd.toString else cString(dir)).toFile)
     val std = arrayElements(fds).map(int)
     // the pipes from the previous processes of a pipeline (copied into the child's standard input)
     var inputPipe: Option[InputStream] = None
