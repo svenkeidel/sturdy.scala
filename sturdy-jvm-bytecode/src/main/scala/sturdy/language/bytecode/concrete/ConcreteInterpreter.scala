@@ -410,6 +410,16 @@ object ConcreteInterpreter extends Interpreter:
     private val classObjects = scala.collection.mutable.Map[Type, Value]()
     private val classObjectTypes = scala.collection.mutable.Map[Addr, Type]()
 
+    // all classes are defined by the boot loader (their class loader is null) and are members of its unnamed module
+    // (a Module without name, loader and descriptor, as Module(ClassLoader) creates it), since the module system is
+    // not initialized
+    private val ModuleClass = ClassType("java/lang/Module")
+    private var bootUnnamedModule: Option[Value] = None
+    private def unnamedModule(using Site): Value = bootUnnamedModule.getOrElse:
+      val m = createObject(ModuleClass)
+      bootUnnamedModule = Some(m)
+      m
+
     override def classObject(t: Type)(using site: Site): Value =
       classObjects.get(t) match
         case Some(obj) => obj
@@ -420,6 +430,7 @@ object ConcreteInterpreter extends Interpreter:
           val obj = createObject(ClassType.Class)
           val classCF = getClassFile(ClassType.Class)
           componentObj.foreach(objectOps.setField(site, classCF)(obj, FieldIdent.ClassComponentType, _))
+          objectOps.setField(site, classCF)(obj, FieldIdent(ClassType.Class, "module", ModuleClass), unnamedModule)
           classObjects += t -> obj
           obj.asRef(using failure) match
             case RefValue.Object(oid, _, _) => classObjectTypes += oid -> t

@@ -1553,6 +1553,38 @@ public class JDKModelTargets {
         return (current.pid() > 0 ? 1 : 0) + (current.isAlive() ? 10 : 0) + (current.parent().isPresent() ? 100 : 0);
     }
 
+    // ProcessImpl.init/forkAndExec, ProcessHandleImpl.completion/destroy0: child processes with pipes to the parent
+    // (input, output, error), a redirect of the output into a file, the merged error stream, and a destroyed child
+    public static int processes() throws Exception {
+        Process p = new ProcessBuilder("sh", "-c", "read x; echo got $x; echo err >&2; exit 3").start();
+        p.getOutputStream().write("hello\n".getBytes());
+        p.getOutputStream().close();
+        String out = new String(p.getInputStream().readAllBytes()).trim();
+        String err = new String(p.getErrorStream().readAllBytes()).trim();
+        int exit = p.waitFor();
+        java.io.File file = java.io.File.createTempFile("sturdy", ".txt");
+        file.deleteOnExit();
+        Process q = new ProcessBuilder("echo", "to file").redirectOutput(file).start();
+        boolean exited = q.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+        String content = new String(java.nio.file.Files.readAllBytes(file.toPath())).trim();
+        Process r = new ProcessBuilder("sh", "-c", "echo out; echo err >&2").redirectErrorStream(true).start();
+        String merged = new String(r.getInputStream().readAllBytes()).trim();
+        int rExit = r.onExit().get().exitValue();
+        Process s = new ProcessBuilder("sleep", "60").start();
+        s.destroy();
+        int sExit = s.waitFor();
+        boolean missing = false;
+        try {
+            new ProcessBuilder("/nonexistent/program").start();
+        } catch (java.io.IOException e) {
+            missing = true;
+        }
+        return (out.equals("got hello") ? 1 : 0) + (err.equals("err") ? 10 : 0) + (exit == 3 ? 100 : 0)
+            + (exited && q.exitValue() == 0 && content.equals("to file") ? 1000 : 0)
+            + (merged.equals("out\nerr") && rExit == 0 ? 10000 : 0) + (sExit == 143 && !s.isAlive() ? 100000 : 0)
+            + (missing ? 1000000 : 0);
+    }
+
     // VM.getNanoTimeAdjustment (the system clock)
     public static int systemClock() {
         java.time.Instant now = java.time.Instant.now();

@@ -172,6 +172,14 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def processHandleGetCurrentPid0()(using Site, Fixed): Option[V] = None
   def processHandleIsAlive0(pid: V)(using Site, Fixed): Option[V] = None
   def processHandleParent0(pid: V, startTime: V)(using Site, Fixed): Option[V] = None
+  def processHandleDestroy0(pid: V, startTime: V, force: V)(using Site, Fixed): Option[V] = None
+  def processHandleGetProcessPids0(pid: V, pids: V, ppids: V, startTimes: V)(using Site, Fixed): Option[V] = None
+  // ProcessHandleImpl.completion: the future that completes with the exit value of a process (the JDK waits for the
+  // process in a daemon thread)
+  def processHandleCompletion(pid: V, shouldReap: V)(using Site, Fixed): Option[V] = None
+  // java.lang.ProcessImpl (Unix): the child processes
+  def processImplInit()(using Site, Fixed): Option[V] = None
+  def processImplForkAndExec(process: V, mode: V, helperPath: V, prog: V, argBlock: V, argc: V, envBlock: V, envc: V, dir: V, fds: V, redirectErrorStream: V)(using Site, Fixed): Option[V] = None
   def atomicLongVMSupportsCS8()(using Site, Fixed): Option[V] = None
   def arraysSupportVectorizedMismatch(a: V, aOffset: V, b: V, bOffset: V, length: V, log2ElementSize: V)(using Site, Fixed): Option[V] = None
   def sharedSecretsGetJavaLangAccess()(using Site, Fixed): Option[V] = None
@@ -605,6 +613,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/ProcessHandleImpl.getCurrentPid0()J")(_ => processHandleGetCurrentPid0()),
     op(s"java/lang/ProcessHandleImpl.isAlive0(J)J")(a => processHandleIsAlive0(a(0))),
     op(s"java/lang/ProcessHandleImpl.parent0(JJ)J")(a => processHandleParent0(a(0), a(1))),
+    op(s"java/lang/ProcessHandleImpl.destroy0(JJZ)Z")(a => processHandleDestroy0(a(0), a(1), a(2))),
+    op(s"java/lang/ProcessHandleImpl.getProcessPids0(J[J[J[J)I")(a => processHandleGetProcessPids0(a(0), a(1), a(2), a(3))),
+    op(s"java/lang/ProcessHandleImpl.completion(JZ)Ljava/util/concurrent/CompletableFuture;")(a => processHandleCompletion(a(0), a(1))),
+    op(s"java/lang/ProcessImpl.init()V")(_ => processImplInit()),
+    op(s"java/lang/ProcessImpl.forkAndExec(I[B[B[BI[BI[B[IZ)I")(a => processImplForkAndExec(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), a(9), a(10))),
     op(s"java/util/concurrent/atomic/AtomicLong.VMSupportsCS8()Z")(_ => atomicLongVMSupportsCS8()),
     op(s"jdk/internal/util/ArraysSupport.vectorizedMismatch(${Obj}J${Obj}JII)I")(a => arraysSupportVectorizedMismatch(a(0), a(1), a(2), a(3), a(4), a(5))),
     op(s"jdk/internal/access/SharedSecrets.getJavaLangAccess()Ljdk/internal/access/JavaLangAccess;")(_ => sharedSecretsGetJavaLangAccess()),

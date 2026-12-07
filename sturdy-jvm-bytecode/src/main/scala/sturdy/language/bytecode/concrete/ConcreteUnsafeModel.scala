@@ -248,8 +248,14 @@ class ConcreteUnsafeModel(natives: ConcreteJDKModels) extends UnsafeModels[Value
       case t => throw UnsupportedOperationException(s"allocateInstance of $t")
   override def unsafeFullFence(unsafe: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   // park may return spuriously (LockSupport.park), and the interpreter has no other thread that could unpark the
-  // current one: park returns immediately
-  override def unsafePark(unsafe: Value, isAbsolute: Value, time: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // current one: park returns immediately, unless a child process may exit (see ConcreteProcesses), which the thread
+  // waits for (until the deadline: an absolute time in milliseconds, or a relative one in nanoseconds; 0 is none)
+  override def unsafePark(unsafe: Value, isAbsolute: Value, time: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if natives.processes.hasPending then
+      val t = time.asInt64
+      val millis = if int(isAbsolute) != 0 then math.max(1, t - System.currentTimeMillis) else if t == 0 then 0 else math.max(1, t / 1000000)
+      natives.processes.waitForExit(millis)
+    Some(void)
   override def unsafeUnpark(unsafe: Value, thread: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   override def unsafeGet(unsafe: Value, obj: Value, offset: Value, as: FieldType)(using site: Site, fixed: Fixed): Option[Value] =
     Some(read(obj, offset.asInt64, as))

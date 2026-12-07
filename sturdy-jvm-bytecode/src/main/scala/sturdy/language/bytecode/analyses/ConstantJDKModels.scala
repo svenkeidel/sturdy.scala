@@ -1353,6 +1353,18 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   override def processHandleGetCurrentPid0()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
   override def processHandleIsAlive0(pid: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
   override def processHandleParent0(pid: Value, startTime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownLong)
+  override def processHandleDestroy0(pid: Value, startTime: Value, force: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownBoolean)
+  override def processHandleGetProcessPids0(pid: Value, pids: Value, ppids: Value, startTimes: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    writeArrayArguments("java/lang/ProcessHandleImpl", "getProcessPids0", Seq(pids, ppids, startTimes))
+    Some(topInt)
+  // the future of the exit value of a process, which the analysis does not know (it may already be completed)
+  override def processHandleCompletion(pid: Value, shouldReap: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(unknownOf(ClassType("java/util/concurrent/CompletableFuture")))
+  override def processImplInit()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // the process id of the child, which the native writes the parent's ends of the pipes into fds, or an IOException
+  override def processImplForkAndExec(process: Value, mode: Value, helperPath: Value, prog: Value, argBlock: Value, argc: Value, envBlock: Value, envc: Value, dir: Value, fds: Value, redirectErrorStream: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    writeArrayArguments("java/lang/ProcessImpl", "forkAndExec", Seq(fds))
+    Some(alternatives(Seq(() => topInt, () => throwClass(ClassType("java/io/IOException")))))
 
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.Thread: the task of a thread (the Runnable of its constructor) and its uncaught-exception handler are

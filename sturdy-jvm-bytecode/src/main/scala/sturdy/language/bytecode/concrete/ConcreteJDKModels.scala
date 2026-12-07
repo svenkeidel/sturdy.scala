@@ -48,6 +48,7 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   lazy val unsafe: ConcreteUnsafeModel = ConcreteUnsafeModel(this)
   lazy val varHandles: ConcreteVarHandleModel = ConcreteVarHandleModel(this)
   lazy val fileSystem: ConcreteFileSystemModel = ConcreteFileSystemModel(this)
+  lazy val processes: ConcreteProcesses = ConcreteProcesses(this)
 
   def void: Value = Value.Void
 
@@ -463,7 +464,10 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def objectClone(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(cloneValue(obj))
   override def objectNotify(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   override def objectNotifyAll(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
-  override def objectWait0(obj: Value, timeoutMillis: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // no other thread can notify the waiting thread, but a child process may exit (see ConcreteProcesses)
+  override def objectWait0(obj: Value, timeoutMillis: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    processes.waitForExit(timeoutMillis.asInt64)
+    Some(void)
   override def registerNatives(cls: ClassType)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
 
   // java.lang.System, Runtime, Thread, Throwable
@@ -531,6 +535,10 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     if int(readField(thread, ThreadInterrupted)) != 0 then
       writeField(thread, ThreadInterrupted, bool(false))
       throwClass(site)(ClassType("java/lang/InterruptedException"))
+    // while child processes run, sleeping takes the time (the program waits for the children)
+    if processes.hasPending then
+      Thread.sleep(math.max(0, nanos.asInt64 / 1000000), (math.max(0, nanos.asInt64) % 1000000).toInt)
+      processes.completeExited()
     Some(void)
   override def threadYield0()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   // the frames of virtual threads need not be materialized, there are none
@@ -791,6 +799,28 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def processHandleIsAlive0(pid: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val p = ProcessHandle.of(pid.asInt64)
     Some(Value.Int64(if p.isPresent && p.get.isAlive then startTime(p.get) else -1))
+  override def processHandleDestroy0(pid: Value, startTime: Value, force: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(bool(processes.destroy(pid.asInt64, startTime.asInt64, int(force) != 0)))
+  // the children of the process (all processes for 0): their pids, the pids of their parents and their start times,
+  // as many as fit into the arrays (ppids and startTimes may be null), and their number
+  override def processHandleGetProcessPids0(pid: Value, pids: Value, ppids: Value, startTimes: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(pids) then throwNPE
+    val ps = (if pid.asInt64 == 0 then ProcessHandle.allProcesses
+      else ProcessHandle.of(pid.asInt64).map[java.util.stream.Stream[ProcessHandle]](_.children).orElse(java.util.stream.Stream.empty()))
+      .toList.toArray(Array[ProcessHandle]()).toSeq
+    def set(array: Value, i: Int, v: Long) =
+      if !isNull(array) && i < arrayElements(array).size then arrayOps.set(site)(array, Value.Int32(i), Value.Int64(v))
+    ps.zipWithIndex.foreach: (p, i) =>
+      set(pids, i, p.pid)
+      set(ppids, i, p.parent.map[Long](_.pid).orElse(0L))
+      set(startTimes, i, startTime(p))
+    Some(Value.Int32(ps.size))
+  override def processHandleCompletion(pid: Value, shouldReap: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(processes.completion(pid.asInt64))
+  // the native initialization (the search path, the SIGCHLD handler) has no effect on the interpreter
+  override def processImplInit()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def processImplForkAndExec(process: Value, mode: Value, helperPath: Value, prog: Value, argBlock: Value, argc: Value, envBlock: Value, envc: Value, dir: Value, fds: Value, redirectErrorStream: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(processes.forkAndExec(prog, argBlock, argc, envBlock, envc, dir, fds, redirectErrorStream))
   override def processHandleParent0(pid: Value, start: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val p = ProcessHandle.of(pid.asInt64)
     val matches = p.isPresent && (start.asInt64 == 0 || startTime(p.get) == 0 || startTime(p.get) == start.asInt64)

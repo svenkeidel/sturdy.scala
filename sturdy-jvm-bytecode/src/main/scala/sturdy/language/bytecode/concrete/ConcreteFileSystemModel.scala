@@ -18,7 +18,8 @@ import scala.jdk.CollectionConverters.*
 // the file system is the one of the JVM that runs the interpreter, whose working directory is the one of the program
 // (the system property user.dir is copied from it).
 //
-// The interpreter has its own table of file descriptors, which map to channels of the host (FileChannel). The file
+// The interpreter has its own table of file descriptors, which map to channels of the host (FileChannel), or to the
+// parent's ends of the pipes to the child processes (host streams, see ConcreteProcessModel). The file
 // descriptors 0, 1 and 2 are the standard streams: standard input is empty, the output streams write to the output
 // buffers of the interpreter (as System.out and System.err). The java.io streams store the file descriptor in the
 // field fd of their java.io.FileDescriptor, the NIO channels pass the FileDescriptor or the int. The NIO file system
@@ -26,6 +27,7 @@ import scala.jdk.CollectionConverters.*
 // errors with the errno of the system call (as a result, or as a UnixException). init reports no capabilities: the
 // JDK then uses the system calls on paths, not the ones on directory file descriptors (openat, ...).
 class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemModels[Value](natives.interp.project):
+  import ConcreteFileSystemModel.Pipe
   import natives.{arrayElements, bool, findMethod, hostString, int, isNull, newArray, newString, nullValue, readField, ref, throwNPE, void, writeField}
   import natives.interp.{createObject, ensureInitialization, store, throwClassWithMessage, throwValue}
   import sturdy.language.bytecode.generic.MethodModels.Fixed
@@ -41,6 +43,19 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
 
   private val files = mutable.Map[Int, OpenFile]()
   private var nextFd = 3
+
+  private val pipes = mutable.Map[Int, Pipe]()
+
+  def registerPipe(p: Pipe): Int =
+    val fd = nextFd
+    nextFd += 1
+    pipes(fd) = p
+    fd
+
+  def pipeOf(fd: Int): Option[Pipe] = pipes.get(fd)
+
+  // the path of the file of a file descriptor
+  def pathOf(fd: Int): Option[Path] = files.get(fd).map(_.path)
 
   private val FileDescriptorClass = ClassType("java/io/FileDescriptor")
   private val FdField = FieldIdent(FileDescriptorClass, "fd", IntegerType)
@@ -65,6 +80,11 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   // reads at most n bytes at the position of the file (or at the given position), None at the end of the file
   private def readBytes(fd: Int, n: Int, position: Option[Long] = None)(using Site): Option[Array[Byte]] =
     if fd == 0 then None
+    else if pipes.contains(fd) then
+      val in = pipes(fd).in.getOrElse(throwIOException("Bad file descriptor"))
+      val buffer = new Array[Byte](n)
+      val read = hostIO(in.read(buffer, 0, n))
+      if read < 0 then None else Some(buffer.take(read))
     else
       val f = openFile(fd)
       val buffer = ByteBuffer.allocate(n)
@@ -79,6 +99,12 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
       buffer.append(text)
       if natives.interp.echoOutput then (if fd == 1 then Console.out else Console.err).print(text)
       bytes.length
+    else if pipes.contains(fd) then
+      val out = pipes(fd).out.getOrElse(throwIOException("Bad file descriptor"))
+      hostIO:
+        out.write(bytes)
+        out.flush()
+      bytes.length
     else
       val f = openFile(fd)
       val buffer = ByteBuffer.wrap(bytes)
@@ -91,6 +117,11 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
             bytes.length
 
   private def close(fd: Int): Unit =
+    pipes.remove(fd).filterNot(_.transferred).foreach: p =>
+      try
+        p.in.foreach(_.close())
+        p.out.foreach(_.close())
+      catch case _: IOException => ()
     files.remove(fd).foreach(f => if !files.values.exists(_.channel eq f.channel) then f.channel.close())
 
   private def hostIO[A](body: => A)(using Site): A =
@@ -276,8 +307,8 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
     writeBytes(fd, arrayElements(b).slice(int(off), int(off) + int(len)).map(x => int(x).toByte).toArray)
     void
 
-  private def position(fd: Int)(using Site): Long = if fd < 3 then 0 else hostIO(openFile(fd).channel.position)
-  private def size(fd: Int)(using Site): Long = if fd < 3 then 0 else hostIO(openFile(fd).channel.size)
+  private def position(fd: Int)(using Site): Long = if fd < 3 || pipes.contains(fd) then 0 else hostIO(openFile(fd).channel.position)
+  private def size(fd: Int)(using Site): Long = if fd < 3 || pipes.contains(fd) then 0 else hostIO(openFile(fd).channel.size)
 
   private val FIS = ClassType("java/io/FileInputStream")
   private val FOS = ClassType("java/io/FileOutputStream")
@@ -298,6 +329,7 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   override def fileInputStreamSkip0(in: Value, n: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val fd = inFd(in)
     if fd < 3 then Some(Value.Int64(0))
+    else if pipes.contains(fd) then Some(Value.Int64(hostIO(pipes(fd).in.map(_.skip(n.asInt64)).getOrElse(0L))))
     else
       val f = openFile(fd)
       val from = hostIO(f.channel.position)
@@ -305,7 +337,9 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
       Some(Value.Int64(hostIO(f.channel.position) - from))
   override def fileInputStreamAvailable0(in: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val fd = inFd(in)
-    Some(Value.Int32(math.min(Int.MaxValue, math.max(0, size(fd) - position(fd))).toInt))
+    pipes.get(fd) match
+      case Some(p) => Some(Value.Int32(hostIO(p.in.map(_.available).getOrElse(0))))
+      case None => Some(Value.Int32(math.min(Int.MaxValue, math.max(0, size(fd) - position(fd))).toInt))
 
   override def fileOutputStreamInitIDs()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   override def fileOutputStreamOpen0(out: Value, name: Value, append: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -569,3 +603,10 @@ class ConcreteFileSystemModel(natives: ConcreteJDKModels) extends FileSystemMode
   override def nativeThreadCurrent0()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(0))
   override def nativeThreadSignal0(tid: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   override def nativeThreadSupportPendingSignals0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
+
+object ConcreteFileSystemModel:
+  // the parent's end of a pipe to a child process: the host stream that reads from the child's output or writes to
+  // its input. A pipe that the parent passes on to another child (a pipeline) is owned by the host thread that copies
+  // the data (transferred), closing its file descriptor does not close the stream.
+  class Pipe(val in: Option[java.io.InputStream], val out: Option[java.io.OutputStream]):
+    var transferred = false
