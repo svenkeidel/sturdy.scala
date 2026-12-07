@@ -1,5 +1,4 @@
 import sbt._
-import sbt.io.Using
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -42,8 +41,7 @@ object OpenJdkTests {
       val archive =
         if (source.startsWith("http://") || source.startsWith("https://")) {
           val downloaded = tmp / "openjdk.tar.xz"
-          log.info(s"downloading $source")
-          Using.urlInputStream(new URL(source))(in => IO.transfer(in, downloaded))
+          Download(source, downloaded, log)
           downloaded
         } else file(source)
       if (!archive.isFile) sys.error(s"$archive does not exist")

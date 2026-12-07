@@ -40,8 +40,7 @@ object NjrTests {
       val archive =
         if (source.startsWith("http://") || source.startsWith("https://")) {
           val downloaded = tmp / "njr-1_dataset.zip"
-          log.info(s"downloading $source (2.6 GB)")
-          Using.urlInputStream(new URL(source))(in => IO.transfer(in, downloaded))
+          Download(source, downloaded, log)
           downloaded
         } else file(source)
       if (!archive.isFile) sys.error(s"$archive does not exist")
