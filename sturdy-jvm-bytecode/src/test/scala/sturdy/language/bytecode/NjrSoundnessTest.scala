@@ -290,10 +290,11 @@ object NjrTests:
       case Error(r) => r
       case _ => ""
 
-  def runConcrete(proj: Project[URL], main: Method, analysis: RecordingAnalysis): (Option[CheckingInterpreter], ConcreteOutcome) =
+  def runConcrete(proj: Project[URL], main: Method, analysis: RecordingAnalysis, reflection: Option[NjrReflection.Recorder] = None): (Option[CheckingInterpreter], ConcreteOutcome) =
     @volatile var interpreter: Option[CheckingInterpreter] = None
     val result = withTimeout:
       val interp = CheckingInterpreter(proj, analysis)
+      interp.reflection = reflection
       interpreter = Some(interp)
       given Site = Site.External
       interp.stack.push(interp.jdkModels.newArray(ClassType.String, Seq()))
@@ -358,7 +359,9 @@ object NjrTests:
     // the number of rounds of the analysis with a global heap
     rounds: Int = 1,
     // the precision of the recorded abstract states (see precision)
-    precision: String = ""
+    precision: String = "",
+    // the reflective calls of the application (see NjrReflection)
+    reflection: Seq[NjrReflection.SiteStats] = Seq()
   ):
     def definite: Seq[(Violation, Long)] = violations.filterNot(_._1.underCallback)
     def underCallback: Seq[(Violation, Long)] = violations.filter(_._1.underCallback)
@@ -395,7 +398,8 @@ object NjrTests:
         runAnalysis(proj, main) match
           case AnalysisResult.Completed(analysis, outcome, millis, rounds) =>
             val analyzed = analysis.states.values.asScala.map(_.size).sum
-            val (interp, concrete) = runConcrete(proj, main, analysis)
+            val reflection = NjrReflection.analyze(analysis)
+            val (interp, concrete) = runConcrete(proj, main, analysis, Some(NjrReflection.Recorder(analysis, reflection)))
             // the outcome of main is only checked if the concrete interpreter agrees with the JVM: an exception of the
             // concrete interpreter that the JVM does not throw (e.g., a failing static initializer of a library class
             // that uses an unsupported part of the VM) is no outcome of the program
@@ -412,7 +416,7 @@ object NjrTests:
               interp.map(_.stdout.toString).getOrElse(""),
               interp.map(_.checkedExecutions).getOrElse(0L), interp.map(_.checkedInstructions.size).getOrElse(0),
               interp.map(_.checkedUnderCallback).getOrElse(0L), interp.map(_.callbacks).getOrElse(0),
-              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds, precision(analysis, b.id))
+              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds, precision(analysis, b.id), reflection)
           case r =>
             val detail = r match
               case AnalysisResult.Unsupported(reason) => reason
@@ -427,6 +431,8 @@ object NjrTests:
       val progress = File(baseDir, s"progress$suffix.tsv")
       // the violations of each benchmark, written as soon as it is done
       val progressViolations = File(baseDir, s"progress-violations$suffix.tsv")
+      // the reflective call sites of each benchmark (see NjrReflection)
+      val progressReflection = File(baseDir, s"progress-reflection$suffix.tsv")
       val resume = sys.env.get("NJR_RESUME").contains("true")
       val done: Set[String] =
         if resume && progress.exists() then
@@ -434,6 +440,7 @@ object NjrTests:
         else
           Files.writeString(progress.toPath, "")
           Files.writeString(progressViolations.toPath, "")
+          Files.writeString(progressReflection.toPath, "")
           Set()
       // the summary of each benchmark is written as soon as it is done, so that results survive a crash of the test run
       def runAndLog(b: Benchmark): Result =
@@ -446,7 +453,9 @@ object NjrTests:
           r.precision)
           .map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
         val vlines = violationLines(r).map(_ + "\n").mkString
+        val rlines = reflectionLines(r).map(_ + "\n").mkString
         progress.synchronized:
+          Files.writeString(progressReflection.toPath, rlines, java.nio.file.StandardOpenOption.APPEND)
           Files.writeString(progressViolations.toPath, vlines, java.nio.file.StandardOpenOption.APPEND)
           Files.writeString(progress.toPath, line + "\n", java.nio.file.StandardOpenOption.APPEND)
         r
@@ -490,6 +499,7 @@ object NjrTests:
       .sortBy((_, rs) => (-rs.count(_._2.status == "unsound"), -rs.size))
     for ((declared, invoked), rs) <- unknownResults do
       sb.append(s"| $declared | $invoked | ${rs.count(_._2.status == "unsound")} | ${rs.size} | ${rs.map(_._3).sum} |\n")
+    reflectionReport(sb, results)
     sb.append("\n## Analysis failures\n\n| benchmark | outcome | reason |\n|---|---|---|\n")
     for r <- results.sortBy(_.benchmark.id) if r.analysis != "completed" do
       sb.append(s"| ${r.benchmark.id} | ${r.error.map(_ => "error").getOrElse(r.analysis)} | ${esc(r.error.getOrElse(r.analysisDetail))} |\n")
@@ -505,6 +515,40 @@ object NjrTests:
       Seq(r.benchmark.id, v.kindLabel, if v.underCallback then "under-callback" else "definite",
         if v.callbacksBefore then "callbacks-before" else "no-callbacks-before",
         v.method, v.pc.toString, v.instruction, n.toString, v.detail).map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
+
+  private def reflectionLines(r: Result): Seq[String] =
+    for s <- r.reflection yield
+      Seq(r.benchmark.id, s.method.toJava, s.pc.toString, s.call.label, s.nameKind, s.status, s.executions.toString,
+        s.described.toString, s.targets).map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
+
+  // the reflective calls of the application: their static resolution per call and kind of name, and the executions whose
+  // concrete target a known abstract object describes
+  private def reflectionReport(sb: StringBuilder, results: Seq[Result]): Unit =
+    val sites = results.filter(_.analysis == "completed").flatMap(r => r.reflection.map(r -> _))
+    sb.append("\n## Reflective calls\n\n")
+    sb.append(s"${sites.size} reflective call sites in the application methods of ${sites.map(_._1).distinct.size} analyzed benchmarks " +
+      "(see NjrReflection). Resolved: the abstract target is a set of known objects; partial: known objects or an unknown object; " +
+      "throws: the call never returns normally; executed: sites that the concrete interpreter executed; described: executions whose " +
+      "concrete target is a known abstract object.\n\n")
+    val statuses = Seq("resolved", "partial", "unresolved", "throws", "null", "unreached")
+    sb.append(s"| call | sites | ${statuses.mkString(" | ")} | executed sites | executions | described executions |\n")
+    sb.append(s"|---|---|${statuses.map(_ => "---|").mkString}---|---|---|\n")
+    def row(label: String, ss: Seq[NjrReflection.SiteStats]): Unit =
+      sb.append(s"| $label | ${ss.size} | ${statuses.map(st => ss.count(_.status == st)).mkString(" | ")} | " +
+        s"${ss.count(_.executions > 0)} | ${ss.map(_.executions).sum} | ${ss.map(_.described).sum} |\n")
+    for (label, ss) <- sites.map(_._2).groupBy(_.call.label).toSeq.sortBy(-_._2.size) do row(label, ss)
+    row("all", sites.map(_._2))
+    sb.append("\n| name of the lookup | sites | resolved | partial | unresolved | executions | described executions |\n|---|---|---|---|---|---|---|\n")
+    for (kind, ss) <- sites.map(_._2).filter(_.call.kind == NjrReflection.Kind.Lookup).groupBy(_.nameKind).toSeq.sortBy(-_._2.size) do
+      sb.append(s"| $kind | ${ss.size} | ${ss.count(_.status == "resolved")} | ${ss.count(_.status == "partial")} | " +
+        s"${ss.count(_.status == "unresolved")} | ${ss.map(_.executions).sum} | ${ss.map(_.described).sum} |\n")
+
+  // all reflective call sites, one line per site
+  def writeReflection(results: Seq[Result]): File =
+    val file = File(baseDir, s"reflection$suffix.tsv")
+    val lines = results.sortBy(_.benchmark.id).flatMap(reflectionLines)
+    Files.writeString(file.toPath, ("benchmark\tmethod\tpc\tcall\tname\tstatus\texecutions\tdescribed\ttargets" +: lines).mkString("", "\n", "\n"))
+    file
 
   // all violations, one line per instruction and kind
   def writeViolations(results: Seq[Result]): File =
@@ -544,3 +588,4 @@ class NjrSoundnessTest extends AnyFunSuite:
       val rs = benchmarks.flatMap(b => results.get(b.id))
       info(s"report: ${writeReport(rs)}")
       info(s"violations: ${writeViolations(rs)}")
+      info(s"reflection: ${writeReflection(rs)}")

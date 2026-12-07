@@ -56,6 +56,9 @@ class CheckingInterpreter(proj: Project[URL], analysis: RecordingAnalysis) exten
   val checkedInstructions: mutable.Set[(Method, Int)] = mutable.Set()
   var checkedUnderCallback = 0L
 
+  // records the executions of the reflective calls of the application (see NjrReflection)
+  var reflection: Option[NjrReflection.Recorder] = None
+
   // the violations per instruction and kind (the first one, and the number of occurrences)
   val violations: mutable.LinkedHashMap[(Method, Int, ViolationKind), (Violation, Long)] = mutable.LinkedHashMap()
 
@@ -63,10 +66,15 @@ class CheckingInterpreter(proj: Project[URL], analysis: RecordingAnalysis) exten
     val library = !analysis.isApplicationMethod(mth)
     if library then libraryFrames += 1
     else if libraryFrames > 0 then callbacks += 1
+    if library && libraryFrames == 1 then site match
+      case Site.Instruction(caller, pc) if analysis.isApplicationMethod(caller) => reflection.foreach(_.recordCall(this, caller, pc, mth, args))
+      case _ => ()
     try
       val result = super.invoke(mth, args)
       if library && libraryFrames == 1 then site match
-        case Site.Instruction(caller, pc) if analysis.isApplicationMethod(caller) => checkLibraryResult(caller, pc, mth, result)
+        case Site.Instruction(caller, pc) if analysis.isApplicationMethod(caller) =>
+          checkLibraryResult(caller, pc, mth, result)
+          reflection.foreach(_.recordResult(this, caller, pc, mth, result))
         case _ => ()
       result
     finally if library then libraryFrames -= 1
