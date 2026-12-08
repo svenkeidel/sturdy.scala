@@ -178,7 +178,8 @@ object QualitasCallGraphs:
 
   val stackSamples = mutable.ArrayBuffer[String]()
 
-  def analyze(proj: Project[URL], main: Method): (Status, Option[CallGraphAnalysis], Long) =
+  def analyze(proj: Project[URL], main: Method,
+              mk: (Project[URL], Map[abstractions.Addr, ConstantAnalysis.Value]) => CallGraphAnalysis = CallGraphAnalysis(_, _)): (Status, Option[CallGraphAnalysis], Long) =
     stackSamples.clear()
     val start = System.nanoTime()
     @volatile var last: CallGraphAnalysis = null
@@ -205,7 +206,7 @@ object QualitasCallGraphs:
     @volatile var result: Option[Status] = None
     val thread = Thread(null, () => result = Some(
       try
-        val rounds = ConstantAnalysis.inRounds(heap => { last = CallGraphAnalysis(proj, heap); last })(run)
+        val rounds = ConstantAnalysis.inRounds(heap => { last = mk(proj, heap); last })(run)
         Status.Completed(rounds.rounds)
       catch
         case _: InterruptedException => Status.Timeout(Option(last).map(_.round).getOrElse(0))

@@ -172,7 +172,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object.
   // unknownCall: the effects on the arguments of a call of a method of an unknown object that is not summarized (as
   // the effects of a library method without a model, see ConstantAnalysis.Instance.libraryModel).
-  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (Site, StaticMth, Seq[Value]) => Value)(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+  // trimmed: whether the object of the class has no heap cell for the field (Opts.trimLibraryFields): its reads are
+  // unknown and its writes are ignored
+  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (Site, StaticMth, Seq[Value]) => Value,
+                          trimmed: (ClassFile, FieldIdent) => Boolean = (_, _) => false)(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
 
     override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =
@@ -191,6 +194,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val reads: Seq[() => Value] = ref.objects.toSeq.map: o =>
         () => o.fields.get(field) match
           case Some(addr) => store.read(addr).getOrElse(topOf(field.fieldType))
+          case None if trimmed(o.cls, field) => topOf(field.fieldType)
           case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
       joinAll(reads ++
         Option.when(ref.unknown)(() => topOf(field.fieldType)) ++
@@ -203,6 +207,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val writes: Seq[() => Unit] = ref.objects.toSeq.map: o =>
         () => o.fields.get(field) match
           case Some(addr) => store.write(addr, v)
+          case None if trimmed(o.cls, field) => ()
           case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
       joinAll(writes ++
         // writes to unknown objects are ignored
@@ -659,6 +664,31 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     private given Failure = failure
 
+    // Opts.trimLibraryFields: the fields of library classes that have a heap cell. The analyzed code can access only the
+    // public and protected fields of library classes, and the package-private ones of the packages that it shares with
+    // the library (the field resolution throws IllegalAccessError otherwise). The reflection model reads the fields of
+    // library classes as unknown values (ConstantReflectionModel.getField). The other fields are kept only if a model
+    // reads or writes them.
+    private lazy val applicationPackages: Set[String] = project.allProjectClassFiles.iterator.map(_.thisType.packageName).toSet
+    private val modelFields: Set[(String, String)] =
+      Seq("Boolean", "Byte", "Character", "Short", "Integer", "Long", "Float", "Double").map(c => (s"java/lang/$c", "value")).toSet ++
+        Set(("java/lang/reflect/AccessibleObject", "override"), ("java/lang/reflect/InvocationTargetException", "target"),
+          ("java/lang/invoke/CallSite", "target"), ("java/lang/Class", "simpleName"), ("java/lang/reflect/Proxy", "h"))
+
+    def keepsField(field: Field): Boolean =
+      val ct = field.classFile.thisType
+      !Opts.trimLibraryFields || !project.isLibraryType(ct) || field.isPublic || field.isProtected ||
+        (!field.isPrivate && applicationPackages.contains(ct.packageName)) || modelFields.contains((ct.fqn, field.name))
+
+    private val trimmedCache = scala.collection.mutable.HashMap[(ClassFile, FieldIdent), Boolean]()
+    private def trimmedField(cls: ClassFile, id: FieldIdent): Boolean =
+      Opts.trimLibraryFields && trimmedCache.getOrElseUpdate((cls, id),
+        project.isLibraryType(id.declaringClass) && isSubtype(cls.thisType, id.declaringClass) &&
+          project.classFile(id.declaringClass).flatMap(_.findField(id.name, id.fieldType)).exists(f => !keepsField(f)))
+
+    override def buildFieldSeq(fields: Seq[Field])(using site: Site): Seq[(Value, Site, FieldIdent)] =
+      super.buildFieldSeq(if Opts.trimLibraryFields then fields.filter(keepsField) else fields)
+
     private def isSubtype(sub: ReferenceType, sup: ReferenceType): Boolean =
       project.classHierarchy.isSubtypeOf(sub, sup)
 
@@ -717,7 +747,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
       new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using AbstractObjectOps(summarizedLibraryMethod, unknownLibraryCall)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
+        using AbstractObjectOps(summarizedLibraryMethod, unknownLibraryCall, trimmedField)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
       )
 
     override val arrayOps: ArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin] =

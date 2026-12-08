@@ -24,6 +24,8 @@ package sturdy.util
 //      if the frame belongs to the same invocation of the method (it lies above the innermost active frame of the
 //      method's entry; the same rule, `Restart` chooses any frame on the stack); a frame of an outer invocation is
 //      kept and a new frame is pushed
+//  12  the constant analysis of JVM bytecode keeps no heap cells for the fields of library classes that the analyzed
+//      code cannot access and that no model of a library method uses (ConstantAnalysis.Instance.keepsField)
 object Opts:
   val default: Set[Int] = Set(4, 5, 7, 8, 11)
 
@@ -45,5 +47,6 @@ object Opts:
   final val restartFrames: Boolean = enabled(8)
   final val joinLoops: Boolean = enabled(10)
   final val restartLoopsInInvocation: Boolean = enabled(11)
+  final val trimLibraryFields: Boolean = enabled(12)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")
