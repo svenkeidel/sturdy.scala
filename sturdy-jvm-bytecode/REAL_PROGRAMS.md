@@ -28,7 +28,7 @@ code were problematic.
 Results: all 20 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
 is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 19 of the 20 programs
 within the 60 s budget (`ExpressionEvaluator`, a recursive-descent parser, exceeds it and is reported as canceled).
-The pre-existing tests `test`, `NewTest`, `FullProgramTest` and `AbstractInterpreterTest` pass as well.
+The pre-existing smoke test `AbstractInterpreterTest` (default package) passes as well.
 
 All 20 programs produce exactly the same output in the concrete interpreter as on the JVM. Before these changes,
 every one of them failed (most of them at the first `System.out.println`).
@@ -418,7 +418,7 @@ program the library returns, not the values of their fields.
 * **`TypeOps.ifInstanceOf[A]`** has no `Join[A]`, so abstract interpreters cannot join the two branches. The generic
   interpreter now only uses it to compute an `int` (0/1) and branches on that value.
 * **Test suites depending on missing resources**: `FullConcreteSuite`/`FullAbstractSuite` expect test cases in
-  `src/test/resources`, which are not in the repository. `FullProgramTest` invoked `main` without its argument.
+  `src/test/resources`, which are not in the repository.
 
 ## Property-based soundness tests
 
