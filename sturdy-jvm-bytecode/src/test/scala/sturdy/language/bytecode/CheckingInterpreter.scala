@@ -11,7 +11,7 @@ import sturdy.language.bytecode.analyses.ConstantAnalysis.Value as AValue
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter.Value as CValue
 import sturdy.language.bytecode.ValuePrinting.*
-import sturdy.values.Topped
+
 
 import java.net.URL
 import scala.collection.mutable

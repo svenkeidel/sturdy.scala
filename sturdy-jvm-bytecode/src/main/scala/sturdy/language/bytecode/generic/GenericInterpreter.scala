@@ -300,9 +300,9 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
       case POP2 =>
         val v = stack.popOrAbort()
-        branchOpsUnit.boolBranch(sizeOps.is32Bit(v)) {
+        if sizeOps.is32Bit(v) then {
           stack.popOrAbort()
-        } {}
+        } else {}
 
       case DUP =>
         val value = stack.popOrAbort()
@@ -318,13 +318,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
       case DUP_X2 =>
         val (value2, value1) = stack.pop2OrAbort()
-        branchOpsUnit.boolBranch(sizeOps.is32Bit(value2)) {
+        if sizeOps.is32Bit(value2) then {
           // form 1
           val value3 = stack.popOrAbort() // must be 32bit, currently unchecked
           stack.pushN(List(
             value1, value3, value2, value1
           ))
-        } {
+        } else {
           // form 2
           stack.pushN(List(
             value1, value2, value1
@@ -333,13 +333,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
       case DUP2 =>
         val value1 = stack.popOrAbort()
-        branchOpsUnit.boolBranch(sizeOps.is32Bit(value1)) {
+        if sizeOps.is32Bit(value1) then {
           // form 2
           val value2 = stack.popOrAbort() // must be 32bit, currently unchecked
           stack.pushN(List(
             value2, value1, value2, value1
           ))
-        } {
+        } else {
           // form 1
           stack.pushN(List(
             value1, value1
@@ -348,13 +348,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
       case DUP2_X1 =>
         val (value2, value1) = stack.pop2OrAbort() // value2 must be 32bit, currently unchecked
-        branchOpsUnit.boolBranch(sizeOps.is32Bit(value1)) {
+        if sizeOps.is32Bit(value1) then {
           // form 1
           val value3 = stack.popOrAbort() // must be 32bit, currently unchecked
           stack.pushN(List(
             value2, value1, value3, value2, value1
           ))
-        } {
+        } else {
           // form 2
           stack.pushN(List(
             value1, value2, value1
@@ -365,39 +365,39 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         // 32bit ~ category 1 computational type
         // 64bit ~ category 2 computational type
         val (value2, value1) = stack.pop2OrAbort()
-        branchOpsUnit.boolBranch(sizeOps.is32Bit(value1)) {
+        if sizeOps.is32Bit(value1) then {
           // value1 32bit
-          branchOpsUnit.boolBranch(sizeOps.is32Bit(value2)) {
+          if sizeOps.is32Bit(value2) then {
             // value2 32bit
             val value3 = stack.popOrAbort()
-            branchOpsUnit.boolBranch(sizeOps.is32Bit(value3)) {
+            if sizeOps.is32Bit(value3) then {
               // value3 32bit
               // -> form 1
               val value4 = stack.popOrAbort() // must be 32bit, currently unchecked
               stack.pushN(List(
                 value2, value1, value4, value3, value2, value1
               ))
-            } {
+            } else {
               // value3 64bit
               // -> form 3
               stack.pushN(List(
                 value2, value1, value3, value2, value1
               ))
             }
-          } {
+          } else {
             // value2 64bit
             throw IllegalStateException("dup2_x2 called on illegal stack: value1 category 1, value2 category 2")
           }
-        } {
+        } else {
           // value1 64bit
-          branchOpsUnit.boolBranch(sizeOps.is32Bit(value2)) {
+          if sizeOps.is32Bit(value2) then {
             // value2 32bit
             // -> form 2
             val value3 = stack.popOrAbort() // must be 32bit, currently unchecked
             stack.pushN(List(
               value1, value3, value2, value1
             ))
-          } {
+          } else {
             // value2 64bit
             // -> form 4
             stack.pushN(List(

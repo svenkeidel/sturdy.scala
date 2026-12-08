@@ -8,7 +8,6 @@ import sturdy.language.bytecode.algorithms.java6.selectVirtualMethod
 import sturdy.language.bytecode.generic.{ReflectionLookup, ReflectionModels}
 import sturdy.language.bytecode.generic.ReflectionLookup.*
 import org.opalj.br.analyses.Project
-import sturdy.values.Topped
 
 import java.net.URL
 
@@ -81,11 +80,11 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
 
   private def ref(v: Value): RefValue = v.asRef
 
-  private def bool(b: Boolean): Value = Value.Int32(Topped.Actual(if b then 1 else 0))
+  private def bool(b: Boolean): Value = Value.Int32(int32(if b then 1 else 0))
 
-  private def bool(b: Option[Boolean]): Value = b.map(bool).getOrElse(Value.Int32(Topped.Top))
+  private def bool(b: Option[Boolean]): Value = b.map(bool).getOrElse(Value.Int32(topI32))
 
-  private def int(i: Int): Value = Value.Int32(Topped.Actual(i))
+  private def int(i: Int): Value = Value.Int32(int32(i))
 
   private val nullValue: Value = Value.ReferenceValue(nullRef)
 
@@ -160,10 +159,10 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
   // boxing
 
   private def constant(v: Value): Option[AnyVal] = v match
-    case Value.Int32(Topped.Actual(i)) => Some(i)
-    case Value.Int64(Topped.Actual(l)) => Some(l)
-    case Value.Float32(Topped.Actual(f)) => Some(f)
-    case Value.Float64(Topped.Actual(d)) => Some(d)
+    case Value.Int32(IntConst(i)) => Some(i)
+    case Value.Int64(LongConst(l)) => Some(l)
+    case Value.Float32(FloatConst(f)) => Some(f)
+    case Value.Float64(DoubleConst(d)) => Some(d)
     case _ => None
 
   // the values whose boxes are cached by valueOf (with the default size of the integer cache)
@@ -214,9 +213,9 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
         case CharType => int(n.intValue.toChar.toInt)
         case ShortType => int(n.shortValue)
         case IntegerType => int(n.intValue)
-        case LongType => Value.Int64(Topped.Actual(n.longValue))
-        case FloatType => Value.Float32(Topped.Actual(n.floatValue))
-        case DoubleType => Value.Float64(Topped.Actual(n.doubleValue))
+        case LongType => Value.Int64(int64(n.longValue))
+        case FloatType => Value.Float32(float32(n.floatValue))
+        case DoubleType => Value.Float64(float64(n.doubleValue))
 
   // the conversion of an argument of a reflective operation (an element of the Object[] of Method.invoke, or the
   // value of Field.set) to the parameter type: None if the conversion definitely fails, and whether it may fail
@@ -249,10 +248,10 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
     val params = m.parameterTypes
     onRef(argsArray)(_ => iae) { a =>
       val element = store.read(a.elements).getOrElse(Value.TopValue)
-      a.length match
-        case Topped.Actual(n) if n != params.size => iae
-        case Topped.Actual(_) => withConverted(params.map(convertArg(_, element)), false)(f)
-        case Topped.Top => withConverted(params.map(convertArg(_, element)), true)(f)
+      a.knownLength match
+        case Some(n) if n != params.size => iae
+        case Some(_) => withConverted(params.map(convertArg(_, element)), false)(f)
+        case _ => withConverted(params.map(convertArg(_, element)), true)(f)
     } (withConverted(params.map(p => Converted(Some(topOf(p)), true)), true)(f)) {
       // a null array is an empty argument list
       if params.isEmpty then f(Seq()) else iae
@@ -271,14 +270,14 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
   // an array of reflective objects, allocated at the call site
   private def objectArray(componentType: ClassType, elements: Seq[Value])(using site: Site): Value =
     val default = elements.reduceOption(join).getOrElse(nullValue)
-    arrayOps.makeArray(site)(interp.arrayAlloc(site), default, ArrayType(componentType), int(elements.size))
+    interp.makeArrayOfLength(site)(interp.arrayAlloc(site), default, ArrayType(componentType), Some(elements.size))
 
   // the access check of reflective operations, unless setAccessible(true) was called
   private def accessChecked(o: AbstractObject, m: Method | Field)(f: => Value)(using Site): Value =
     if callerClass.forall(mayAccess(_, m)) then f
     else readField(o, Override) match
-      case Value.Int32(Topped.Actual(0)) => throwClass(IllegalAccessException)
-      case Value.Int32(Topped.Actual(_)) => f
+      case Value.Int32(IntConst(0)) => throwClass(IllegalAccessException)
+      case Value.Int32(IntConst(_)) => f
       case _ => mayThrow(f, IllegalAccessException)
 
   // -------------------------------------------------------------------------------------------------------------
@@ -343,10 +342,7 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
     r.arrays.toSeq.map: a =>
       val element = ref(store.read(a.elements).getOrElse(Value.TopValue))
       val types = Option.when(!element.unknown && element.arrays.isEmpty && element.objects.forall(classObjectType(_).isDefined))(element.objects.flatMap(classObjectType))
-      val length = a.length match
-        case Topped.Actual(n) => Some(n)
-        case Topped.Top => None
-      Some((types, length))
+      Some((types, a.knownLength))
     ++ Option.when(r.maybeNull)(Some((Some(Set()), Some(0)))) ++ Option.when(r.unknown)(None)
 
   // the lookup of a method or constructor by name and parameter types among the candidates
@@ -390,7 +386,7 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
   override def classForName(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(forName(name, Some(true)))
   override def classForName(name: Value, initialize: Value, loader: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(forName(name, initialize match
-      case Value.Int32(Topped.Actual(b)) => Some(b != 0)
+      case Value.Int32(IntConst(b)) => Some(b != 0)
       case _ => None))
   override def classGetName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ClassType.String)(t => makeStringObj(javaName(t))))
@@ -555,8 +551,8 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
           if !f.isFinal then write
           else if f.isStatic || f.classFile.superclassType.contains(ClassType("java/lang/Record")) then throwClass(IllegalAccessException)
           else readField(o, Override) match
-            case Value.Int32(Topped.Actual(0)) => throwClass(IllegalAccessException)
-            case Value.Int32(Topped.Actual(_)) => write
+            case Value.Int32(IntConst(0)) => throwClass(IllegalAccessException)
+            case Value.Int32(IntConst(_)) => write
             case _ => mayThrow(write, IllegalAccessException)
 
   private def setAccessible(v: Value, flag: Value)(using Site): Value =
@@ -675,8 +671,8 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
       case ct: FieldType =>
         def create = createArray(length, ct)
         length match
-          case Value.Int32(Topped.Actual(n)) if n < 0 => throwClass(ClassType.NegativeArraySizeException)
-          case Value.Int32(Topped.Actual(_)) => create
+          case Value.Int32(IntConst(n)) if n < 0 => throwClass(ClassType.NegativeArraySizeException)
+          case Value.Int32(IntConst(_)) => create
           case _ => mayThrow(create, ClassType.NegativeArraySizeException)
       case _ => unknownResult(ClassType.Object))
   override def arrayGetLength(array: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -729,7 +725,7 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
 
   // the alternatives for the values of a boolean flag
   private def onFlag(flag: Value)(f: Boolean => Value): Value = flag match
-    case Value.Int32(Topped.Actual(b)) => f(b != 0)
+    case Value.Int32(IntConst(b)) => f(b != 0)
     case _ => alternatives(Seq(() => f(true), () => f(false)))
 
   override def classGetNestHost0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =

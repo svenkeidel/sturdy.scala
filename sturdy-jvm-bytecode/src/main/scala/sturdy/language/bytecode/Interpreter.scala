@@ -146,11 +146,6 @@ trait Interpreter:
    , f64EqOps: EqOps[F64, Bool]
    , refEqOps: EqOps[RefValue, Bool]
    , refTypeOps: TypeOps[RefValue, TypeRep]
-   , i32SizeOps: SizeOps[I32, Bool]
-   , i64SizeOps: SizeOps[I64, Bool]
-   , f32SizeOps: SizeOps[F32, Bool]
-   , f64SizeOps: SizeOps[F64, Bool]
-   , refSizeOps: SizeOps[RefValue, Bool]
   ): BytecodeOps[Value, TypeRep] with
     val branchOpsV: BooleanBranching[Value, Value] = LiftedBooleanBranching[Value, Bool, Value](v => v.asBoolean)(using boolBranchOpsV)
     val branchOpsUnit: BooleanBranching[Value, Unit] = LiftedBooleanBranching[Value, Bool, Unit](v => v.asBoolean)(using boolBranchOpsUnit)
@@ -232,12 +227,9 @@ trait Interpreter:
         case Value.TopValue => refTypeOps.ifInstanceOf(topRef, ty)(ifTrue)(ifFalse)
         case x => throw IllegalArgumentException(s"expected reference value but got $x")
 
-    final val sizeOps: SizeOps[Value, Value] =
-      case Value.Int32(v) => boolean(SizeOps.is32Bit(v))
-      case Value.Int64(v) => boolean(SizeOps.is32Bit(v))
-      case Value.Float32(v) => boolean(SizeOps.is32Bit(v))
-      case Value.Float64(v) => boolean(SizeOps.is32Bit(v))
-      case Value.ReferenceValue(v) => boolean(SizeOps.is32Bit(v))
+    final val sizeOps: SizeOps[Value, Boolean] =
+      case Value.Int32(_) | Value.Float32(_) | Value.ReferenceValue(_) => true
+      case Value.Int64(_) | Value.Float64(_) => false
       case Value.TopValue => ??? // TODO: not implemented
       case Value.Void => ??? // TODO: not implemented
 

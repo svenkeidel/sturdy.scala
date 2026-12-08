@@ -8,7 +8,6 @@ import sturdy.language.bytecode.abstractions.{Addr, AddrSet, FieldIdent, InvokeT
 import sturdy.language.bytecode.ServiceProviders
 import sturdy.language.bytecode.generic.{JDKModels, ReflectionLookup}
 import sturdy.language.bytecode.util.ClassTypeValues
-import sturdy.values.Topped
 import sturdy.values.references.PowersetAddr
 
 import java.net.URL
@@ -86,7 +85,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   private val unknownValue: Value = topOf(ClassType.Object)
   private val nullValue: Value = Value.ReferenceValue(nullRef)
   private val void: Value = Value.Void
-  private val topInt: Value = Value.Int32(Topped.Top)
+  private val topInt: Value = Value.Int32(topI32)
 
   private def isSubtype(sub: ReferenceType, sup: ReferenceType): Boolean = project.classHierarchy.isSubtypeOf(sub, sup)
 
@@ -120,7 +119,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   // the copy of an array has the same type, length and elements
   private def cloneArray(a: AbstractArray)(using site: Site): Value =
     val elements = store.read(a.elements).getOrElse(Value.TopValue)
-    arrayOps.makeArray(site)(arrayAlloc(site), elements, a.arrayType, Value.Int32(a.length))
+    interp.makeArrayOfLength(site)(arrayAlloc(site), elements, a.arrayType, a.knownLength)
 
   // the copy of an object has the same class and field values; objects of classes that do not implement Cloneable
   // cannot be cloned. Collections are copied with their contents.
@@ -314,10 +313,8 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
       val unknownTypes = src.asRef.unknown || dest.asRef.unknown || src.asRef.objects.nonEmpty || dest.asRef.objects.nonEmpty
       val mayFailStore = unknownTypes || storeChecks.exists(!_.contains(false))
       val inBounds = (srcPos, destPos, length) match
-        case (Value.Int32(Topped.Actual(sp)), Value.Int32(Topped.Actual(dp)), Value.Int32(Topped.Actual(n))) if sp >= 0 && dp >= 0 && n >= 0 =>
-          val fits = (arrays: Set[AbstractArray], pos: Int) => arrays.forall(a => a.length match
-            case Topped.Actual(l) => pos.toLong + n <= l
-            case Topped.Top => false)
+        case (Value.Int32(IntConst(sp)), Value.Int32(IntConst(dp)), Value.Int32(IntConst(n))) if sp >= 0 && dp >= 0 && n >= 0 =>
+          val fits = (arrays: Set[AbstractArray], pos: Int) => arrays.forall(a => a.knownLength.exists(l => pos.toLong + n <= l))
           fits(srcArrays, sp) && fits(destArrays, dp) && !src.asRef.unknown && !dest.asRef.unknown
         case _ => false
       val exceptions = Option.when(mayFailStore)(ClassType.ArrayStoreException).toSeq ++
@@ -932,7 +929,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   // the constructors
   // the initial capacity must be at least the minimum
   private def checkCapacity(initialCapacity: Value, min: Int)(using Site): Value = initialCapacity match
-    case Value.Int32(Topped.Actual(n)) if n >= min => void
+    case Value.Int32(IntConst(n)) if n >= min => void
     case _ => mayThrow(void, IllegalArgumentException)
 
   private def capacity(c: Value, initialCapacity: Value, min: Int)(using Site): Option[Value] = container(c)(_ => checkCapacity(initialCapacity, min))
@@ -1314,8 +1311,8 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   // of the VM), so they are unknown, except where the JDK fixes them (checkStackWalkModes) and for the
   // NullPointerExceptions of null arguments. Thread.start0 has no model: the analysis models Thread.start (below).
 
-  private val unknownLong: Value = Value.Int64(Topped.Top)
-  private val unknownBoolean: Value = Value.Int32(Topped.Top)
+  private val unknownLong: Value = Value.Int64(topI64)
+  private val unknownBoolean: Value = Value.Int32(topI32)
   private def unknownOf(t: Type): Value = topOf(t)
 
   override def runtimeGc(runtime: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
@@ -1336,7 +1333,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   override def threadDumpThreads(threads: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(threads)(_ => unknownOf(ArrayType(ArrayType(ClassType("java/lang/StackTraceElement"))))))
   override def nullPointerExceptionGetExtendedNPEMessage(npe: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(unknownOf(ClassType.String))
-  override def stackStreamFactoryCheckStackWalkModes()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(Topped.Actual(1)))
+  override def stackStreamFactoryCheckStackWalkModes()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int32(int32(1)))
   // the platform-specific name of a native library: a constant for a constant name
   override def systemMapLibraryName(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(name): n =>
@@ -1455,9 +1452,9 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   private def strings(c: Content): Value = interp.computedStrings(if c.isEmpty then Seq(Top) else c)
 
-  private def bool(b: Option[Boolean]): Value = Value.Int32(b.map(x => Topped.Actual(if x then 1 else 0)).getOrElse(Topped.Top))
+  private def bool(b: Option[Boolean]): Value = Value.Int32(b.map(x => int32(if x then 1 else 0)).getOrElse(topI32))
 
-  private def int(i: Option[Int]): Value = Value.Int32(i.map(Topped.Actual(_)).getOrElse(Topped.Top))
+  private def int(i: Option[Int]): Value = Value.Int32(i.map(int32).getOrElse(topI32))
 
   // the decision of all patterns, if they agree
   private def decided[P, A](c: Seq[P])(f: P => Option[A]): Option[A] =
@@ -1465,7 +1462,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
     if results.nonEmpty && results.forall(_.isDefined) && results.distinct.size == 1 then results.head else None
 
   private def constantInt(v: Value): Option[Int] = v match
-    case Value.Int32(Topped.Actual(i)) => Some(i)
+    case Value.Int32(IntConst(i)) => Some(i)
     case _ => None
 
   private def normalized(c: Content): Content = StringPattern.normalize(c, MaxComputedStrings)
@@ -1488,13 +1485,13 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   // String.valueOf of a primitive value (also StringBuilder.append)
   private def primitiveString(v: Value, t: BaseType): Content = (t, v) match
-    case (BooleanType, Value.Int32(Topped.Actual(b))) => Seq(Exact(if b != 0 then "true" else "false"))
+    case (BooleanType, Value.Int32(IntConst(b))) => Seq(Exact(if b != 0 then "true" else "false"))
     case (BooleanType, _) => Seq(Exact("true"), Exact("false"))
-    case (CharType, Value.Int32(Topped.Actual(c))) => Seq(Exact(c.toChar.toString))
-    case (ByteType | ShortType | IntegerType, Value.Int32(Topped.Actual(i))) => Seq(Exact(i.toString))
-    case (LongType, Value.Int64(Topped.Actual(l))) => Seq(Exact(l.toString))
-    case (FloatType, Value.Float32(Topped.Actual(f))) => Seq(Exact(java.lang.Float.toString(f)))
-    case (DoubleType, Value.Float64(Topped.Actual(d))) => Seq(Exact(java.lang.Double.toString(d)))
+    case (CharType, Value.Int32(IntConst(c))) => Seq(Exact(c.toChar.toString))
+    case (ByteType | ShortType | IntegerType, Value.Int32(IntConst(i))) => Seq(Exact(i.toString))
+    case (LongType, Value.Int64(LongConst(l))) => Seq(Exact(l.toString))
+    case (FloatType, Value.Float32(FloatConst(f))) => Seq(Exact(java.lang.Float.toString(f)))
+    case (DoubleType, Value.Float64(DoubleConst(d))) => Seq(Exact(java.lang.Double.toString(d)))
     case _ => Seq(Top)
 
   // the result of toString of an object whose class the analysis knows and that does not call the program: builders,
@@ -1503,9 +1500,9 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
     if isBuilder(o) then Some(builderContent(o))
     else objectSite(o) match
       case Some(Site.BoxedConstant(bt, value)) => Some(primitiveString(bt match
-        case LongType => Value.Int64(Topped.Actual(value))
+        case LongType => Value.Int64(int64(value))
         case FloatType | DoubleType => Value.TopValue
-        case _ => Value.Int32(Topped.Actual(value.toInt)), bt))
+        case _ => Value.Int32(int32(value.toInt)), bt))
       case Some(Site.Box(_)) => ReflectionLookup.unwrappedTypes.get(o.cls.thisType).map: bt =>
         val field = FieldIdent(o.cls.thisType, "value", bt)
         primitiveString(o.fields.get(field).flatMap(a => store.read(a).toOption).getOrElse(Value.TopValue), bt)

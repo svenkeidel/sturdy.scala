@@ -9,7 +9,6 @@ import sturdy.language.bytecode.abstractions.Site
 import sturdy.language.bytecode.abstractions
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.generic.FixIn
-import sturdy.values.Topped
 
 import java.io.File
 import java.net.URL
@@ -120,7 +119,7 @@ object NjrProfiling:
       interp = Some(analysis)
       counters.rounds += 1
       given Site = Site.External
-      analysis.stack.push(analysis.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(0)), ClassType.String))
+      analysis.stack.push(analysis.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String))
       try
         analysis.invokeExternal(main)
         "completed"

@@ -10,7 +10,6 @@ import sturdy.effect.except.AbstractSturdyException
 import sturdy.language.bytecode.abstractions.Site
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.generic.FixIn
-import sturdy.values.Topped
 
 import java.io.{File, PrintWriter}
 import java.net.URL
@@ -186,7 +185,7 @@ object QualitasCallGraphs:
     def run(interp: CallGraphAnalysis): Unit =
       given Site = Site.External
       // an argument array of unknown length with unknown (non-null) strings
-      val args = interp.createArray(ConstantAnalysis.Value.Int32(Topped.Top), ClassType.String)
+      val args = interp.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String)
       args match
         case ConstantAnalysis.Value.ReferenceValue(r) => r.arrays.foreach(a =>
           interp.store.write(a.elements, ConstantAnalysis.Value.ReferenceValue(ConstantAnalysis.topRef.copy(maybeNull = false))))

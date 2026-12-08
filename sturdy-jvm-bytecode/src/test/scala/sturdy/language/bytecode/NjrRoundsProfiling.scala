@@ -9,7 +9,6 @@ import sturdy.language.bytecode.abstractions.Site
 import sturdy.language.bytecode.abstractions
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.generic.FixIn
-import sturdy.values.Topped
 
 import java.io.{File, PrintWriter}
 import java.net.URL
@@ -97,7 +96,7 @@ object NjrRoundsProfiling:
         val c = rounds.last
         val rs = System.nanoTime()
         given Site = Site.External
-        a.stack.push(a.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(0)), ClassType.String))
+        a.stack.push(a.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String))
         try
           try { a.invokeExternal(main); "completed" }
           catch case e: SturdyThrowable => "completed (throws)"

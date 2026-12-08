@@ -6,7 +6,6 @@ import sturdy.language.bytecode.QualitasCallGraphs.*
 import sturdy.language.bytecode.abstractions.{Addr, Site}
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.analyses.ConstantAnalysis.{AbstractObject, Value}
-import sturdy.values.Topped
 
 import java.io.{File, PrintWriter}
 import java.net.URL
@@ -51,8 +50,8 @@ object HeapComposition:
     case s => s.productPrefix
 
   def valueKind(v: Value): String = v match
-    case Value.Int32(Topped.Top) | Value.Int64(Topped.Top) | Value.Float32(Topped.Top) | Value.Float64(Topped.Top) => "num:top"
-    case Value.Int32(_) | Value.Int64(_) | Value.Float32(_) | Value.Float64(_) => "num:const"
+    // the numbers are unit values (abstractions.Numbers)
+    case Value.Int32(_) | Value.Int64(_) | Value.Float32(_) | Value.Float64(_) => "num:top"
     case Value.TopValue => "top"
     case Value.Void => "void"
     case Value.ReferenceValue(r) =>

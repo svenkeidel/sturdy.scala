@@ -112,16 +112,6 @@ object ConcreteInterpreter extends Interpreter:
             )
       case x: ArrayType => throw UnsupportedOperationException(s"ArrayType deconstruction failed unexpectedly with value $x")
 
-  given SizeOps[I32, Boolean] = _ => true
-
-  given SizeOps[F32, Boolean] = _ => true
-
-  given SizeOps[I64, Boolean] = _ => false
-
-  given SizeOps[F64, Boolean] = _ => false
-
-  given SizeOps[RefValue, Boolean] = _ => true
-
   given ConcreteObjectOps
   (using alloc: Allocator[Addr, Site], store: Store[Addr, Value, NoJoin], project: Project[URL], failure: Failure, throwClass: ThrowClass): ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Mth, StaticMth, I32, InvokeContext, FieldAccessContext, NoJoin] with
     override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =

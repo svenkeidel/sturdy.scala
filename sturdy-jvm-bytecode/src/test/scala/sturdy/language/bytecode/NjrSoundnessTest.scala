@@ -11,7 +11,6 @@ import sturdy.language.bytecode.abstractions.{ExceptionTarget, Site}
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
-import sturdy.values.Topped
 
 import java.io.File
 import java.net.URL
@@ -205,7 +204,7 @@ object NjrTests:
   // analyzes main in the instance; throws if the analysis does not support the program
   private def analyzeMain(interp: RecordingAnalysis, main: Method): AbstractOutcome =
     given Site = Site.External
-    interp.stack.push(interp.createArray(AValue.Int32(Topped.Actual(0)), ClassType.String))
+    interp.stack.push(interp.createArray(AValue.Int32(ConstantAnalysis.topI32), ClassType.String))
     val failures = interp.failure.asInstanceOf[CollectedFailures[?]]
     val r = failures.fallible:
       try Some(interp.invokeExternal(main)) catch case AbstractSturdyException => None
@@ -249,7 +248,7 @@ object NjrTests:
     var values = 0L
     var tops = 0L
     def isTop(v: AValue): Boolean = v match
-      case AValue.Int32(Topped.Top) | AValue.Int64(Topped.Top) | AValue.Float32(Topped.Top) | AValue.Float64(Topped.Top) | AValue.TopValue => true
+      case AValue.Int32(_) | AValue.Int64(_) | AValue.Float32(_) | AValue.Float64(_) | AValue.TopValue => true
       case AValue.ReferenceValue(r) => r.unknown
       case _ => false
     for (mth, pcs) <- analysis.states.asScala; (pc, st) <- pcs do

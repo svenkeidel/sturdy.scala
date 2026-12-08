@@ -11,7 +11,8 @@ import sturdy.language.bytecode.abstractions.ExceptionTarget
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
-import sturdy.values.Topped
+import sturdy.values.types.BaseType
+import scala.reflect.ClassTag
 
 import java.lang.invoke.MethodType
 import java.lang.reflect.InvocationTargetException
@@ -77,8 +78,8 @@ object InstructionSoundness:
     2 -> long.map(_.toDouble),
     3 -> Gen.choose(Long.MinValue, Long.MaxValue).map(java.lang.Double.longBitsToDouble))
 
-  // the abstract value: the constant or ⊤
-  def topped[A](c: A): Gen[Topped[A]] = Gen.oneOf(Topped.Actual(c), Topped.Top)
+  // the abstract value: the unit value of the type (abstractions.Numbers)
+  def topped[A: ClassTag](c: A): Gen[BaseType[A]] = Gen.const(BaseType[A])
 
   def intArg(g: Gen[Int], host: Int => AnyRef): Gen[Arg] =
     for i <- g; a <- topped(i) yield Arg(CValue.Int32(i), AValue.Int32(a), host(i))
@@ -156,9 +157,8 @@ object InstructionSoundness:
   def sameDouble(d1: Double, d2: Double): Boolean =
     (d1.isNaN && d2.isNaN) || java.lang.Double.doubleToRawLongBits(d1) == java.lang.Double.doubleToRawLongBits(d2)
 
-  def inGamma[A](c: A, a: Topped[A], same: (A, A) => Boolean = (x: A, y: A) => x == y): Boolean = a match
-    case Topped.Top => true
-    case Topped.Actual(x) => same(c, x)
+  // the unit value of a type describes every number of the type
+  def inGamma[A](c: A, a: BaseType[A], same: (A, A) => Boolean = (x: A, y: A) => x == y): Boolean = true
 
   // whether the concrete value is in the concretization of the abstract value
   def contains(c: CValue, a: AValue): Boolean = (c, a) match

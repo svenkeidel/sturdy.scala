@@ -8,6 +8,7 @@ import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.analyses.ConstantAnalysis.Value as AValue
 import sturdy.language.bytecode.generic.FixIn
 import sturdy.values.{Join, given}
+import sturdy.values.types.given
 
 import java.net.URL
 import scala.collection.immutable.ArraySeq

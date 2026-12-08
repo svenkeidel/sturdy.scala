@@ -8,7 +8,6 @@ import sturdy.language.bytecode.abstractions.{Addr, AddrSet, FieldIdent, HandleK
 import sturdy.language.bytecode.algorithms.java6.selectVirtualMethod
 import sturdy.language.bytecode.generic.{MethodHandleModels, MethodModels}
 import sturdy.language.bytecode.generic.ReflectionLookup.{isWidening, javaName}
-import sturdy.values.Topped
 import sturdy.values.references.PowersetAddr
 
 import java.net.URL
@@ -98,7 +97,7 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
   private def wmte(using Site): Nothing = throwClass(WrongMethodType)
 
   private def ref(v: Value): RefValue = v.asRef
-  private def int(i: Int): Value = Value.Int32(Topped.Actual(i))
+  private def int(i: Int): Value = Value.Int32(int32(i))
   private def bool(b: Boolean): Value = int(if b then 1 else 0)
   private val nullValue: Value = Value.ReferenceValue(nullRef)
   private val unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
@@ -192,8 +191,15 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
       case Some(ss) => alternatives(ss.map(s => () => f(s)) ++ Option.when(r.mayBeNull)(() => npe))
 
   private def ints(v: Value): Option[Int] = v match
-    case Value.Int32(Topped.Actual(i)) => Some(i)
+    case Value.Int32(IntConst(i)) => Some(i)
     case _ => None
+
+  // an int argument (e.g., a position of a parameter): the constant, otherwise every value of the range (bounded by a
+  // known type) and the failure for the values outside it. The numbers are unit values (abstractions.Numbers), such
+  // that the positions of the combinators are enumerated rather than known.
+  private def eachInt(v: Value, range: => Range, failure: => Value)(f: Int => Value): Value = ints(v) match
+    case Some(i) => f(i)
+    case None => alternatives(range.map(i => () => f(i)) :+ (() => failure))
 
   // synthetic fields of the objects of the model
   private def sites(o: AbstractObject): Set[Site] = o.oid.addrs.collect { case Addr.Object(s) => s }
@@ -254,11 +260,9 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
     if r.unknown || r.objects.nonEmpty || r.arrays.size != 1 then None
     else
       val a = r.arrays.head
-      a.length match
-        case Topped.Actual(n) =>
-          val element = store.read(a.elements).getOrElse(Value.ReferenceValue(topRef))
-          Some(Seq.fill(n)(element))
-        case Topped.Top => None
+      a.knownLength.map: n =>
+        val element = store.read(a.elements).getOrElse(Value.ReferenceValue(topRef))
+        Seq.fill(n)(element)
 
   private def methodTypeWith(ret: Value, fixed: Seq[Value], array: Option[Value])(using Site): Value =
     array match
@@ -322,11 +326,13 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
     op(s"$MT.changeParameterType(I$Cls)$MTD")(a => mtOp(d => indexed(a(1), d.parametersCount)(k =>
       onClass(a(2))(t => if t == VoidType then throwClass(IllegalArgument) else methodTypeObject(descriptor(d.parameterTypes.updated(k, t.asFieldType), d.returnType)))(unknownObject)), MethodTypeClass)(a(0))),
     op(s"$MT.appendParameterTypes([$Cls)$MTD")(a => mtOp(d => insertTypes(d, Some(d.parametersCount), a(1)), MethodTypeClass)(a(0))),
-    op(s"$MT.insertParameterTypes(I[$Cls)$MTD")(a => mtOp(d => insertTypes(d, ints(a(1)), a(2)), MethodTypeClass)(a(0))),
-    op(s"$MT.dropParameterTypes(II)$MTD")(a => mtOp(d => (ints(a(1)), ints(a(2))) match
-      case (Some(s), Some(e)) if 0 <= s && s <= e && e <= d.parametersCount => methodTypeObject(descriptor(d.parameterTypes.patch(s, Nil, e - s), d.returnType))
-      case (Some(_), Some(_)) => throwClass(ClassType("java/lang/IndexOutOfBoundsException"))
-      case _ => mayThrow(unknownObject, ClassType("java/lang/IndexOutOfBoundsException")), MethodTypeClass)(a(0))),
+    op(s"$MT.insertParameterTypes(I[$Cls)$MTD")(a => mtOp(d =>
+      eachInt(a(1), 0 to d.parametersCount, throwClass(ClassType("java/lang/IndexOutOfBoundsException")))(p => insertTypes(d, Some(p), a(2))), MethodTypeClass)(a(0))),
+    op(s"$MT.dropParameterTypes(II)$MTD")(a => mtOp(d =>
+      val ioobe = throwClass(ClassType("java/lang/IndexOutOfBoundsException"))
+      eachInt(a(1), 0 to d.parametersCount, ioobe)(s => eachInt(a(2), s to d.parametersCount, ioobe)(e =>
+        if 0 <= s && s <= e && e <= d.parametersCount then methodTypeObject(descriptor(d.parameterTypes.patch(s, Nil, e - s), d.returnType))
+        else ioobe)), MethodTypeClass)(a(0))),
     op(s"$MT.wrap()$MTD")(a => mapTypes(a(0), wrap)),
     op(s"$MT.unwrap()$MTD")(a => mapTypes(a(0), unwrap)),
     op(s"$MT.erase()$MTD")(a => mapTypes(a(0), erase)),
@@ -518,9 +524,9 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
 
   private def zero(t: Type): Value = t match
     case BooleanType | ByteType | CharType | ShortType | IntegerType => int(0)
-    case LongType => Value.Int64(Topped.Actual(0L))
-    case FloatType => Value.Float32(Topped.Actual(0f))
-    case DoubleType => Value.Float64(Topped.Actual(0d))
+    case LongType => Value.Int64(int64(0L))
+    case FloatType => Value.Float32(float32(0f))
+    case DoubleType => Value.Float64(float64(0d))
     case _: ReferenceType => nullValue
     case _ => Value.Void
 
@@ -577,7 +583,7 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
 
   private def newArray(at: ArrayType, elements: Seq[Value])(using site: Site): Value =
     val default = elements.reduceOption((a, b) => alternatives(Seq(() => a, () => b))).getOrElse(zero(at.componentType))
-    arrayOps.makeArray(site)(interp.arrayAlloc(site), default, at, int(elements.size))
+    interp.makeArrayOfLength(site)(interp.arrayAlloc(site), default, at, Some(elements.size))
 
   // invokes the inner handle of an adapter with arguments that have the types of the inner handle
   private def callInner(handle: Value, args: Seq[Value])(using Site, Fixed): Value =
@@ -670,8 +676,8 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
         val test = field(o, "$test")
         val arity = typeOfHandles(test).map(_.parametersCount).getOrElse(args.size)
         callInner(test, args.take(arity)) match
-          case Value.Int32(Topped.Actual(0)) => callInner(field(o, "$fallback"), args)
-          case Value.Int32(Topped.Actual(_)) => callInner(field(o, "$target"), args)
+          case Value.Int32(IntConst(0)) => callInner(field(o, "$fallback"), args)
+          case Value.Int32(IntConst(_)) => callInner(field(o, "$target"), args)
           case _ => alternatives(Seq(() => callInner(field(o, "$target"), args), () => callInner(field(o, "$fallback"), args)))
       case HandleKind.Permute =>
         // the indices of the reordering are summarized: a parameter of the target may be any argument of its kind
@@ -694,7 +700,7 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
             val stored = elements.arrays.toSeq.map(a => store.read(a.elements).getOrElse(topOf(a.arrayType.componentType)))
             (stored ++ Option.when(elements.unknown)(Value.ReferenceValue(topRef))).reduceOption((a, b) =>
               if categoryOf(a) == categoryOf(b) then alternatives(Seq(() => a, () => b)) else topOf(at.componentType)).getOrElse(topOf(at.componentType))
-        val lengthMayDiffer = elements.arrays.exists(_.length != Topped.Actual(count)) || elements.unknown
+        val lengthMayDiffer = elements.arrays.exists(a => !a.knownLength.contains(count)) || elements.unknown
         val target = field(o, "$target")
         val targetTypes = typeOfHandles(target).map(_.parameterTypes)
         def spread: Value =
@@ -851,16 +857,13 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
   // invokeWithArguments: invoke with the elements of the array (boxed, the result is boxed)
   override def methodHandleInvokeWithArguments(handle: Value, arguments: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val arr = ref(arguments)
-    val lengths = arr.arrays.toSeq.map(_.length)
+    val lengths = arr.arrays.toSeq.map(_.knownLength)
     Some(nonNull(handle): h =>
       val element = (arr.arrays.toSeq.map(a => store.read(a.elements).getOrElse(Value.ReferenceValue(topRef))) ++
         Option.when(arr.unknown)(Value.ReferenceValue(topRef))).reduceOption((a, b) => alternatives(Seq(() => a, () => b)))
         .getOrElse(Value.ReferenceValue(topRef))
       val arities: Seq[Option[Int]] =
-        (if arr.mayBeNull then Seq(Some(0)) else Seq()) ++ lengths.map:
-          case Topped.Actual(n) => Some(n)
-          case Topped.Top => None
-        ++ Option.when(arr.unknown)(None)
+        (if arr.mayBeNull then Seq(Some(0)) else Seq()) ++ lengths ++ Option.when(arr.unknown)(None)
       val known = arities.flatten.distinct
       val unknownArity = arities.exists(_.isEmpty)
       // with an unknown number of arguments: the arities of the types of the handles
@@ -950,8 +953,9 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
 
   override def methodHandlesInsertArguments(target: Value, pos: Value, values: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(target): (o, h) =>
-      (ints(pos), classArrayValues(values)) match
-        case (Some(p), Some(vs)) => insert(o, h, p, vs)
+      (classArrayValues(values), h.tpe) match
+        case (Some(vs), Some(t)) => eachInt(pos, 0 to t.parametersCount - vs.size, throwClass(IllegalArgument))(insert(o, h, _, vs))
+        case (Some(vs), None) if ints(pos).isDefined => insert(o, h, ints(pos).get, vs)
         case _ => unknownHandleOrFailure
 
   // the elements of an array of values of a known length (joined)
@@ -960,14 +964,17 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
   override def methodHandleAsSpreader(handle: Value, spreadArgPos: Option[Value], arrayType: Value, arrayLength: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(handle): (o, h) =>
       onClassOr(arrayType, unknownHandleOrFailure): at =>
-        (h.tpe, ints(arrayLength), at) match
-          case (Some(t), Some(n), at: ArrayType) =>
-            val pos = spreadArgPos.flatMap(ints).getOrElse(t.parametersCount - n)
-            if n < 0 || pos < 0 || pos + n > t.parametersCount then throwClass(IllegalArgument)
-            else
-              val d = descriptor(t.parameterTypes.patch(pos, Seq(at), n), t.returnType)
-              mayThrow(adapted(HandleKind.Spread(pos, n, at), Some(d))("$target" -> single(o)), IllegalArgument, WrongMethodType)
-          case (_, _, _: ArrayType) => unknownHandleOrFailure
+        (h.tpe, at) match
+          case (Some(t), at: ArrayType) => eachInt(arrayLength, 0 to t.parametersCount, throwClass(IllegalArgument)): n =>
+            def spread(pos: Int) =
+              if n < 0 || pos < 0 || pos + n > t.parametersCount then throwClass(IllegalArgument)
+              else
+                val d = descriptor(t.parameterTypes.patch(pos, Seq(at), n), t.returnType)
+                mayThrow(adapted(HandleKind.Spread(pos, n, at), Some(d))("$target" -> single(o)), IllegalArgument, WrongMethodType)
+            spreadArgPos match
+              case None => spread(t.parametersCount - n)
+              case Some(p) => eachInt(p, 0 to t.parametersCount - n, throwClass(IllegalArgument))(spread)
+          case (_, _: ArrayType) => unknownHandleOrFailure
           case _ => throwClass(IllegalArgument)
 
   override def methodHandleAsCollector(handle: Value, collectArgPos: Option[Value], arrayType: Value, arrayLength: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -997,7 +1004,7 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
   override def methodHandleWithVarargs(handle: Value, makeVarargs: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(handle): (o, h) =>
       makeVarargs match
-        case Value.Int32(Topped.Actual(b)) => withVarargs(o, h, b != 0)
+        case Value.Int32(IntConst(b)) => withVarargs(o, h, b != 0)
         case _ => alternatives(Seq(() => withVarargs(o, h, true), () => withVarargs(o, h, false)))
 
   // -------------------------------------------------------------------------------------------------------------
@@ -1024,12 +1031,14 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
   override def methodHandlesDropArguments(target: Value, pos: Value, valueTypes: Value, isList: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(target): (o, h) =>
       val types = if isList then None else classArray(valueTypes).map(_.map(classTypes))
-      (h.tpe, ints(pos), types) match
-        case (Some(t), Some(p), Some(ts)) if ts.forall(_.exists(_.size == 1)) =>
+      (h.tpe, types) match
+        case (Some(t), Some(ts)) if ts.forall(_.exists(_.size == 1)) => eachInt(pos, 0 to t.parametersCount, throwClass(IllegalArgument)): p =>
           val dropped = ts.map(_.get.head)
           if p < 0 || p > t.parametersCount || dropped.contains(VoidType) then throwClass(IllegalArgument)
           else adapted(HandleKind.Drop(p, dropped.size), Some(descriptor(t.parameterTypes.patch(p, dropped, 0), t.returnType)))("$target" -> single(o))
-        case (_, Some(p), Some(ts)) => mayThrow(adapted(HandleKind.Drop(p, ts.size), None)("$target" -> single(o)), IllegalArgument)
+        case (Some(t), Some(ts)) => eachInt(pos, 0 to t.parametersCount, throwClass(IllegalArgument))(p =>
+          mayThrow(adapted(HandleKind.Drop(p, ts.size), None)("$target" -> single(o)), IllegalArgument))
+        case (None, Some(ts)) if ints(pos).isDefined => mayThrow(adapted(HandleKind.Drop(ints(pos).get, ts.size), None)("$target" -> single(o)), IllegalArgument)
         case _ => unknownHandleOrFailure
   override def methodHandlesFilterReturnValue(target: Value, filter: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(target): (o, h) =>
@@ -1042,16 +1051,19 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
           case _ => mayThrow(adapted(HandleKind.FilterReturn, None)("$target" -> single(o), "$filter" -> f), IllegalArgument)
   override def methodHandlesFilterArguments(target: Value, pos: Value, filters: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(target): (o, h) =>
-      (h.tpe, ints(pos), classArray(filters)) match
-        case (Some(t), Some(p), Some(fs)) if p >= 0 && p + fs.size <= t.parametersCount =>
-          val joined = fs.headOption.getOrElse(nullValue)
-          // the types of the filtered parameters are the parameter types of the filters
-          val filterType = typeOfHandles(Value.ReferenceValue(ref(joined).copy(maybeNull = false)))
-          val params = t.parameterTypes.zipWithIndex.map: (pt, i) =>
-            if i >= p && i < p + fs.size then filterType.filter(_.parametersCount == 1).map(_.parameterType(0)).getOrElse(pt) else pt
-          mayThrow(adapted(HandleKind.FilterArgs(p, fs.size), Some(descriptor(params, t.returnType)))("$target" -> single(o), "$filters" -> joined), IllegalArgument)
-        case (Some(_), Some(_), Some(_)) => throwClass(IllegalArgument)
+      (h.tpe, classArray(filters)) match
+        case (Some(t), Some(fs)) => eachInt(pos, 0 to t.parametersCount - fs.size, throwClass(IllegalArgument))(p => filterArguments(o, t, p, fs))
         case _ => unknownHandleOrFailure
+
+  private def filterArguments(o: AbstractObject, t: MethodDescriptor, p: Int, fs: Seq[Value])(using Site): Value =
+    if p < 0 || p + fs.size > t.parametersCount then throwClass(IllegalArgument)
+    else
+      val joined = fs.headOption.getOrElse(nullValue)
+      // the types of the filtered parameters are the parameter types of the filters
+      val filterType = typeOfHandles(Value.ReferenceValue(ref(joined).copy(maybeNull = false)))
+      val params = t.parameterTypes.zipWithIndex.map: (pt, i) =>
+        if i >= p && i < p + fs.size then filterType.filter(_.parametersCount == 1).map(_.parameterType(0)).getOrElse(pt) else pt
+      mayThrow(adapted(HandleKind.FilterArgs(p, fs.size), Some(descriptor(params, t.returnType)))("$target" -> single(o), "$filters" -> joined), IllegalArgument)
   override def methodHandlesCatchException(target: Value, exType: Value, handler: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(target): (o, h) =>
       nonNull(handler): hd =>
@@ -1252,7 +1264,7 @@ class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: Const
         case Some(Site.ReflectiveMember(m)) =>
           val overridden = o.fields.get(FieldIdent(ClassType("java/lang/reflect/AccessibleObject"), "override", BooleanType))
             .map(a => store.read(a).getOrElse(topOf(BooleanType))) match
-              case Some(Value.Int32(Topped.Actual(b))) => Some(b != 0)
+              case Some(Value.Int32(IntConst(b))) => Some(b != 0)
               case Some(_) => None
               case None => Some(false)
           f(m, overridden)

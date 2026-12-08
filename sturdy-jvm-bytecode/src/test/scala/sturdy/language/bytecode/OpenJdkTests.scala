@@ -12,7 +12,6 @@ import sturdy.language.bytecode.abstractions.Site
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
-import sturdy.values.Topped
 
 import java.io.File
 import java.net.URL
@@ -206,7 +205,7 @@ object OpenJdkTests:
         given Site = Site.External
         try
           ConstantAnalysis.analyze(proj): interp =>
-            interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(Topped.Actual(run.args.size)), ClassType.String))
+            interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String))
             interp.invokeExternal(main)
           Outcome.Pass
         catch

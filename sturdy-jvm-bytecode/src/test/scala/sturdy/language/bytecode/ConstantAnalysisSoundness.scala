@@ -5,7 +5,7 @@ import sturdy.{IsSound, Soundness}
 import sturdy.language.bytecode.abstractions.{Addr, HandleKind, Site}
 import sturdy.language.bytecode.analyses.ConstantAnalysis
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
-import sturdy.values.Topped
+import sturdy.values.types.BaseType
 
 import scala.annotation.tailrec
 
@@ -15,7 +15,7 @@ object ConstantAnalysisSoundness {
   val CValue = ConcreteInterpreter.Value
   val AValue = ConstantAnalysis.Value
 
-  def inGamma[A](c: A, a: Topped[A], same: (A, A) => Boolean = (x: A, y: A) => x == y): Boolean =
+  def inGamma[A](c: A, a: BaseType[A], same: (A, A) => Boolean = (x: A, y: A) => x == y): Boolean =
     InstructionSoundness.inGamma(c, a, same)
 
   // whether the concrete value is in the concretization of the abstract value; the concrete interpreter instance is
@@ -61,6 +61,7 @@ object ConstantAnalysisSoundness {
   //   - the reflective object of a class member at Site.ReflectiveMember
   //   - the cached boxes of primitive values at Site.BoxedConstant, other boxes at Site.Box(call site of valueOf)
   //   - the service providers that ServiceLoader instantiates at Site.ServiceProvider (the class is compared above)
+  //   - the exceptions that the JVM and the models raise at Site.VMException (the class is compared above)
   private def describesObject(interp: ConcreteInterpreter.Instance, c: CValue, concreteSite: Site, abstractSite: Site): Boolean =
     abstractSite match
       case Site.StringLiteral(s) => s == interp.jdkModels.hostString(c)
@@ -70,6 +71,8 @@ object ConstantAnalysisSoundness {
       case Site.ReflectiveMember(m) => reflectedMember(interp, c).contains(m)
       case Site.BoxedConstant(bt, v) => boxedValue(interp, c, bt).contains(v)
       case Site.Box(_) => true
+      // the exceptions of a class that the JVM or the models raise (the class is compared above)
+      case Site.VMException(_) => true
       // the objects of the method handle model (ConstantMethodHandleModel)
       case Site.LookupObject(cls, modes) => lookupOf(interp, c).contains((cls, modes))
       case Site.MethodTypeObject(d) => methodTypeOf(interp, c).contains(d)

@@ -15,7 +15,10 @@ trait BytecodeOps[V, TypeRep]:
   val compareOps: OrderingOps[V, V]
   val eqOps: EqOps[V, V]
   val typeOps: TypeOps[V, TypeRep]
-  val sizeOps: SizeOps[V, V]
+  // whether a value is of a computational type of category 1 (32 bit) rather than 2 (long, double): a property of the
+  // kind of the value, which the stack instructions (pop2, dup2, ...) depend on, also in abstract interpreters whose
+  // booleans are not exact
+  val sizeOps: SizeOps[V, Boolean]
   val voidOps: UnitOps[V]
 
   val convert_i32_i8: ConvertIntByte[V, V]

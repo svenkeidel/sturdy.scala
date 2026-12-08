@@ -21,7 +21,8 @@ import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exc
 import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveMethod, selectMethodForInvocation}
 import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, MethodModels, ReflectionLookup, ThrowClass, given}
 import sturdy.language.bytecode.util.{ClassTypeValues, given}
-import sturdy.values.{Combine, Join, MaybeChanged, Topped, Widen, Widening, given}
+import sturdy.values.{Combine, Join, MaybeChanged, Widen, Widening, given}
+import sturdy.values.types.given
 import sturdy.values.booleans.given
 import sturdy.values.convert.given
 import sturdy.values.floating.given
@@ -37,7 +38,7 @@ import sturdy.util.Opts
 
 // Constant propagation analysis for JVM bytecode.
 //
-// Numeric values are abstracted by constants (Topped). References are abstracted by the set of abstract objects and
+// Numeric values are abstracted by the unit domains of their types (see abstractions.Numbers). References are abstracted by the set of abstract objects and
 // arrays they may point to, where abstract objects/arrays are identified by their allocation site, together with
 // flags that indicate whether the reference may be null and whether it may point to objects that are unknown to the
 // analysis (e.g., objects returned by library methods).
@@ -82,8 +83,13 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case _ => false
     override def toString: String = s"${cls.thisType.toJava}@${oid.addrs.mkString(",")}"
 
-  case class AbstractArray(aid: AddrSet, elements: AddrSet, arrayType: ArrayType, length: I32):
-    override def toString: String = s"${arrayType.toJava}[$length]@${aid.addrs.mkString(",")}"
+  // the length of an array is a unit value like all numbers (abstractions.Numbers). The abstract array keeps the length
+  // that is known when the array is allocated: the constant that the bytecode pushes right before the allocation, or
+  // the number of elements of an array that a model allocates. The models of reflection and method handles need it
+  // for the arrays of parameter types and of arguments.
+  case class AbstractArray(aid: AddrSet, elements: AddrSet, arrayType: ArrayType, knownLength: Option[Int]):
+    def length: I32 = topI32
+    override def toString: String = s"${arrayType.toJava}[${knownLength.getOrElse("?")}]@${aid.addrs.mkString(",")}"
 
   case class AbstractReference(objects: Set[AbstractObject], arrays: Set[AbstractArray], maybeNull: Boolean, unknown: Boolean):
     private val cachedHash: Int = MurmurHash3.productHash(this)
@@ -134,7 +140,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   // arrays with the same allocation site and type are merged, joining their lengths
   private def normalizeArrays(arrays: Set[AbstractArray]): Set[AbstractArray] =
     arrays.groupBy(a => (a.aid, a.elements, a.arrayType)).map { case ((aid, elements, arrayType), as) =>
-      val length = as.map(_.length).reduce((l1, l2) => if l1 == l2 then l1 else Topped.Top)
+      val length = as.map(_.knownLength).reduce((l1, l2) => if l1 == l2 then l1 else None)
       AbstractArray(aid, elements, arrayType, length)
     }.toSet
 
@@ -169,6 +175,13 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     if alternatives.isEmpty then throw IllegalStateException("no alternatives to join")
     mapJoin(alternatives, _())
 
+  // the alternatives of an operation on a reference, one for each value that the reference may point to. A reference
+  // that points to no value (e.g., the result of a cast that no object of the reference passes, on a path that a
+  // branch whose condition is not exact does not exclude) occurs only on infeasible paths: the result of the operation
+  // is then the given unknown value, which is sound.
+  private def onTargets[A](alternatives: Seq[() => A])(unknown: => A)(using WithJoin[A]): A =
+    if alternatives.isEmpty then unknown else joinAll(alternatives)
+
   // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object.
   // unknownCall: the effects on the arguments of a call of a method of an unknown object that is not summarized (as
   // the effects of a library method without a model, see ConstantAnalysis.Instance.libraryModel).
@@ -196,10 +209,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
           case Some(addr) => store.read(addr).getOrElse(topOf(field.fieldType))
           case None if trimmed(o.cls, field) => topOf(field.fieldType)
           case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
-      joinAll(reads ++
+      onTargets(reads ++
         Option.when(ref.unknown)(() => topOf(field.fieldType)) ++
         Option.when(ref.arrays.nonEmpty)(() => throwClass(site)(ClassTypeValues.LinkageError)) ++
-        Option.when(ref.mayBeNull)(() => npe(site)))
+        Option.when(ref.mayBeNull)(() => npe(site)))(topOf(field.fieldType))
 
     override def setField(context: FieldAccessContext)(ref: RefValue, identifier: FieldName, v: Value): JOption[WithJoin, Unit] =
       val (site, accessingClass) = context
@@ -209,11 +222,11 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
           case Some(addr) => store.write(addr, v)
           case None if trimmed(o.cls, field) => ()
           case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
-      joinAll(writes ++
+      onTargets(writes ++
         // writes to unknown objects are ignored
         Option.when(ref.unknown)(() => ()) ++
         Option.when(ref.arrays.nonEmpty)(() => throwClass(site)(ClassTypeValues.LinkageError)) ++
-        Option.when(ref.mayBeNull)(() => npe(site)))
+        Option.when(ref.mayBeNull)(() => npe(site)))(())
       JOptionA.Some(())
 
     override def invokeMethod(context: InvokeContext)(staticMethod: StaticMth, ref: RefValue, args: Seq[Value])(invoke: (RefValue, Method, Seq[Value]) => Value): Value =
@@ -235,19 +248,19 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         () =>
           val resolved = resolveMethod(staticMethod.copy(declaringClass = ClassType.Object), callingClass.thisType)(using throwClass(site))
           invoke(arrayRef(a), resolved, args)
-      joinAll(objectCalls ++ arrayCalls ++
+      onTargets(objectCalls ++ arrayCalls ++
         // methods of unknown objects are not analyzed, unless they are summarized library methods
         Option.when(ref.unknown)(() => libraryMethod(staticMethod) match
           case Some(mth) => invoke(topRef.copy(maybeNull = false), mth, args)
           case None => unknownCall(site, staticMethod, args)) ++
-        Option.when(ref.mayBeNull)(() => npe(site)))
+        Option.when(ref.mayBeNull)(() => npe(site)))(topOf(staticMethod.descriptor.returnType))
 
     override def makeNull(): RefValue = nullRef
 
     override def isNull(ref: RefValue): I32 =
-      if ref.isDefinitelyNull then Topped.Actual(1)
-      else if ref.isDefinitelyNonNull then Topped.Actual(0)
-      else Topped.Top
+      if ref.isDefinitelyNull then int32(1)
+      else if ref.isDefinitelyNonNull then int32(0)
+      else topI32
 
   class AbstractArrayOps(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ArrayOps[Addr, I32, Value, RefValue, ArrayType, ArrayOpContext, WithJoin]:
@@ -259,21 +272,46 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     // all elements of an array are summarized by a single address.
     // the number of dimensions distinguishes the arrays of a multianewarray instruction.
     override def makeArray(ctx: ArrayOpContext)(aid: Addr, defaultValue: => Value, arrayType: AType, arraySize: I32): RefValue =
+      makeArrayOfLength(ctx)(aid, defaultValue, arrayType, constantLength(ctx, arrayType))
+
+    def makeArrayOfLength(ctx: ArrayOpContext)(aid: Addr, defaultValue: => Value, arrayType: AType, length: Option[Int]): RefValue =
       val elements = alloc(Site.ArrayElementInitialization(ctx, arrayType.dimensions))
       store.write(elements, defaultValue)
-      arrayRef(AbstractArray(aid, elements, arrayType, arraySize))
+      arrayRef(AbstractArray(aid, elements, arrayType, length))
+
+    // the length of the arrays of a newarray or anewarray instruction whose length is pushed by the instruction right
+    // before it (iconst, bipush, sipush, ldc), unless another path joins between the two instructions
+    private def constantLength(site: Site, arrayType: AType): Option[Int] = site match
+      case Site.Instruction(m, pc) if m != null && m.body.isDefined =>
+        val code = m.body.get
+        code.instructions(pc) match
+          case _: org.opalj.br.instructions.NEWARRAY | _: org.opalj.br.instructions.ANEWARRAY if pc > 0 =>
+            val prev = code.pcOfPreviousInstruction(pc)
+            if prev < 0 || joinsAt(m, pc) then None
+            else code.instructions(prev) match
+              case c: org.opalj.br.instructions.LoadConstantInstruction[?] => c.value match
+                case i: Int => Some(i)
+                case _ => None
+              case _ => None
+          case _ => None
+      case _ => None
+
+    private val joins = scala.collection.mutable.Map[Method, org.opalj.collection.immutable.IntTrieSet]()
+    private def joinsAt(m: Method, pc: Int): Boolean =
+      joins.getOrElseUpdate(m, m.body.get.cfJoins).contains(pc) ||
+        m.body.get.exceptionHandlers.exists(_.handlerPC == pc)
 
     // whether the index is within the bounds of the array: Some(true/false) if known, None otherwise
     private def inBounds(a: AbstractArray, idx: I32): Option[Boolean] = (a.length, idx) match
-      case (Topped.Actual(length), Topped.Actual(i)) => Some(0 <= i && i < length)
-      case (_, Topped.Actual(i)) if i < 0 => Some(false)
+      case (_, IntConst(i)) if a.knownLength.isDefined => Some(0 <= i && i < a.knownLength.get)
+      case (_, IntConst(i)) if i < 0 => Some(false)
       case _ => None
 
     private def withArrays[A](ctx: ArrayOpContext, ref: RefValue)(onArray: AbstractArray => A)(onUnknown: => A)(using WithJoin[A]): A =
-      joinAll(ref.arrays.toSeq.map(a => () => onArray(a)) ++
+      onTargets(ref.arrays.toSeq.map(a => () => onArray(a)) ++
         Option.when(ref.unknown)(() => onUnknown) ++
         Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation at $ctx on object $ref")) ++
-        Option.when(ref.mayBeNull)(() => throwClass(ctx)(ClassType.NullPointerException)))
+        Option.when(ref.mayBeNull)(() => throwClass(ctx)(ClassType.NullPointerException)))(onUnknown)
 
     override def get(ctx: ArrayOpContext)(ref: RefValue, idx: I32): JOption[WithJoin, Value] =
       withArrays[JOptionA[Value]](ctx, ref) { a =>
@@ -418,20 +456,20 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       def strings(r: RefValue) = r.objects.exists(o => stringPattern(o).isDefined)
       val mayAliasComputed = (computed(r1) && strings(r2)) || (computed(r2) && strings(r1))
       // an interned string literal is a single object
-      if knownLiteral(r1).isDefined && knownLiteral(r1) == knownLiteral(r2) then Topped.Actual(true)
+      if knownLiteral(r1).isDefined && knownLiteral(r1) == knownLiteral(r2) then bool(true)
       // class objects are unique per type
-      else if knownClass(r1).isDefined && knownClass(r1) == knownClass(r2) then Topped.Actual(true)
-      else if r1.isDefinitelyNull && r2.isDefinitelyNull then Topped.Actual(true)
-      else if (r1.isDefinitelyNull && r2.isDefinitelyNonNull) || (r1.isDefinitelyNonNull && r2.isDefinitelyNull) then Topped.Actual(false)
+      else if knownClass(r1).isDefined && knownClass(r1) == knownClass(r2) then bool(true)
+      else if r1.isDefinitelyNull && r2.isDefinitelyNull then bool(true)
+      else if (r1.isDefinitelyNull && r2.isDefinitelyNonNull) || (r1.isDefinitelyNonNull && r2.isDefinitelyNull) then bool(false)
       else if !r1.unknown && !r2.unknown && !(r1.maybeNull && r2.maybeNull) && !mayAliasComputed &&
         r1.objects.map(_.oid).intersect(r2.objects.map(_.oid)).isEmpty &&
-        r1.arrays.map(_.aid).intersect(r2.arrays.map(_.aid)).isEmpty then Topped.Actual(false)
+        r1.arrays.map(_.aid).intersect(r2.arrays.map(_.aid)).isEmpty then bool(false)
       // abstract objects summarize several concrete objects, so even equal abstract objects may be different
-      else Topped.Top
+      else topBool
 
     override def neq(r1: RefValue, r2: RefValue): Bool = equ(r1, r2) match
-      case Topped.Actual(b) => Topped.Actual(!b)
-      case Topped.Top => Topped.Top
+      case BoolConst(b) => bool(!b)
+      case _ => topBool
 
   // The result of the analysis in rounds with a global heap: the instance of the final round (in which the heap did
   // not grow), the result of that round, and the number of rounds.
@@ -672,22 +710,30 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     private lazy val applicationPackages: Set[String] = project.allProjectClassFiles.iterator.map(_.thisType.packageName).toSet
     private val modelFields: Set[(String, String)] =
       Seq("Boolean", "Byte", "Character", "Short", "Integer", "Long", "Float", "Double").map(c => (s"java/lang/$c", "value")).toSet ++
-        Set(("java/lang/reflect/AccessibleObject", "override"), ("java/lang/reflect/InvocationTargetException", "target"),
+        Set(("java/lang/reflect/AccessibleObject", "override"),
           ("java/lang/invoke/CallSite", "target"), ("java/lang/Class", "simpleName"), ("java/lang/reflect/Proxy", "h"))
 
+    //
+    // Independently of the option, strings and the exceptions of library classes have no fields: the models describe
+    // strings by their allocation sites (Site.StringLiteral, Site.ComputedString), which give their contents, such that
+    // strings have no backing arrays. The fields of library exceptions (the message, the cause, the stack trace, the
+    // suppressed exceptions) are only accessed by library methods, which are not analyzed.
     def keepsField(field: Field): Boolean =
       val ct = field.classFile.thisType
-      !Opts.trimLibraryFields || !project.isLibraryType(ct) || field.isPublic || field.isProtected ||
-        (!field.isPrivate && applicationPackages.contains(ct.packageName)) || modelFields.contains((ct.fqn, field.name))
+      !withoutFields(ct) && (!Opts.trimLibraryFields || !project.isLibraryType(ct) || field.isPublic || field.isProtected ||
+        (!field.isPrivate && applicationPackages.contains(ct.packageName)) || modelFields.contains((ct.fqn, field.name)))
+
+    private def withoutFields(ct: ClassType): Boolean =
+      ct == ClassType.String || (project.isLibraryType(ct) && isSubtype(ct, ClassType.Throwable))
 
     private val trimmedCache = scala.collection.mutable.HashMap[(ClassFile, FieldIdent), Boolean]()
     private def trimmedField(cls: ClassFile, id: FieldIdent): Boolean =
-      Opts.trimLibraryFields && trimmedCache.getOrElseUpdate((cls, id),
+      trimmedCache.getOrElseUpdate((cls, id),
         project.isLibraryType(id.declaringClass) && isSubtype(cls.thisType, id.declaringClass) &&
           project.classFile(id.declaringClass).flatMap(_.findField(id.name, id.fieldType)).exists(f => !keepsField(f)))
 
     override def buildFieldSeq(fields: Seq[Field])(using site: Site): Seq[(Value, Site, FieldIdent)] =
-      super.buildFieldSeq(if Opts.trimLibraryFields then fields.filter(keepsField) else fields)
+      super.buildFieldSeq(fields.filter(keepsField))
 
     private def isSubtype(sub: ReferenceType, sup: ReferenceType): Boolean =
       project.classHierarchy.isSubtypeOf(sub, sup)
@@ -721,27 +767,6 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
           arrays = r.arrays.filter(a => isSubtype(a.arrayType, referenceType))))
       case v => v
 
-    given intSizeOps: SizeOps[I32, Bool] with
-      override def is32Bit(v: I32): Bool = Topped.Actual(true)
-
-    given floatSizeOps: SizeOps[F32, Bool] with
-      override def is32Bit(v: F32): Bool = Topped.Actual(true)
-
-    given longSizeOps: SizeOps[I64, Bool] with
-      override def is32Bit(v: I64): Bool = Topped.Actual(false)
-
-    given doubleSizeOps: SizeOps[F64, Bool] with
-      override def is32Bit(v: F64): Bool = Topped.Actual(false)
-
-    given refSizeOps: SizeOps[RefValue, Bool] with
-      override def is32Bit(v: RefValue): Bool = Topped.Actual(true)
-
-    // the remainder of the JVM (the result has the sign of the dividend), not the IEEE 754 remainder of sturdy-core
-    given ConcreteFloatOps: ConcreteFloatOps with
-      override def remainder(dividend: Float, divisor: Float): Float = dividend % divisor
-
-    given ConcreteDoubleOps: ConcreteDoubleOps with
-      override def remainder(dividend: Double, divisor: Double): Double = dividend % divisor
 
     override val bytecodeOps: BytecodeOps[Value, ReferenceType] = implicitly
 
@@ -752,8 +777,13 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val arrayOps: ArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin] =
       new LiftedArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using AbstractArrayOps(using arrayValAlloc, store, project, effectStack, this.throwClass, jvV, joinUnit)
+        using abstractArrayOps
       )
+    private lazy val abstractArrayOps = AbstractArrayOps(using arrayValAlloc, store, project, effectStack, this.throwClass, jvV, joinUnit)
+
+    // an array of a known length (allocated by the models)
+    def makeArrayOfLength(site: Site)(aid: Addr, defaultValue: => Value, arrayType: ArrayType, length: Option[Int]): Value =
+      Value.ReferenceValue(abstractArrayOps.makeArrayOfLength(site)(aid, defaultValue, arrayType, length))
 
     // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
@@ -830,14 +860,14 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     // the abstract value of a result of host evaluation
     private def hostValue(v: Any, ty: Type): Value = (v, ty) match
-      case (b: java.lang.Boolean, BooleanType) => Value.Int32(Topped.Actual(if b then 1 else 0))
-      case (c: java.lang.Character, CharType) => Value.Int32(Topped.Actual(c.toInt))
-      case (i: java.lang.Integer, IntegerType) => Value.Int32(Topped.Actual(i))
-      case (s: java.lang.Short, ShortType) => Value.Int32(Topped.Actual(s.toInt))
-      case (b: java.lang.Byte, ByteType) => Value.Int32(Topped.Actual(b.toInt))
-      case (l: java.lang.Long, LongType) => Value.Int64(Topped.Actual(l))
-      case (f: java.lang.Float, FloatType) => Value.Float32(Topped.Actual(f))
-      case (d: java.lang.Double, DoubleType) => Value.Float64(Topped.Actual(d))
+      case (b: java.lang.Boolean, BooleanType) => Value.Int32(int32(if b then 1 else 0))
+      case (c: java.lang.Character, CharType) => Value.Int32(int32(c.toInt))
+      case (i: java.lang.Integer, IntegerType) => Value.Int32(int32(i))
+      case (s: java.lang.Short, ShortType) => Value.Int32(int32(s.toInt))
+      case (b: java.lang.Byte, ByteType) => Value.Int32(int32(b.toInt))
+      case (l: java.lang.Long, LongType) => Value.Int64(int64(l))
+      case (f: java.lang.Float, FloatType) => Value.Float32(float32(f))
+      case (d: java.lang.Double, DoubleType) => Value.Float64(float64(d))
       case (null, _: ReferenceType) => Value.ReferenceValue(nullRef)
       // strings computed by the host are computed strings (the empty string may be the interned literal)
       case (s: String, _: ReferenceType) if s.nonEmpty => computedString(StringPattern.exactly(s))
@@ -890,10 +920,10 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         case Value.ReferenceValue(r) => Some(r)
         case _ => None
       def int(k: Int): Option[Int] = args(k + offset) match
-        case Value.Int32(Topped.Actual(i)) => Some(i)
+        case Value.Int32(IntConst(i)) => Some(i)
         case _ => None
       def long(k: Int): Option[Long] = args(k + offset) match
-        case Value.Int64(Topped.Actual(l)) => Some(l)
+        case Value.Int64(LongConst(l)) => Some(l)
         case _ => None
       def isNull(k: Int): Tri = ref(k) match
         case Some(r) if r.isDefinitelyNull => Tri.Must
@@ -902,10 +932,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       def string(k: Int): Option[String] = ref(k).flatMap(knownString)
       def length(k: Int): Option[Int] = ref(k).flatMap: r =>
         if !r.unknown && !r.maybeNull && r.objects.isEmpty && r.arrays.nonEmpty then
-          r.arrays.map(_.length) match
-            case lengths if lengths.size == 1 => lengths.head match
-              case Topped.Actual(l) => Some(l)
-              case Topped.Top => None
+          r.arrays.map(_.knownLength) match
+            case lengths if lengths.size == 1 => lengths.head
             case _ => None
         else knownString(r).map(_.length)
       def mayBeProgramObject(k: Int): Boolean = ref(k).exists: r =>
@@ -927,6 +955,14 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     // string literals are interned: the literals with the same content are allocated at the same site
     override def makeStringObj(value: String)(using site: Site): Value =
       createStringObj(value)(using Site.StringLiteral(value))
+
+    // strings have no fields and no backing arrays (keepsField): their site describes their content
+    override def createStringObj(value: String)(using site: Site): Value =
+      createObject(ClassType.String)
+
+    // the exceptions that the JVM and the models raise: one object per class, without fields (keepsField)
+    override def createThrowable(c: ClassType, message: Option[String])(using site: Site): Value =
+      createObject(c)(using Site.VMException(c))
 
     // static initializers of library classes are not analyzed
     override protected def requiresInitialization(classType: ClassType): Boolean =

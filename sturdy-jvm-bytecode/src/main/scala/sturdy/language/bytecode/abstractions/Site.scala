@@ -37,6 +37,9 @@ enum Site:
   // abstract interpreters: a method handle of the kind and the type (None if unknown) and whether it is a varargs
   // collector, allocated at the given site (Site.External for the handles of class members, which are shared)
   case MethodHandleObject(kind: HandleKind, tpe: Option[MethodDescriptor], varargs: Boolean, allocation: Site)
+  // abstract interpreters: the exceptions of the class that the JVM (e.g., a NullPointerException of a field access)
+  // or a model of a library method raises, one object per class
+  case VMException(cls: ClassType)
   // not created within the program
   case External
 
