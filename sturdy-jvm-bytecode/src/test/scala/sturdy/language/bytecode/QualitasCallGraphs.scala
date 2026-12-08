@@ -135,11 +135,21 @@ object QualitasCallGraphs:
     // diagnostics for the false negatives (all rounds): the instructions the analysis evaluated, and at invoke
     // instructions with a receiver what the analysis knows about it (see Receiver)
     val visited = mutable.HashMap[Method, mutable.BitSet]()
+    private val traceMethod = Option(System.getenv("CG_TRACE")).filter(_.nonEmpty).orNull
     val receivers = mutable.HashMap[(Method, Int), Receiver]()
 
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       if mth != null then
         visited.getOrElseUpdate(mth, mutable.BitSet()) += pc
+        if traceMethod != null && mth.toJava.contains(traceMethod) then
+          inst match
+            case g: org.opalj.br.instructions.GETFIELD => stack.peekN(1) match
+              case JOptionC.Some(Seq(ConstantAnalysis.Value.ReferenceValue(ref))) =>
+                for o <- ref.objects; (f, a) <- o.fields if f.name == g.name do
+                  System.err.println(s"TRACE-FIELD $pc ${o} $f -> $a = ${store.read(a).toString.take(400)}")
+              case _ => ()
+            case _ => ()
+          System.err.println(s"TRACE ${mth.toJava} $pc $inst stack=${stack.peekN(2) match { case JOptionC.Some(vs) => vs.map(_.toString.take(600)).mkString(" | "); case _ => stack.peekN(1) match { case JOptionC.Some(vs) => vs.map(_.toString.take(1500)).mkString; case _ => "?" } }}")
         inst match
           case i: MethodInvocationInstruction if !i.isInstanceOf[INVOKESTATIC] =>
             val r = receivers.getOrElseUpdate((mth, pc), Receiver(s"${i.declaringClass.toJava}.${i.name}${i.methodDescriptor.toJVMDescriptor}"))

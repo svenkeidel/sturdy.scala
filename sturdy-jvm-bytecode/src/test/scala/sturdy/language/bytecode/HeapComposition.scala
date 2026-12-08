@@ -85,7 +85,7 @@ object HeapComposition:
 
       val w = PrintWriter(File(out, s"$p.heap.tsv"))
       try
-        w.println("addr\tsite\tdeclClass\tdeclLib\tfield\tfieldType\tvalue\treads\tfirstRound\tfinalRound\tchanges\tobjects\tarrays\tunknown\tnull\tobjClasses")
+        w.println("addr\tsite\tdeclClass\tdeclLib\tfield\tfieldType\tvalue\treads\tfirstRound\tfinalRound\tchanges\tobjects\tarrays\tunknown\tnull\tobjClasses\taddr")
         for (a, v) <- heap do
           val (kind, site, decl, field, ftype) = a match
             case Addr.Field(s, id) => ("Field", siteCategory(proj, s), id.declaringClass, id.name, id.fieldType.toJava)
@@ -100,7 +100,7 @@ object HeapComposition:
             case _ => (0, 0, false, false, "")
           w.println(Seq(kind, site, Option(decl).map(_.toJava).getOrElse(""), Option(decl).map(isLib(proj, _)).getOrElse(""),
             field, ftype, valueKind(v), interp.reads.getOrElse(a, 0L), firstRound(a), lastChange(a), changes(a),
-            no, na, unk, nul, classes).mkString("\t"))
+            no, na, unk, nul, classes, a.toString.take(400).replace('\t', ' ').replace('\n', ' ')).mkString("\t"))
       finally w.close()
 
       // the abstract objects that the values of the heap point to
@@ -135,6 +135,18 @@ object HeapComposition:
         for (caller, pc, callee, abs) <- edges.toSeq.map(e => (show(e._1), e._2, show(e._3), e._3.isAbstract)).distinct.sorted do
           ew.println(s"$caller\t$pc\t$callee\t${if abs then "abstract" else ""}")
       finally ew.close()
+      // the edges of all rounds (diagnostics for the edges of the final round)
+      val aw = PrintWriter(File(out, s"$p.alledges.tsv"))
+      try
+        for (caller, pc, callee, abs) <- interp.allEdges.toSeq.map(e => (show(e._1), e._2, show(e._3), e._3.isAbstract)).distinct.sorted do
+          aw.println(s"$caller\t$pc\t$callee\t${if abs then "abstract" else ""}")
+      finally aw.close()
+      // what the invoke instructions saw as receivers (all rounds)
+      val vw = PrintWriter(File(out, s"$p.receivers.tsv"))
+      try
+        for ((m, pc), r) <- interp.receivers.toSeq.sortBy((k, _) => (show(k._1), k._2)) do
+          vw.println(Seq(show(m), pc, r.declared, r.unknown, r.maybeNull, r.onlyNull, r.objects, r.views).mkString("\t"))
+      finally vw.close()
       val mw = PrintWriter(File(out, s"$p.meta.tsv"))
       try
         mw.println(s"status\t$status")

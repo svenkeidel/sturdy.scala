@@ -2112,4 +2112,40 @@ public class JDKModelTargets {
         try { map.put("c", new Item(5)); } catch (UnsupportedOperationException e) { r += 1000; }
         return r;
     }
+
+    static final class Two<A, B> {
+        final A first; final B second;
+        Two(A a, B b) { first = a; second = b; }
+        static <A, B> Two<A, B> of(A a, B b) { return new Two<>(a, b); }
+    }
+
+    // two lists in a pair of the program, as jgrapht's TwoLayeredBipartiteLayout2D.computePartitions
+    public static int listsInPair() {
+        List<Item> left = new ArrayList<>();
+        List<Item> right = new ArrayList<>();
+        Set<Item> part = new HashSet<>(List.of(new Item(1), new Item(2)));
+        left.addAll(part);
+        right.addAll(Set.of(new Item(5)));
+        left.sort(Comparator.naturalOrder());
+        right.sort(Comparator.naturalOrder());
+        Two<List<Item>, List<Item>> p = Two.of(left, right);
+        return p.first.get(0).value() + (p.second.isEmpty() ? 100 : p.second.get(0).value() * 10);
+    }
+
+    // the minimum and maximum of an unmodifiable view of the key set of a map, as jgrapht's vertexSet
+    public static int minMaxOfKeySetView() {
+        Map<Integer, Item> vertices = new LinkedHashMap<>();
+        vertices.put(3, new Item(3));
+        vertices.put(1, new Item(1));
+        vertices.put(7, new Item(7));
+        Set<Integer> view = java.util.Collections.unmodifiableSet(vertices.keySet());
+        Integer min = java.util.Collections.min(view);
+        Integer max = java.util.Collections.max(view);
+        return min * 10 + max + vertices.get(min).value() * 100;
+    }
+
+    public static int minMaxOfSet() {
+        Set<Item> items = new HashSet<>(List.of(new Item(4), new Item(2)));
+        return java.util.Collections.min(items).value() * 10 + java.util.Collections.max(items).value();
+    }
 }

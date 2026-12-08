@@ -369,16 +369,21 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   private def isProgramObject(o: AbstractObject): Boolean = !project.isLibraryType(o.cls.thisType)
 
   // calls the method on the objects of the program that the receiver may be (the methods of library objects are
-  // library methods, which are not analyzed). The result is ignored, the exceptions are propagated.
+  // library methods, which are not analyzed). The result is ignored, the exceptions are propagated. If the receiver
+  // may also be a library object or an unknown object, the call of a method of the program may not happen at all: the
+  // computation also continues without it (otherwise a call that only throws, e.g., compareTo on an object of the
+  // program that is not Comparable, would cut off the computation for the library objects, e.g., the Integers of a
+  // collection whose summarized elements are of several classes).
   private def callBack(receiver: Value, declaringClass: ClassType, name: String, descriptor: String, args: Seq[Value],
                        invokeType: InvokeType = InvokeType.Virtual)(using site: Site, fixed: Fixed): Unit = receiver match
     case Value.ReferenceValue(r) =>
       val objects = r.objects.filter(isProgramObject)
       if objects.nonEmpty then
         val callingClass = project.classFile(ClassType.Object).get
-        objectOps.invokeMethod(site, invokeType, callingClass)(
+        def call(): Unit = objectOps.invokeMethod(site, invokeType, callingClass)(
           StaticMethodDeclaration(declaringClass, name, MethodDescriptor(descriptor)),
           Value.ReferenceValue(AbstractReference(objects, Set(), false, false)), args)(interp.invokeWrapper)
+        if r.unknown || objects.size < r.objects.size then maybe(call()) else call()
     case _ => ()
 
   // calls the method on the receiver (dispatching as an invoke instruction of the library) and returns its result
@@ -1312,7 +1317,8 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
     Some(nonNull(list)(_ => mayThrow(void, UnsupportedOperationException)))
   private def extremum(c: Value)(using Site, Fixed): Option[Value] =
     Some(nonNull(c): c =>
-      read(c, Slot.Elements).foreach(e => callBack(e, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(e), InvokeType.Interface))
+      // the elements are not compared if the collection has a single element
+      read(c, Slot.Elements).foreach(e => maybe(callBack(e, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(e), InvokeType.Interface)))
       element(c, Slot.Elements, NoSuchElementException, ClassType.ClassCastException))
   override def collectionsMax(c: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c)
   override def collectionsMin(c: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c)

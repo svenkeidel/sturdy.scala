@@ -27,7 +27,8 @@ import java.net.URL
 //   site Site.ReflectiveMember(member). Its `override` flag (setAccessible) is a field of the abstract object.
 // - the boxes of the primitive values that are cached by valueOf (Integer.valueOf(1), Boolean.valueOf(true), ...) are
 //   allocated at the site Site.BoxedConstant(type, value), other boxes at the site Site.Box(site of the valueOf call).
-//   The boxes of unknown values of cached types may be cached objects and are therefore unknown objects. Only these
+//   The boxes of unknown values are allocated at Site.Box as well, although they may be cached objects (the analysis
+//   does not decide reference comparisons of boxes). Only these
 //   boxes are unboxed precisely: the fields of objects allocated by `new Integer(...)` are not initialized by the
 //   analysis, since it does not analyze the constructors of the JDK.
 //
@@ -175,18 +176,16 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
   // the box of a primitive value (valueOf)
   def box(t: Type, v: Value)(using site: Site): Value = t match
     case bt: BaseType =>
-      val boxSite = (bt, constant(v)) match
-        case (FloatType | DoubleType, _) => Some(Site.Box(site))
-        case (_, Some(c: Int)) => Some(if isCached(bt, c) then Site.BoxedConstant(bt, c) else Site.Box(site))
-        case (_, Some(c: Long)) => Some(if isCached(bt, c) then Site.BoxedConstant(bt, c) else Site.Box(site))
-        case _ => None
-      boxSite match
-        case Some(s) =>
-          val wrapper = wrapperTypes(bt)
-          val field = FieldIdent(wrapper, "value", bt)
-          objectOps.makeObject(objAlloc(s), project.classFile(wrapper).get, Seq((v, Site.FieldInitialization(s, field), field)))
-        // the box of an unknown value may be a cached object
-        case None => unknownObject
+      // the box of an unknown value (the numbers are unit values, abstractions.Numbers) is allocated at the call site,
+      // although it may be a cached object: reference comparisons of boxes are not decided (the results of comparisons
+      // are unit values as well), and its class is the final wrapper class
+      val s = (bt, constant(v)) match
+        case (_, Some(c: Int)) if isCached(bt, c) => Site.BoxedConstant(bt, c)
+        case (_, Some(c: Long)) if isCached(bt, c) => Site.BoxedConstant(bt, c)
+        case _ => Site.Box(site)
+      val wrapper = wrapperTypes(bt)
+      val field = FieldIdent(wrapper, "value", bt)
+      objectOps.makeObject(objAlloc(s), project.classFile(wrapper).get, Seq((v, Site.FieldInitialization(s, field), field)))
     case VoidType => nullValue
     case _ => v
 
