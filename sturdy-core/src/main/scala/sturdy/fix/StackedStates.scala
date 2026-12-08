@@ -287,7 +287,6 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
                 return recurrent(activeFrame, info)
               case _ =>
                 Profiler.addData("fix_restart", 1)(_ + 1)
-                if (StackedStatesDiag.enabled) StackedStatesDiag.restart(dom, stackHeight - activeHeight, activeHeight)
                 if (Fixpoint.DEBUG)
                   println(s"${stackHeightIndent}RESTART $activeFrame WITH $joined")
                 inStateWidening.pop(dom, in)
@@ -540,16 +539,3 @@ class ContextualInStateWidening[Ctx, Dom, In, Codom](contextual: Contextual[Ctx,
           case Nil => throw new IllegalStateException()
           case _::Nil => contexts -= ((dom, ctx))
           case _ => ce.in = ce.in.tail
-// diagnostics of restarts (Opts.restartFrames), enabled with the environment variable STURDY_RESTART_DIAG: per
-// restarted node, the number of restarts, the frames abandoned above it, and the stack heights of its active frame
-object StackedStatesDiag:
-  val enabled: Boolean = sys.env.contains("STURDY_RESTART_DIAG")
-  final class Stat(var restarts: Long = 0, var abandoned: Long = 0, var minHeight: Int = Int.MaxValue, var maxHeight: Int = 0)
-  val stats: mutable.HashMap[Any, Stat] = mutable.HashMap()
-  def restart(dom: Any, abandoned: Int, height: Int): Unit = synchronized {
-    val st = stats.getOrElseUpdate(dom, Stat())
-    st.restarts += 1
-    st.abandoned += abandoned
-    st.minHeight = math.min(st.minHeight, height)
-    st.maxHeight = math.max(st.maxHeight, height)
-  }
