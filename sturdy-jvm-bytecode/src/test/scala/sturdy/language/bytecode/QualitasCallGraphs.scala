@@ -277,6 +277,17 @@ object QualitasCallGraphs:
           ew.println("# stack samples")
           stackSamples.foreach(ew.println)
         finally ew.close()
+        if sturdy.fix.StackedStatesDiag.enabled then
+          val rw = PrintWriter(File(out, s"$p.restarts.tsv"))
+          try
+            rw.println("restarts\tabandoned\tminHeight\tmaxHeight\tnode")
+            sturdy.fix.StackedStatesDiag.stats.toSeq.sortBy(-_._2.abandoned).foreach { (dom, st) =>
+              val d = dom match
+                case FixIn.Jump(pc, m) => s"${show(m)} @$pc"
+                case d => d.toString
+              rw.println(s"${st.restarts}\t${st.abandoned}\t${st.minHeight}\t${st.maxHeight}\t$d")
+            }
+          finally rw.close()
         (status, millis, interp.map(_.outcome).getOrElse(""), edges, visited, receivers)
       println(s"[$p] $status after $millis ms: $outcome")
       val w = PrintWriter(File(out, s"$p.edges.tsv"))
