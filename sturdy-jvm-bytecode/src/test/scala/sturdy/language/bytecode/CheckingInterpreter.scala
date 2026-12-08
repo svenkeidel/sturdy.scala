@@ -20,7 +20,7 @@ import scala.collection.mutable
 // described by the abstract state that a RecordingAnalysis recorded for the instruction:
 //   - the analysis reached the instruction,
 //   - the operand stacks have the same height and every concrete operand and local variable is in the concretization
-//     of the abstract one (ConstantAnalysisSoundness.valueSoundness).
+//     of the abstract one (AbstractInterpreterSoundness.valueSoundness).
 // The violations are collected per instruction and kind; violations under callbacks (while a library method is on the
 // concrete call stack) are marked. Used by the soundness tests (NjrSoundnessTest, JDKModelsTest).
 
@@ -46,7 +46,7 @@ case class Violation(kind: ViolationKind, method: String, pc: Int, instruction: 
     case ViolationKind.Outcome => "outcome"
 
 class CheckingInterpreter(proj: Project[URL], analysis: RecordingAnalysis) extends ConcreteInterpreter.Instance(proj, Map()):
-  private given Soundness[CValue, AValue] = ConstantAnalysisSoundness.valueSoundness(using this)
+  private given Soundness[CValue, AValue] = AbstractInterpreterSoundness.valueSoundness(using this)
   // the number of library methods on the call stack
   private var libraryFrames = 0
   // the number of calls of application methods by library methods

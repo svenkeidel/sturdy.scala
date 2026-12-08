@@ -33,7 +33,7 @@ import java.net.URL
 //   analysis, since it does not analyze the constructors of the JDK.
 //
 // The names of classes and members are the contents of strings (string literals and computed strings, see
-// ConstantJDKModels). A name that is known exactly is looked up exactly. A name that is only known by a prefix/suffix
+// AbstractJDKModels). A name that is known exactly is looked up exactly. A name that is only known by a prefix/suffix
 // pattern (e.g., `Class.forName("com.example.plugins." + name)`) resolves to every class of the project, or every
 // member of the class, whose name the pattern describes, or fails (ClassNotFoundException, NoSuchMethodException,
 // NoSuchFieldException) for a name of no class or member. A pattern of a class name that describes more than
@@ -49,7 +49,7 @@ import java.net.URL
 // Operations on reflective objects that are unknown to the analysis (e.g., a Method returned by a library method or a
 // class loaded by an unknown name) return an unknown value and may throw any exception. As for other library methods,
 // their side effects on the analyzed program (e.g., the invoked method or static initializer) are not analyzed.
-class ConstantReflectionModel(interp: AbstractInterpreter.Instance) extends ReflectionModels[AbstractInterpreter.Value](interp.project):
+class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends ReflectionModels[AbstractInterpreter.Value](interp.project):
   import AbstractInterpreter.*
   import interp.{arrayOps, catchThrown, createArray, createObject, createThrowable, ensureInitialization, makeStringObj, objAlloc, objectOps, project, readStaticField, store, throwClassWithMessage, throwValue, writeStaticField}
 

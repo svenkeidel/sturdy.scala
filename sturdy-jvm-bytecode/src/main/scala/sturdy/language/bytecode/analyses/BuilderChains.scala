@@ -5,7 +5,7 @@ import org.opalj.br.instructions.*
 
 import scala.collection.concurrent.TrieMap
 
-// The appends to string builders whose receiver is the only reference to the builder (see ConstantJDKModels): the
+// The appends to string builders whose receiver is the only reference to the builder (see AbstractJDKModels): the
 // builder was allocated in the same basic block (`new StringBuilder(...)`, whose copy on the operand stack only
 // served as the receiver of the constructor) and the reference was only passed along the operand stack from one
 // append to the next, i.e., it was not stored, duplicated, passed to another method or kept across a jump. This is the

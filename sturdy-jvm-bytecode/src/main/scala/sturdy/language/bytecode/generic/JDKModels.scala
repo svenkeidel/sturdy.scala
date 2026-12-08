@@ -8,7 +8,7 @@ import java.net.URL
 import scala.collection.mutable
 
 // The interface of the models of JDK methods, shared by the concrete interpreter (ConcreteJDKModels) and the constant
-// analysis (analyses.ConstantJDKModels), in the style of "Compositional Soundness Proofs of Abstract Interpreters"
+// analysis (analyses.AbstractJDKModels), in the style of "Compositional Soundness Proofs of Abstract Interpreters"
 // (Keidel, Poulsen, Erdweg, ICFP 2018): the interface has one operation for each modeled JDK method, and both model
 // classes implement the operations on their values. The dispatch from a method to its operation (invoke) is shared,
 // so the soundness of the models decomposes into one soundness lemma per operation: the operation of the analysis
@@ -126,7 +126,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
 
   // the methods of String that compute strings or inspect their content, and String.valueOf. The concrete
   // interpreter executes their bytecode; the constant analysis computes the prefix/suffix patterns of the strings
-  // (analyses.ConstantJDKModels).
+  // (analyses.AbstractJDKModels).
   def stringConcat(s: V, other: V)(using Site, Fixed): Option[V] = None
   def stringSubstring(s: V, begin: V)(using Site, Fixed): Option[V] = None
   def stringSubstring(s: V, begin: V, end: V)(using Site, Fixed): Option[V] = None

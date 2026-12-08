@@ -70,7 +70,7 @@ import java.net.URL
 // The concrete interpreter executes the bytecode of the JDK for most of these methods; it models their native methods
 // (Object.clone, Reference.get0/refersTo0/clear0) in ConcreteJDKModels. JDKModelsTest tests the soundness of each
 // model against the concrete interpreter, and the concrete interpreter against the JVM.
-class ConstantJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[AbstractInterpreter.Value](interp.project):
+class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[AbstractInterpreter.Value](interp.project):
   import AbstractInterpreter.*
   import interp.{arrayAlloc, arrayOps, objAlloc, objectOps, project, store}
 
@@ -915,7 +915,7 @@ class ConstantJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // the operations of the interface (generic.JDKModels). Operations on views that are not modeled: the result is
   // unknown, the method is not analyzed
-  // a lookup of the caller with full privileges (see ConstantMethodHandleModel)
+  // a lookup of the caller with full privileges (see AbstractMethodHandleModel)
   override def methodHandlesLookup()(using site: Site, fixed: Fixed): Option[Value] =
     val caller = site match
       case Site.Instruction(m, _) => m.classFile.thisType

@@ -3,7 +3,7 @@ package sturdy.language.bytecode.programs;
 import java.util.*;
 
 // Targets of JDKModelsTest: every public static method without parameters tests the model of one library method
-// (analyses.ConstantJDKModels). The methods store objects of the program (Item) in a library data structure, get them back
+// (analyses.AbstractJDKModels). The methods store objects of the program (Item) in a library data structure, get them back
 // and call a method of the program on them, whose result they return.
 public class JDKModelTargets {
     static final class Item implements Comparable<Item>, Cloneable {
@@ -1939,7 +1939,7 @@ public class JDKModelTargets {
     }
 
     // Proxy.getProxyClass: the proxy class has a constructor that takes the invocation handler. The analysis does not
-    // track proxy classes (their instances are unknown objects, see ConstantReflectionModel), so the methods of the
+    // track proxy classes (their instances are unknown objects, see AbstractReflectionModel), so the methods of the
     // instance are not called here (the proxies target calls the methods of proxies)
     @SuppressWarnings("deprecation")
     public static int proxyClass() throws ReflectiveOperationException {

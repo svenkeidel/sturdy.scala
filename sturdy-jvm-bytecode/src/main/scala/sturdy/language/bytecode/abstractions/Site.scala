@@ -10,11 +10,11 @@ enum Site:
   case StaticInitialization(ident: FieldIdent)
   // string literals are interned (JLS §3.10.5): all literals with the same content are the same object
   case StringLiteral(value: String)
-  // abstract interpreters: the strings that a model of a library method (analyses.ConstantJDKModels) computes and that
+  // abstract interpreters: the strings that a model of a library method (analyses.AbstractJDKModels) computes and that
   // the pattern describes (they are not interned). All computed strings of a reference are joined into one object.
   case ComputedString(pattern: StringPattern)
   // abstract interpreters: the content of a string builder allocated at the builder site, as seen through the
-  // reference that the append at the call site returned (see analyses.ConstantJDKModels)
+  // reference that the append at the call site returned (see analyses.AbstractJDKModels)
   case BuilderVersion(builder: Site, call: Site)
   // abstract interpreters: the unique java.lang.Class object of a type
   case ClassObject(t: Type)
@@ -24,12 +24,12 @@ enum Site:
   case BoxedConstant(t: BaseType, value: Long)
   // abstract interpreters: a box of a primitive value that is not cached, allocated at the given site
   case Box(allocation: Site)
-  // abstract interpreters: an object that a model of a library method (analyses.ConstantJDKModels) returns and that
+  // abstract interpreters: an object that a model of a library method (analyses.AbstractJDKModels) returns and that
   // gives access to the contents of a collection, map or array, allocated at the call site
   case LibraryView(kind: ViewKind, allocation: Site)
   // abstract interpreters: the instances of a service provider class that ServiceLoader creates
   case ServiceProvider(cls: org.opalj.br.ClassType)
-  // abstract interpreters (analyses.ConstantMethodHandleModel): the unique java.lang.invoke.MethodType object of a
+  // abstract interpreters (analyses.AbstractMethodHandleModel): the unique java.lang.invoke.MethodType object of a
   // method type (MethodType interns its instances)
   case MethodTypeObject(descriptor: MethodDescriptor)
   // abstract interpreters: a lookup (MethodHandles.Lookup) of the lookup class with the access modes
@@ -43,7 +43,7 @@ enum Site:
   // not created within the program
   case External
 
-// the kinds of method handles allocated at Site.MethodHandleObject (see analyses.ConstantMethodHandleModel); the
+// the kinds of method handles allocated at Site.MethodHandleObject (see analyses.AbstractMethodHandleModel); the
 // handles that a handle adapts and the values that it binds are stored at synthetic fields of the handle
 enum HandleKind:
   // a direct handle of a method or constructor (Lookup.find*, unreflect*)
@@ -94,8 +94,8 @@ enum ViewKind:
   case Entry
   // a collection with its own contents (e.g., Collections.singletonList)
   case Owned
-  // a proxy (java.lang.reflect.Proxy, see analyses.ConstantReflectionModel)
+  // a proxy (java.lang.reflect.Proxy, see analyses.AbstractReflectionModel)
   case Proxy
-  // an instance of a functional interface created by LambdaMetafactory (see analyses.ConstantMethodHandleModel),
+  // an instance of a functional interface created by LambdaMetafactory (see analyses.AbstractMethodHandleModel),
   // whose interface method (name and erased descriptor) calls the implementation handle
   case Lambda(name: String, descriptor: MethodDescriptor)

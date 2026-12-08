@@ -13,7 +13,7 @@ import sturdy.language.bytecode.generic.{FileSystemModels, MethodModels}
 // UnixFileAttributes) and off-heap memory, which the analysis does not track. The analysis neither reads nor writes
 // files of the host, so it does not depend on the root directory of the concrete interpreter (ConcreteFileSystemRoot),
 // and the system properties of the paths (user.dir, java.io.tmpdir, ...) are unknown.
-class ConstantFileSystemModel(interp: AbstractInterpreter.Instance) extends FileSystemModels[AbstractInterpreter.Value](interp.project):
+class AbstractFileSystemModel(interp: AbstractInterpreter.Instance) extends FileSystemModels[AbstractInterpreter.Value](interp.project):
   import AbstractInterpreter.*
   import interp.store
 

@@ -9,7 +9,7 @@ import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.values.types.BaseType
 
-object ConstantAnalysisRunner:
+object AbstractInterpreterRunner:
   def targetMethods: Seq[Method] =
     project.classFile(ClassType(s"$packageName/AnalysisTargets")).get.methods
       .filter(m => m.isPublic && m.isStatic && m.parameterTypes.isEmpty && !m.returnType.isVoidType)
@@ -35,8 +35,8 @@ object ConstantAnalysisRunner:
       case (ConcreteInterpreter.Value.Float64(d), AbstractInterpreter.Value.Float64(t)) => topped(d, t)
       case _ => false
 
-class ConstantAnalysisTest extends AnyFunSuite:
-  import ConstantAnalysisRunner.*
+class AbstractInterpreterTest extends AnyFunSuite:
+  import AbstractInterpreterRunner.*
 
   for m <- targetMethods; global <- Seq(false, true) do
     test(s"constant analysis is sound for ${m.name}${suffix(global)}"):
@@ -45,7 +45,7 @@ class ConstantAnalysisTest extends AnyFunSuite:
       info(s"concrete: $concrete, abstract: $abstractResult")
       assert(isSound(concrete, abstractResult), s"abstract result $abstractResult does not contain concrete result $concrete")
 
-class ConstantAnalysisProgramsTest extends AnyFunSuite:
+class AbstractInterpreterProgramsTest extends AnyFunSuite:
   // time budget per program. the analysis explores paths separately until they reach a common jump target,
   // so programs with many branches in long methods may exceed it (see REAL_PROGRAMS.md)
   val timeoutSeconds = 60
@@ -80,7 +80,7 @@ class ConstantAnalysisProgramsTest extends AnyFunSuite:
 // the constant analysis with summaries of library methods (LibrarySummaries): the results must be sound (the numbers
 // are unit values, abstractions.Numbers, so the results of the methods whose name ends with "Precise" are not exact)
 class LibrarySummariesTest extends AnyFunSuite:
-  import ConstantAnalysisRunner.*
+  import AbstractInterpreterRunner.*
 
   val targets: Seq[Method] =
     project.classFile(ClassType(s"$packageName/LibraryExceptionTargets")).get.methods
@@ -96,7 +96,7 @@ class LibrarySummariesTest extends AnyFunSuite:
 // the constant analysis with the models of the reflection API and of boxing (analyses.ReflectionModel): the results
 // must be sound (the numbers are unit values, abstractions.Numbers, so the results are not exact)
 class ReflectionAnalysisTest extends AnyFunSuite:
-  import ConstantAnalysisRunner.*
+  import AbstractInterpreterRunner.*
 
   val targets: Seq[Method] =
     project.classFile(ClassType(s"$packageName/ReflectionTargets")).get.methods

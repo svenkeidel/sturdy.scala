@@ -9,7 +9,7 @@ import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 
-// Soundness tests of the models of library methods of the constant analysis (analyses.ConstantJDKModels, the
+// Soundness tests of the models of library methods of the constant analysis (analyses.AbstractJDKModels, the
 // abstract instance of the interface generic.JDKModels), one test per model: the soundness lemmas of the operations
 // of the interface (the operation of the analysis approximates the one of the concrete interpreter). The targets are the public static methods of programs/JDKModelTargets.java; each stores objects of the
 // program in a library data structure, gets them back and calls a method of the program on them.
@@ -63,7 +63,7 @@ class JDKModelsTest extends AnyFunSuite:
         abstractResult match
           case None => fail(s"the concrete interpreter returns $concrete, but the analysis determines that the method never returns")
           case Some(r) =>
-            val sound = ConstantAnalysisSoundness.valueSoundness(using interp).isSound(concrete, r)
+            val sound = AbstractInterpreterSoundness.valueSoundness(using interp).isSound(concrete, r)
             assert(sound.isSound, s"the concrete interpreter returns $concrete, the analysis $r: $sound")
         info(s"concrete: $concrete, abstract: $abstractResult")
 
@@ -85,8 +85,8 @@ class JDKModelsTest extends AnyFunSuite:
       "java/lang/Class.forName0(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
       "jdk/internal/misc/Unsafe.knownObjectFieldOffset0(Ljava/lang/Class;Ljava/lang/String;)J")
     // the analysis models methods of java.lang.invoke whose bytecode the concrete interpreter executes
-    val analysisMethodHandles = sturdy.language.bytecode.analyses.ConstantMethodHandleModel(RecordingAnalysis(project, globalHeap = false), null, null)
-    for (name, i) <- interfaces :+ ("ConstantMethodHandleModel" -> analysisMethodHandles) do
+    val analysisMethodHandles = sturdy.language.bytecode.analyses.AbstractMethodHandleModel(RecordingAnalysis(project, globalHeap = false), null, null)
+    for (name, i) <- interfaces :+ ("AbstractMethodHandleModel" -> analysisMethodHandles) do
       val missing = i.modeledMethods.filterNot(k => exists(k) || versionSpecific.contains(k))
       assert(missing.isEmpty, s"$name has operations for methods that are not in the JDK: ${missing.toSeq.sorted.mkString(", ")}")
 

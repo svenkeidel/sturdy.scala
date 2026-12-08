@@ -11,10 +11,10 @@ code were problematic.
 * `RealProgramsConcreteTest` runs every program on the real JVM (`java` of the JDK that runs the tests) and with the
   `ConcreteInterpreter`, and compares the printed output **character by character**. The JDK class library is not
   stubbed: the interpreter executes the bytecode of the JDK 21 classes (`java.util.HashMap`, streams, `StringBuilder`, ...).
-* `ConstantAnalysisTest` analyzes 35 methods of `AnalysisTargets.java` with the constant analysis. For each method it
+* `AbstractInterpreterTest` analyzes 35 methods of `AnalysisTargets.java` with the constant analysis. For each method it
   checks soundness (the result of the concrete interpreter is described by the abstract result) and, for 18 methods,
   precision (the analysis computes the exact constant).
-* `ConstantAnalysisProgramsTest` runs the constant analysis on the `main` method of every program and checks that it
+* `AbstractInterpreterProgramsTest` runs the constant analysis on the `main` method of every program and checks that it
   terminates without crashing.
 * `LibrarySummariesTest` and `ReflectionAnalysisTest` check the summaries of library methods and the models of the
   reflection API in the constant analysis (sections 11 and 12).
@@ -344,7 +344,7 @@ causes were library methods that change objects of the program: the constructor 
 `String.getChars` writes into an array of the program (the analysis assumed `'\0'`), and library constructors
 initialize the public fields of library objects that the program reads.
 
-**Added:** `analyses/ConstantJDKModels.scala` (the instance of the analysis of the interface `generic/JDKModels.scala`,
+**Added:** `analyses/AbstractJDKModels.scala` (the instance of the analysis of the interface `generic/JDKModels.scala`,
 which has one operation per modeled JDK method; `ConcreteJDKModels.scala` is the instance of the concrete interpreter):
 
 * `Object.clone` (also of collections): a shallow copy allocated at the call site, as in the concrete interpreter.
@@ -950,7 +950,7 @@ now always enabled and no longer switches, so the default switches are 4,5,7,8. 
 the global tables are reset at the start of every round, so a read early in the final round may see a table that later
 writes of the same round grow.
 
-With the default, the constant analysis tests (`ConstantAnalysisTest`, `ConstantAnalysisProgramsTest`,
+With the default, the constant analysis tests (`AbstractInterpreterTest`, `AbstractInterpreterProgramsTest`,
 `LibrarySummariesTest`, `ReflectionAnalysisTest`, `InstructionSoundnessTest`, `JDKModelsTest`: 1012 tests) all
 pass. On the OpenJDK tests (`OpenJdkAbstractTest`, 983 runs, 30 s each), the default and the baseline
 (`STURDY_OPTS=`) give the same results except that two runs that time out in the baseline pass with the default

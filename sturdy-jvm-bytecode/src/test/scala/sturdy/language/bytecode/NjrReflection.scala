@@ -132,7 +132,7 @@ object NjrReflection:
       val inst = caller.body.get.instructions(pc).asInstanceOf[MethodInvocationInstruction]
       val describedByKnown = abstractTarget(analysis, caller, pc, inst, s.call).exists:
         case AValue.ReferenceValue(r) if r.objects.nonEmpty && !isNull(concrete) =>
-          given Soundness[CValue, AValue] = ConstantAnalysisSoundness.valueSoundness(using interp)
+          given Soundness[CValue, AValue] = AbstractInterpreterSoundness.valueSoundness(using interp)
           Soundness.isSound(concrete, AValue.ReferenceValue(r.copy(unknown = false, maybeNull = false))).isSound
         case _ => false
       if describedByKnown then s.described += 1

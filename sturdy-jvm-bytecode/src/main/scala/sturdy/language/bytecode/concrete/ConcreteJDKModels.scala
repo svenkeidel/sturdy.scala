@@ -15,7 +15,7 @@ import scala.collection.mutable
 
 // Models of native methods (and of a few JDK methods that depend on VM-internal initialization) for the concrete
 // interpreter: the concrete instance of the interface of the models of JDK methods (generic.JDKModels), whose
-// operations the constant analysis implements in analyses.ConstantJDKModels.
+// operations the constant analysis implements in analyses.AbstractJDKModels.
 //
 // The JDK class library is interpreted from its bytecode. However, native methods have no bytecode, and parts of the
 // JDK are initialized by the VM during startup (System.initPhase1-3), which the interpreter does not execute.

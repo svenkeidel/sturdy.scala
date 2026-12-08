@@ -49,7 +49,7 @@ import scala.collection.mutable
 // arguments, or more for methods with variable arity), and may return any value or throw any exception. Limitation:
 // handles that refer to methods of the program through library code (e.g., a handle that the library creates with
 // a lookup of the program) are only covered by this approximation if they are unknown objects.
-class ConstantMethodHandleModel(interp: AbstractInterpreter.Instance, models: ConstantJDKModels, reflection: ConstantReflectionModel)
+class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: AbstractJDKModels, reflection: AbstractReflectionModel)
   extends MethodHandleModels[AbstractInterpreter.Value](interp.project):
   import AbstractInterpreter.*
   import MethodModels.{Cls, Obj, Str}
@@ -873,7 +873,7 @@ class ConstantMethodHandleModel(interp: AbstractInterpreter.Instance, models: Co
         Option.when(unknownArity)(() => unknownResult(ClassType.Object))))
 
   override def methodHandleInvokeWithArgumentList(handle: Value, arguments: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    // the elements of the list are unknown (unless the list is modeled, see ConstantJDKModels)
+    // the elements of the list are unknown (unless the list is modeled, see AbstractJDKModels)
     Some(nonNull(handle): h =>
       val arities = (handles(h).flatMap(_.flatMap(_._2.tpe).map(_.parametersCount)) ++ (0 to 3)).distinct
       alternatives(arities.map(n => () => invokeHandle(h, Seq.fill(n)(ClassType.Object), ClassType.Object, Seq.fill(n)(Value.ReferenceValue(topRef)), exact = false)) :+

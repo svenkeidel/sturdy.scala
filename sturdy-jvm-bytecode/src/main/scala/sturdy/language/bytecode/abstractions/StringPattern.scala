@@ -1,7 +1,7 @@
 package sturdy.language.bytecode.abstractions
 
 // The prefix/suffix abstraction of strings, used by the constant analysis for the strings that the program computes
-// (concatenations, string builders, conversions of numbers, ...; see analyses.ConstantJDKModels). An abstract string
+// (concatenations, string builders, conversions of numbers, ...; see analyses.AbstractJDKModels). An abstract string
 // is either a string that is known exactly, or the set of strings that start with a prefix and end with a suffix.
 // The prefix and the suffix may overlap in a concrete string: Affix("ab", "bc") describes "abc" and "abxbc".
 // Affix("", "") describes all strings.

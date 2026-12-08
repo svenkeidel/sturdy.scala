@@ -48,10 +48,10 @@ import sturdy.util.Opts
 //
 // Strings are abstracted by their content where it is known: string literals are interned objects allocated at
 // Site.StringLiteral, and the strings that the models of library methods compute (concatenations, string builders,
-// conversions; see ConstantJDKModels) are objects allocated at Site.ComputedString, whose prefix/suffix pattern
+// conversions; see AbstractJDKModels) are objects allocated at Site.ComputedString, whose prefix/suffix pattern
 // (StringPattern) describes their content. A reference holds at most MaxComputedStrings computed strings, none of
 // which subsumes another (mergeComputedStrings); a join that yields more joins their patterns into one. The models
-// of the reflection API resolve the names of classes and members by these patterns (ConstantReflectionModel).
+// of the reflection API resolve the names of classes and members by these patterns (AbstractReflectionModel).
 //
 // Soundness assumptions (soundiness):
 // - methods of library classes (the JDK) and native methods are not analyzed. They return an unknown value of their
@@ -92,7 +92,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       case _ => false
     override def toString: String = s"${cls.thisType.toJava}@${oid.addrs.mkString(",")}"
 
-  // a collection of the JDK (a list, set, queue, ...) that the program allocates (or a model, see ConstantJDKModels):
+  // a collection of the JDK (a list, set, queue, ...) that the program allocates (or a model, see AbstractJDKModels):
   // all elements of the collection are summarized by a single abstract location per allocation site (Addr.Contents),
   // and the comparator of a sorted collection by another one. The object has no fields: the fields of the library
   // classes (e.g., the array of an ArrayList, the table of a HashSet) are only accessed by library methods, whose
@@ -274,7 +274,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       val objectCalls: Seq[() => Value] = ref.objects.toSeq.map: o =>
         () =>
           if isLibraryView(o) then
-            // the class of a view (see ConstantJDKModels) is the interface that the library method declares, the method is
+            // the class of a view (see AbstractJDKModels) is the interface that the library method declares, the method is
             // that of the interface (or of Object), which the models handle
             // (or of the declaring class of the method, for the interfaces of proxies, whose class is Proxy)
             declaredMethod(o.cls, staticMethod).orElse(project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod))) match
@@ -437,7 +437,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       case Seq(Addr.Object(site)) => Some(site)
       case _ => None
 
-  // objects that the models of library methods return to give access to the contents of collections (ConstantJDKModels)
+  // objects that the models of library methods return to give access to the contents of collections (AbstractJDKModels)
   def isLibraryView(o: AbstractObject): Boolean = objectSite(o) match
     case Some(Site.LibraryView(_, _)) => true
     case _ => false
@@ -745,7 +745,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // Opts.trimLibraryFields: the fields of library classes that have a heap cell. The analyzed code can access only the
     // public and protected fields of library classes, and the package-private ones of the packages that it shares with
     // the library (the field resolution throws IllegalAccessError otherwise). The reflection model reads the fields of
-    // library classes as unknown values (ConstantReflectionModel.getField). The other fields are kept only if a model
+    // library classes as unknown values (AbstractReflectionModel.getField). The other fields are kept only if a model
     // reads or writes them.
     private lazy val applicationPackages: Set[String] = project.allProjectClassFiles.iterator.map(_.thisType.packageName).toSet
     private val modelFields: Set[(String, String)] =
@@ -767,7 +767,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // are subtypes of Collection, Map or Dictionary, and the collections and maps that the models allocate with their
     // own contents (Site.LibraryView(Owned), e.g., Collections.emptyList, a ServiceLoader). The other views of the
     // models (iterators, key sets, entries, ...) are plain objects that refer to the object whose contents they give
-    // access to (ConstantJDKModels).
+    // access to (AbstractJDKModels).
     private val containerKinds = scala.collection.mutable.HashMap[ClassType, Option[ContainerKind]]()
     private def containerKind(oid: AddrSet, cls: ClassFile): Option[ContainerKind] =
       val sites = oid.addrs.collect { case Addr.Object(s) => s }
@@ -855,16 +855,16 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         .orElse(libraryModel(mth, args))
 
     // models of the reflection API and of boxing
-    private lazy val reflection = ConstantReflectionModel(this)
+    private lazy val reflection = AbstractReflectionModel(this)
 
     // models of library methods that return objects of the program
-    private lazy val models = ConstantJDKModels(this)
+    private lazy val models = AbstractJDKModels(this)
 
     // models of method handles, method types and lambda metafactories
-    private lazy val methodHandles = ConstantMethodHandleModel(this, models, reflection)
+    private lazy val methodHandles = AbstractMethodHandleModel(this, models, reflection)
 
     // models of the natives of the file system
-    private lazy val fileSystem = ConstantFileSystemModel(this)
+    private lazy val fileSystem = AbstractFileSystemModel(this)
 
     private def libraryModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       if isTemplateMethod(mth, args) then None
@@ -971,7 +971,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         // a method with a model is only selected if no subclass can override it (e.g., StackWalker.walk)
         (LibrarySummaries.hasSummary(m) || ((m.isFinal || m.classFile.isFinal) && (models.modeledMethods.contains(MethodModels.key(m)) ||
           methodHandles.modeledMethods.contains(MethodModels.key(m))))))
-      // the parsers of the XML factories call the handlers of the program (ConstantJDKModels)
+      // the parsers of the XML factories call the handlers of the program (AbstractJDKModels)
       .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 
     private class ArgsView(args: Seq[Value], offset: Int) extends LibrarySummaries.Args:

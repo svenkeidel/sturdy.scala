@@ -9,7 +9,7 @@ import sturdy.values.types.BaseType
 
 import scala.annotation.tailrec
 
-object ConstantAnalysisSoundness {
+object AbstractInterpreterSoundness {
   type CValue = ConcreteInterpreter.Value
   type AValue = AbstractInterpreter.Value
   val CValue = ConcreteInterpreter.Value
@@ -37,7 +37,7 @@ object ConstantAnalysisSoundness {
               o.oid.addrs.exists:
                 case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
                 case _ => false)) ||
-              // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels),
+              // the class of a view of a library model is the interface that the library method declares (AbstractJDKModels),
               // or Proxy for proxies, whose concrete classes are not part of the project (ConcreteProxies)
               (AbstractInterpreter.isLibraryView(o) && sturdy.language.bytecode.algorithms.java6.isSubtypeOf(cls, o.cls.thisType)(using interp.project)) ||
               // the instances of lambdas of LambdaMetafactory, whose concrete classes are synthesized (ConcreteMethodHandleModel)
@@ -65,7 +65,7 @@ object ConstantAnalysisSoundness {
   private def describesObject(interp: ConcreteInterpreter.Instance, c: CValue, concreteSite: Site, abstractSite: Site): Boolean =
     abstractSite match
       case Site.StringLiteral(s) => s == interp.jdkModels.hostString(c)
-      // the strings that the models of the analysis compute (ConstantJDKModels), described by their pattern
+      // the strings that the models of the analysis compute (AbstractJDKModels), described by their pattern
       case Site.ComputedString(p) => try p.contains(interp.jdkModels.hostString(c)) catch case _: Exception => false
       case Site.ClassObject(t) => try interp.typeOfClassObject(c) == t catch case _: IllegalArgumentException => false
       case Site.ReflectiveMember(m) => reflectedMember(interp, c).contains(m)
@@ -73,7 +73,7 @@ object ConstantAnalysisSoundness {
       case Site.Box(_) => true
       // the exceptions of a class that the JVM or the models raise (the class is compared above)
       case Site.VMException(_) => true
-      // the objects of the method handle model (ConstantMethodHandleModel)
+      // the objects of the method handle model (AbstractMethodHandleModel)
       case Site.LookupObject(cls, modes) => lookupOf(interp, c).contains((cls, modes))
       case Site.MethodTypeObject(d) => methodTypeOf(interp, c).contains(d)
       case Site.MethodHandleObject(kind, tpe, varargs, allocation) =>
