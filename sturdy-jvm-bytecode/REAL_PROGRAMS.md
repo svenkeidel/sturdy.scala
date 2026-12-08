@@ -28,7 +28,6 @@ code were problematic.
 Results: all 20 programs produce identical output in the concrete interpreter and on the JVM; the constant analysis
 is sound on all 35 targets and exact on the 18 expected ones; it analyzes the `main` methods of 19 of the 20 programs
 within the 60 s budget (`ExpressionEvaluator`, a recursive-descent parser, exceeds it and is reported as canceled).
-The pre-existing smoke test `AbstractInterpreterTest` (default package) passes as well.
 
 All 20 programs produce exactly the same output in the concrete interpreter as on the JVM. Before these changes,
 every one of them failed (most of them at the first `System.out.println`).
