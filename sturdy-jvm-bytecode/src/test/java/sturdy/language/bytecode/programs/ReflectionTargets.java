@@ -132,6 +132,14 @@ public class ReflectionTargets {
     public static int invokeWrongType() throws Exception {
         try { Counter.class.getMethod("twice", int.class).invoke(null, "x"); return 0; } catch (IllegalArgumentException e) { return 1; }
     }
+    public static class Setters {
+        public static int setArray(String[] values) { return values.length; }
+    }
+    // the argument is either a list or an array: the method only gets the array, the list throws
+    public static int invokeArgumentOfOtherType() throws Exception {
+        Object arg = opaque("a").length() == 1 ? new java.util.ArrayList<String>() : new String[2];
+        try { return (Integer) Setters.class.getMethod("setArray", String[].class).invoke(null, arg); } catch (IllegalArgumentException e) { return -1; }
+    }
     public static int missingMethodPrecise() {
         try { Counter.class.getMethod("missing"); return 0; } catch (NoSuchMethodException e) { return 1; }
     }
@@ -222,6 +230,61 @@ public class ReflectionTargets {
     public static int arrayNotArrayPrecise() {
         try { Array.getLength("x"); return 0; } catch (IllegalArgumentException e) { return 1; }
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // names computed by string operations: the constant analysis resolves them by their prefix/suffix patterns
+
+    static final String PACKAGE = "sturdy.language.bytecode.programs.";
+
+    // a string whose content the analysis does not know (StringBuilder.reverse is not modeled)
+    static String opaque(String reversed) { return new StringBuilder(reversed).reverse().toString(); }
+
+    static String counterSimpleName() { return "ReflectionTargets$Counter"; }
+
+    public static int forNameConcatPrecise() throws Exception {
+        return Class.forName(PACKAGE + counterSimpleName()) == Counter.class ? 1 : 0;
+    }
+    // the classes whose names start with the prefix: the nested classes of ReflectionTargets
+    public static int forNamePrefixPrecise() throws Exception {
+        return (Integer) Class.forName(PACKAGE + "ReflectionTargets$" + opaque("retnuoC")).getMethod("seven").invoke(null);
+    }
+    // the classes whose names end with the suffix
+    public static int forNameSuffixPrecise() throws Exception {
+        return (Integer) Class.forName(opaque(".smargorp.edocetyb.egaugnal.ydruts") + "ReflectionTargets$Counter").getMethod("seven").invoke(null);
+    }
+    public static int forNamePrefixMissing() {
+        try { return Class.forName(PACKAGE + "NoSuchClass" + opaque("x")) == null ? 0 : 1; } catch (ClassNotFoundException e) { return -1; }
+    }
+    // a name chosen by a condition
+    public static int forNameJoinedPrecise() throws Exception {
+        String simple = Counter.LIMIT > Counter.instances - 100 ? "Counter" : "Special";
+        return (Integer) Class.forName(PACKAGE + "ReflectionTargets$" + simple).getMethod("seven").invoke(null);
+    }
+    public static int forNameStringBuilderPrecise() throws Exception {
+        StringBuilder sb = new StringBuilder(PACKAGE);
+        sb.append("ReflectionTargets").append('$').append(opaque("retnuoC"));
+        return (Integer) Class.forName(sb.toString()).getMethod("seven").invoke(null);
+    }
+    public static int getMethodPrefixPrecise() throws Exception {
+        return (Integer) Counter.class.getMethod("sev" + opaque("ne")).invoke(null);
+    }
+    public static int getDeclaredMethodSuffixPrecise() throws Exception {
+        Method m = Counter.class.getDeclaredMethod(opaque("dih") + "den");
+        m.setAccessible(true);
+        return (Integer) m.invoke(new Counter());
+    }
+    public static int getFieldSuffixPrecise() throws Exception {
+        return Counter.class.getField(opaque("IL") + "MIT").getInt(null);
+    }
+    public static int getDeclaredFieldPrefix() throws Exception {
+        Field f = Counter.class.getDeclaredField("sec" + opaque("ter"));
+        f.setAccessible(true);
+        return f.getInt(new Counter());
+    }
+    // the content of computed strings decides comparisons
+    public static int computedNameEqualsPrecise() { return (PACKAGE + counterSimpleName()).equals(Counter.class.getName()) ? 1 : 0; }
+    public static int computedNameStartsWithPrecise() { return (PACKAGE + opaque("x")).startsWith("sturdy.") ? 1 : 0; }
+    public static int computedNameEndsWithPrecise() { return (opaque("x") + "Counter").endsWith("Counter") ? 1 : 0; }
 
     // ---------------------------------------------------------------------------------------------
     // boxing

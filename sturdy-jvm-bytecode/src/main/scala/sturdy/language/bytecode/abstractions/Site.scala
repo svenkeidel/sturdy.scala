@@ -10,6 +10,12 @@ enum Site:
   case StaticInitialization(ident: FieldIdent)
   // string literals are interned (JLS §3.10.5): all literals with the same content are the same object
   case StringLiteral(value: String)
+  // abstract interpreters: the strings that a model of a library method (analyses.ConstantJDKModels) computes and that
+  // the pattern describes (they are not interned). All computed strings of a reference are joined into one object.
+  case ComputedString(pattern: StringPattern)
+  // abstract interpreters: the content of a string builder allocated at the builder site, as seen through the
+  // reference that the append at the call site returned (see analyses.ConstantJDKModels)
+  case BuilderVersion(builder: Site, call: Site)
   // abstract interpreters: the unique java.lang.Class object of a type
   case ClassObject(t: Type)
   // abstract interpreters: the java.lang.reflect objects (Method, Constructor, Field) that reflect a class member

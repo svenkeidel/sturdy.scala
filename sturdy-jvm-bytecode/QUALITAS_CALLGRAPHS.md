@@ -250,6 +250,7 @@ over-approximate the concrete interpreter, and the concrete interpreter must agr
 | `SwitchBootstraps.typeSwitch`/`enumSwitch` (`invokedynamic` of pattern switches) | interpreted by the generic interpreter | the same |
 | `Objects.requireNonNull` | the argument, or `NullPointerException` | interpreted |
 | `Class.forName` | a name that is one of several string literals gives the classes of all of them | interpreted |
+| Computed strings (`String.concat`, `substring`, `valueOf`, `StringBuilder`/`StringBuffer`, OPAL's `$string_concat$`) | prefix/suffix patterns (`StringPattern`, at most 8 per reference); `Class.forName`, `getMethod`, `getField`, ... with a pattern give all classes and members of the program whose names match it (at most 64 classes) | interpreted |
 
 ### Results with these changes
 

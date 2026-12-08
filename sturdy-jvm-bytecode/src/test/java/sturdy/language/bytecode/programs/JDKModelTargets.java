@@ -37,6 +37,109 @@ public class JDKModelTargets {
     }
 
     // -------------------------------------------------------------------------------------------------------------
+    // strings and string builders (the prefix/suffix patterns of computed strings)
+
+    static final class Named {
+        final String name;
+        Named(String name) { this.name = name; }
+        @Override public String toString() { return "Named(" + name + ")"; }
+    }
+
+    static final class NullName {
+        @Override public String toString() { return null; }
+    }
+
+    static int zero = 0;
+
+    static String opaque(String reversed) { return new StringBuilder(reversed).reverse().toString(); }
+
+    public static int stringBuilderChain() {
+        String s = new StringBuilder().append("a").append(1).append('c').append(true).append(2L).append(1.5f).append(2.5)
+            .append(new Named("n")).append((Object) null).append((String) null).toString();
+        return s.equals("a1ctrue21.52.5Named(n)nullnull") ? s.length() : -1;
+    }
+    // a reference to an earlier version of the builder sees the later appends
+    public static int stringBuilderAliases() {
+        StringBuilder sb = new StringBuilder("x");
+        StringBuilder sb2 = sb.append("y");
+        sb.append("z");
+        StringBuilder sb3 = sb2.append("w");
+        return sb2.toString().length() * 100 + sb.length() * 10 + (sb3.toString().equals("xyzw") ? 1 : 0);
+    }
+    public static int stringBuilderLoop() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 5; i++) sb.append(i).append(',');
+        return sb.toString().startsWith("0,1") ? sb.length() : -1;
+    }
+    // the methods without a model make the content unknown
+    public static int stringBuilderUnmodeled() {
+        StringBuilder sb = new StringBuilder("abc");
+        sb.insert(0, "z").reverse();
+        return sb.toString().equals("cbaz") ? 1 : 0;
+    }
+    static void appendTwice(StringBuilder sb, String s) { sb.append(s); sb.append(s); }
+    public static int stringBuilderInMethod() {
+        StringBuilder sb = new StringBuilder();
+        appendTwice(sb, "q");
+        return sb.toString().equals("qq") ? 1 : 0;
+    }
+    public static int stringBuilderOfBuilder() {
+        StringBuilder inner = new StringBuilder("in");
+        StringBuilder outer = new StringBuilder().append((Object) inner);
+        inner.append("ner");
+        return outer.toString().equals("in") && String.valueOf(inner).equals("inner") ? 1 : 0;
+    }
+    public static int stringBuilderNegativeCapacity() {
+        try { return new StringBuilder(zero - 1).length(); } catch (NegativeArraySizeException e) { return -1; }
+    }
+    public static int stringBufferChain() { return new StringBuffer("p").append(3).append(opaque("q")).toString().equals("p3q") ? 1 : 0; }
+    public static int stringConcat() {
+        String a = "ab".concat(String.valueOf(7));
+        return a.substring(1).equals("b7") && a.substring(0, 2).equals("ab") && !a.isEmpty() ? a.length() : -1;
+    }
+    public static int stringConcatOperator() {
+        String s = "n=" + zero + "!" + new Named("k") + 'c' + true;
+        return s.endsWith(")ctrue") ? s.length() : -1;
+    }
+    public static int stringConcatUnknown() {
+        String s = "pre" + opaque("dim") + "post";
+        return (s.startsWith("pre") ? 1 : 0) + (s.endsWith("post") ? 2 : 0) + (s.equals("premidpost") ? 4 : 0) + (s.equals("other") ? 8 : 0);
+    }
+    public static int stringValueOf() {
+        Object o = null;
+        return (String.valueOf(o).equals("null") ? 1 : 0) + (String.valueOf(new Named("v")).equals("Named(v)") ? 2 : 0) +
+            (String.valueOf(Integer.valueOf(12)).equals("12") ? 4 : 0) + (String.valueOf(int.class).equals("int") ? 8 : 0) +
+            (String.valueOf(new NullName()) == null ? 16 : 0) + (String.valueOf('x').equals("x") ? 32 : 0);
+    }
+    public static int objectToString() {
+        return (new Plain().toString().startsWith("sturdy.language.bytecode.programs.JDKModelTargets$Plain@") ? 1 : 0) +
+            (new int[0].toString().startsWith("[I@") ? 2 : 0) + (new Item(3).toString().startsWith("sturdy.") ? 4 : 0);
+    }
+    public static int stringSwitch() {
+        String s = "k" + zero;
+        switch (s) {
+            case "k0": return 1;
+            case "k1": return 2;
+            default: return 3;
+        }
+    }
+    public static int stringSubstringOutOfBounds() {
+        try { return "abc".substring(zero + 4).length(); } catch (StringIndexOutOfBoundsException e) { return -1; }
+    }
+    public static int stringSubstringOfUnknown() {
+        String s = "prefix" + opaque("x");
+        return s.substring(3).startsWith("fix") && s.substring(0, 3).equals("pre") ? s.substring(7).length() : -1;
+    }
+    public static int stringIdentity() {
+        String a = "lit";
+        String b = a.concat("");
+        String c = "li".concat("t");
+        return (a == b ? 1 : 0) + (a == c ? 2 : 0) + (b.toString() == b ? 4 : 0) + (c.intern() == a ? 8 : 0);
+    }
+    public static int stringHashCode() { return ("h" + zero).hashCode(); }
+    public static int stringEqualsOther() { return ("x" + zero).equals(new Named("x0")) ? 1 : 0; }
+
+    // -------------------------------------------------------------------------------------------------------------
     // Object.clone
 
     public static int cloneObjectArray() {

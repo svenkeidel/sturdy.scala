@@ -17,7 +17,7 @@ import sturdy.fix
 import sturdy.fix.StackConfig.StackedStates
 import sturdy.fix.{Fixpoint, Logger}
 import sturdy.language.bytecode.{Interpreter, abstractions}
-import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exceptions, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Numbers, Site, StaticMethodDeclaration, getIdent, given}
+import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exceptions, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Numbers, Site, StaticMethodDeclaration, StringPattern, getIdent, given}
 import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveMethod, selectMethodForInvocation}
 import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, MethodModels, ReflectionLookup, ThrowClass, given}
 import sturdy.language.bytecode.util.{ClassTypeValues, given}
@@ -44,6 +44,13 @@ import sturdy.util.Opts
 //
 // Since an abstract object summarizes all objects allocated at the same site, all heap updates are weak. All elements
 // of an array are summarized by a single abstract element.
+//
+// Strings are abstracted by their content where it is known: string literals are interned objects allocated at
+// Site.StringLiteral, and the strings that the models of library methods compute (concatenations, string builders,
+// conversions; see ConstantJDKModels) are objects allocated at Site.ComputedString, whose prefix/suffix pattern
+// (StringPattern) describes their content. A reference holds at most MaxComputedStrings computed strings, none of
+// which subsumes another (mergeComputedStrings); a join that yields more joins their patterns into one. The models
+// of the reflection API resolve the names of classes and members by these patterns (ConstantReflectionModel).
 //
 // Soundness assumptions (soundiness):
 // - methods of library classes (the JDK) and native methods are not analyzed. They return an unknown value of their
@@ -106,6 +113,24 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   def arrayRef(a: AbstractArray): RefValue = AbstractReference(Set(), Set(a), false, false)
 
 
+  // the maximal number of computed strings of a reference
+  val MaxComputedStrings = 8
+
+  // the computed strings of a reference without the ones that another one subsumes; more than MaxComputedStrings are
+  // joined into one (the patterns of a join of references only grow along finite chains, see StringPattern.normalize)
+  def mergeComputedStrings(objects: Set[AbstractObject]): Set[AbstractObject] =
+    val computed = objects.filter(isComputedString)
+    if computed.size <= 1 then objects
+    else
+      val patterns = computed.toSeq.flatMap(computedPattern)
+      val normalized = StringPattern.normalize(patterns, MaxComputedStrings)
+      if normalized.size == patterns.size then objects
+      else (objects -- computed) ++ normalized.map(computedStringObject(_, computed.head.cls))
+
+  // the abstract object of the computed strings that the pattern describes
+  def computedStringObject(pattern: StringPattern, stringClass: ClassFile): AbstractObject =
+    AbstractObject(PowersetAddr(Addr.Object(Site.ComputedString(pattern))), stringClass, Map())
+
   // arrays with the same allocation site and type are merged, joining their lengths
   private def normalizeArrays(arrays: Set[AbstractArray]): Set[AbstractArray] =
     arrays.groupBy(a => (a.aid, a.elements, a.arrayType)).map { case ((aid, elements, arrayType), as) =>
@@ -119,8 +144,11 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       if ((v1 eq v2) || ((!v2.maybeNull || v1.maybeNull) && (!v2.unknown || v1.unknown) &&
           v2.objects.subsetOf(v1.objects) && v2.arrays.subsetOf(v1.arrays))) then
         return MaybeChanged.Unchanged(v1)
+      // the computed strings of v1 are normalized already: only new computed strings of v2 need a normalization
+      val objects = v1.objects ++ v2.objects
+      val newComputed = v2.objects.exists(o => isComputedString(o) && !v1.objects.contains(o))
       val joined = AbstractReference(
-        v1.objects ++ v2.objects,
+        if newComputed then mergeComputedStrings(objects) else objects,
         normalizeArrays(v1.arrays ++ v2.arrays),
         v1.maybeNull || v2.maybeNull,
         v1.unknown || v2.unknown)
@@ -287,6 +315,39 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case Seq(Addr.Object(Site.StringLiteral(s))) => Some(s)
       case _ => None
 
+  // the pattern of a computed string (see Instance.computedString)
+  def computedPattern(o: AbstractObject): Option[StringPattern] =
+    // called for every object of every join of references (mergeComputedStrings): the class is checked first
+    if o.cls.thisType != ClassType.String then None
+    else
+      val addrs = o.oid.addrs
+      if addrs.size != 1 then None
+      else addrs.head match
+        case Addr.Object(Site.ComputedString(p)) => Some(p)
+        case _ => None
+
+  def isComputedString(o: AbstractObject): Boolean = computedPattern(o).isDefined
+
+  // the content of a string whose content the analysis tracks: a literal or a computed string
+  def stringPattern(o: AbstractObject): Option[StringPattern] =
+    literal(o).map(StringPattern.Exact(_)).orElse(computedPattern(o))
+
+  // the content of a string that is known exactly
+  def exactString(o: AbstractObject): Option[String] = stringPattern(o).flatMap(_.exact)
+
+  // the patterns of the strings that a reference may point to, apart from null: None if it may point to an object
+  // whose content is not tracked (an unknown object, an array, an object that is not a string, or a string allocated
+  // by the program, e.g., with `new String(chars)`)
+  def stringPatterns(r: RefValue): Option[Seq[StringPattern]] =
+    if r.unknown || r.arrays.nonEmpty then None
+    else
+      val patterns = r.objects.toSeq.map(stringPattern)
+      if patterns.exists(_.isEmpty) then None else Some(patterns.flatten.distinct)
+
+  // the pattern of all strings that a reference may point to, apart from null (Top if their content is not tracked)
+  def stringContent(r: RefValue): StringPattern =
+    stringPatterns(r).flatMap(StringPattern.joinAll).getOrElse(StringPattern.Top)
+
   // the allocation site of an abstract object, if it is unique
   def objectSite(o: AbstractObject): Option[Site] =
     o.oid.addrs.toSeq match
@@ -332,21 +393,32 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     else classObjectType(r.objects.head)
 
   // the content of a reference that definitely points to a string literal
-  def knownString(r: RefValue): Option[String] =
+  def knownLiteral(r: RefValue): Option[String] =
     if r.unknown || r.maybeNull || r.arrays.nonEmpty || r.objects.isEmpty then None
     else r.objects.map(literal) match
       case contents if contents.size == 1 => contents.head
       case _ => None
 
+  // the content of a reference that definitely points to strings with the same, exactly known content (string
+  // literals or computed strings)
+  def knownString(r: RefValue): Option[String] =
+    if r.maybeNull || r.objects.isEmpty then None
+    else stringPatterns(r).flatMap(StringPattern.joinAll).flatMap(_.exact)
+
   given AbstractRefEqOps: EqOps[RefValue, Bool] with
     override def equ(r1: RefValue, r2: RefValue): Bool =
+      // a computed string summarizes strings that were joined from different computations, so it may be any string
+      // object that it describes (and an interned string, e.g., after String.intern)
+      def computed(r: RefValue) = r.objects.exists(isComputedString)
+      def strings(r: RefValue) = r.objects.exists(o => stringPattern(o).isDefined)
+      val mayAliasComputed = (computed(r1) && strings(r2)) || (computed(r2) && strings(r1))
       // an interned string literal is a single object
-      if knownString(r1).isDefined && knownString(r1) == knownString(r2) then Topped.Actual(true)
+      if knownLiteral(r1).isDefined && knownLiteral(r1) == knownLiteral(r2) then Topped.Actual(true)
       // class objects are unique per type
       else if knownClass(r1).isDefined && knownClass(r1) == knownClass(r2) then Topped.Actual(true)
       else if r1.isDefinitelyNull && r2.isDefinitelyNull then Topped.Actual(true)
       else if (r1.isDefinitelyNull && r2.isDefinitelyNonNull) || (r1.isDefinitelyNonNull && r2.isDefinitelyNull) then Topped.Actual(false)
-      else if !r1.unknown && !r2.unknown && !(r1.maybeNull && r2.maybeNull) &&
+      else if !r1.unknown && !r2.unknown && !(r1.maybeNull && r2.maybeNull) && !mayAliasComputed &&
         r1.objects.map(_.oid).intersect(r2.objects.map(_.oid)).isEmpty &&
         r1.arrays.map(_.aid).intersect(r2.arrays.map(_.aid)).isEmpty then Topped.Actual(false)
       // abstract objects summarize several concrete objects, so even equal abstract objects may be different
@@ -733,6 +805,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       case (f: java.lang.Float, FloatType) => Value.Float32(Topped.Actual(f))
       case (d: java.lang.Double, DoubleType) => Value.Float64(Topped.Actual(d))
       case (null, _: ReferenceType) => Value.ReferenceValue(nullRef)
+      // strings computed by the host are computed strings (the empty string may be the interned literal)
+      case (s: String, _: ReferenceType) if s.nonEmpty => computedString(StringPattern.exactly(s))
       // objects computed by the host are unknown objects
       case (_, _: ReferenceType) => Value.ReferenceValue(topRef.copy(maybeNull = false))
       case _ => topOf(ty)
@@ -806,6 +880,15 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
         if offset == 0 then None else args.head match
           case Value.ReferenceValue(r) => knownString(r)
           case _ => None
+
+    // a string computed by a model of a library method, whose content the pattern describes (Site.ComputedString)
+    def computedString(pattern: StringPattern): Value =
+      Value.ReferenceValue(objectRef(computedStringObject(pattern, project.classFile(ClassType.String).get)))
+
+    // computed strings of any of the patterns
+    def computedStrings(patterns: Seq[StringPattern]): Value =
+      val cls = project.classFile(ClassType.String).get
+      Value.ReferenceValue(AbstractReference(mergeComputedStrings(patterns.map(computedStringObject(_, cls)).toSet), Set(), false, false))
 
     // string literals are interned: the literals with the same content are allocated at the same site
     override def makeStringObj(value: String)(using site: Site): Value =

@@ -4,9 +4,9 @@ import org.opalj.br.*
 import org.opalj.br.analyses.Project
 import sturdy.data.MayJoin.WithJoin
 import sturdy.effect.failure.Failure
-import sturdy.language.bytecode.abstractions.{Addr, AddrSet, FieldIdent, InvokeType, Site, StaticMethodDeclaration, ViewKind}
+import sturdy.language.bytecode.abstractions.{Addr, AddrSet, FieldIdent, InvokeType, Site, StaticMethodDeclaration, StringPattern, ViewKind}
 import sturdy.language.bytecode.ServiceProviders
-import sturdy.language.bytecode.generic.JDKModels
+import sturdy.language.bytecode.generic.{JDKModels, ReflectionLookup}
 import sturdy.language.bytecode.util.ClassTypeValues
 import sturdy.values.Topped
 import sturdy.values.references.PowersetAddr
@@ -39,6 +39,17 @@ import java.net.URL
 //   value (initialValue, which the program may override, or the supplier of withInitial).
 // - Reference (soft, weak and phantom references): the referent is stored at a synthetic field; get may also return
 //   null, since the garbage collector may clear the reference.
+// - strings: the methods of String that compute strings (concat, substring, valueOf) return computed strings, whose
+//   content a prefix/suffix pattern describes (StringPattern, Site.ComputedString), and the methods that inspect the
+//   content (length, isEmpty, equals, startsWith, ...) are decided by the patterns. String.valueOf(obj) and
+//   Object.toString call the methods of the program that the library calls (toString, hashCode).
+// - string builders (StringBuilder, StringBuffer): the content of a builder is stored at a synthetic field. Since
+//   javac (and OPAL's rewriting of string concatenation) appends to a builder in a chain
+//   (`new StringBuilder().append(a).append(b).toString()`), a weak update of a single content per allocation site
+//   would join every intermediate content of the chain into the content of the builder. Instead, every append returns
+//   a version of the abstract builder (the same allocation site, Site.BuilderVersion(builder, call site)) with a content
+//   of its own. An append writes the new content into all versions of the builder (weak updates), since every
+//   reference to the builder sees the append; the version that it returns has exactly the new content.
 //
 // - library methods without a model may write the fields that library classes declare in the objects that the program
 //   allocated and passes to them (e.g., the constructor of a library class or of a library superclass), which therefore
@@ -241,7 +252,8 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
       case Source.Stored(addr) => store.write(addr, v)
       case _ => ()
 
-  // the contents of a collection or map may become anything (e.g., when it is passed to an unmodeled library method)
+  // the contents of a collection, map or string builder may become anything (e.g., when it is passed to an unmodeled
+  // library method)
   def makeUnknown(v: Value): Unit = v match
     case Value.ReferenceValue(r) =>
       val containers = r.objects.filter(isContainer)
@@ -249,6 +261,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
         val target = Value.ReferenceValue(AbstractReference(containers, Set(), false, false))
         write(target, Slot.Elements, unknownValue)
         write(target, Slot.Values, unknownValue)
+      r.objects.filter(isBuilder).foreach(writeContent(_, Seq(StringPattern.Top)))
     case _ => ()
 
   // a library method without a model may write the fields that library classes declare in the objects that the
@@ -529,7 +542,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   private def propertyClasses(property: String): (Seq[ClassType], Boolean) =
     readStatic(propertyAddr(property)) match
       case Some(Value.ReferenceValue(r)) =>
-        val names = r.objects.toSeq.map(literal)
+        val names = r.objects.toSeq.map(exactString)
         val classes = names.flatten.map(n => ClassType(n.replace('.', '/')))
           .filter(c => project.classFile(c).exists(cf => !project.isLibraryType(c) && !cf.isAbstract))
         (classes.distinct, r.unknown || r.arrays.nonEmpty || names.exists(_.isEmpty) || classes.size < names.flatten.size)
@@ -1328,7 +1341,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   override def systemMapLibraryName(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(name): n =>
       knownString(n.asRef) match
-        case Some(s) => interp.makeStringObj(System.mapLibraryName(s))
+        case Some(s) => interp.computedString(StringPattern.exactly(System.mapLibraryName(s)))
         case None => unknownOf(ClassType.String))
   override def accessControllerGetStackAccessControlContext()(using site: Site, fixed: Fixed): Option[Value] =
     Some(unknownOf(ClassType("java/security/AccessControlContext")))
@@ -1428,3 +1441,261 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
       () => void,
       () => interp.throwClass(site)(ClassType("java/lang/IllegalThreadStateException")))))
 
+  // -------------------------------------------------------------------------------------------------------------
+  // strings: the computed strings are objects at Site.ComputedString, whose pattern describes their content. The
+  // content of a value is the set of patterns of the strings that it may be (Seq(Top) if it may be a string whose
+  // content is not tracked); the operations apply to every pattern.
+
+  import StringPattern.{Exact, Top}
+
+  private type Content = Seq[StringPattern]
+
+  private val StringIndexOutOfBoundsException = ClassType("java/lang/StringIndexOutOfBoundsException")
+  private val NegativeArraySizeException = ClassType("java/lang/NegativeArraySizeException")
+
+  private def strings(c: Content): Value = interp.computedStrings(if c.isEmpty then Seq(Top) else c)
+
+  private def bool(b: Option[Boolean]): Value = Value.Int32(b.map(x => Topped.Actual(if x then 1 else 0)).getOrElse(Topped.Top))
+
+  private def int(i: Option[Int]): Value = Value.Int32(i.map(Topped.Actual(_)).getOrElse(Topped.Top))
+
+  // the decision of all patterns, if they agree
+  private def decided[P, A](c: Seq[P])(f: P => Option[A]): Option[A] =
+    val results = c.map(f)
+    if results.nonEmpty && results.forall(_.isDefined) && results.distinct.size == 1 then results.head else None
+
+  private def constantInt(v: Value): Option[Int] = v match
+    case Value.Int32(Topped.Actual(i)) => Some(i)
+    case _ => None
+
+  private def normalized(c: Content): Content = StringPattern.normalize(c, MaxComputedStrings)
+
+  private def concat(c1: Content, c2: Content): Content = normalized(for p <- c1; q <- c2 yield p.concat(q))
+
+  // the content of a non-null string value
+  private def contentOf(v: Value): Content =
+    stringPatterns(v.asRef.copy(maybeNull = false)).filter(_.nonEmpty).getOrElse(Seq(Top))
+
+  // the content of a string value, "null" for null (as appended by StringBuilder.append(String))
+  private def contentOrNull(v: Value): Content =
+    val r = v.asRef
+    if r.isDefinitelyNull then Seq(Exact("null"))
+    else normalized(contentOf(v) ++ Option.when(r.maybeNull)(Exact("null")))
+
+  // the content of the receiver strings; null throws a NullPointerException
+  private def onString(s: Value)(f: Content => Value)(using Site): Value =
+    nonNull(s)(r => f(contentOf(r)))
+
+  // String.valueOf of a primitive value (also StringBuilder.append)
+  private def primitiveString(v: Value, t: BaseType): Content = (t, v) match
+    case (BooleanType, Value.Int32(Topped.Actual(b))) => Seq(Exact(if b != 0 then "true" else "false"))
+    case (BooleanType, _) => Seq(Exact("true"), Exact("false"))
+    case (CharType, Value.Int32(Topped.Actual(c))) => Seq(Exact(c.toChar.toString))
+    case (ByteType | ShortType | IntegerType, Value.Int32(Topped.Actual(i))) => Seq(Exact(i.toString))
+    case (LongType, Value.Int64(Topped.Actual(l))) => Seq(Exact(l.toString))
+    case (FloatType, Value.Float32(Topped.Actual(f))) => Seq(Exact(java.lang.Float.toString(f)))
+    case (DoubleType, Value.Float64(Topped.Actual(d))) => Seq(Exact(java.lang.Double.toString(d)))
+    case _ => Seq(Top)
+
+  // the result of toString of an object whose class the analysis knows and that does not call the program: builders,
+  // boxes and class objects (strings are returned themselves, see valueOf)
+  private def directString(o: AbstractObject): Option[Content] =
+    if isBuilder(o) then Some(builderContent(o))
+    else objectSite(o) match
+      case Some(Site.BoxedConstant(bt, value)) => Some(primitiveString(bt match
+        case LongType => Value.Int64(Topped.Actual(value))
+        case FloatType | DoubleType => Value.TopValue
+        case _ => Value.Int32(Topped.Actual(value.toInt)), bt))
+      case Some(Site.Box(_)) => ReflectionLookup.unwrappedTypes.get(o.cls.thisType).map: bt =>
+        val field = FieldIdent(o.cls.thisType, "value", bt)
+        primitiveString(o.fields.get(field).flatMap(a => store.read(a).toOption).getOrElse(Value.TopValue), bt)
+      case Some(Site.ClassObject(t)) => Some(Seq(t match
+        case _: BaseType | VoidType => Exact(t.toJava)
+        case ct: ClassType if project.classFile(ct).exists(_.isInterfaceDeclaration) => Exact("interface " + ct.toJava)
+        case _ => Exact("class " + ReflectionLookup.javaName(t))))
+      case _ => None
+
+  // Object.toString of an object of the type: the name of its class, "@" and the hash code
+  private def identityString(t: ReferenceType): StringPattern = StringPattern.affix(ReflectionLookup.javaName(t) + "@", "")
+
+  // String.valueOf(obj): the string itself for strings, "null" for null, and the result of toString otherwise (which
+  // calls the method of the program, and may return null)
+  private def valueOf(v: Value)(using site: Site, fixed: Fixed): Value =
+    val r = v.asRef
+    val strs = r.objects.filter(o => stringPattern(o).isDefined)
+    val direct = (r.objects -- strs).toSeq.flatMap(o => directString(o)).flatten ++ r.arrays.toSeq.map(a => identityString(a.arrayType))
+    val called = r.objects.filter(o => stringPattern(o).isEmpty && directString(o).isEmpty)
+    val alts = Option.when(strs.nonEmpty)(() => Value.ReferenceValue(AbstractReference(strs, Set(), false, false))).toSeq ++
+      Option.when(direct.nonEmpty)(() => strings(normalized(direct))) ++
+      Option.when(called.nonEmpty || r.unknown)(() => callResult(Value.ReferenceValue(AbstractReference(called, Set(), false, r.unknown)),
+        ClassType.Object, "toString", "()Ljava/lang/String;", Seq())) ++
+      Option.when(r.maybeNull)(() => interp.makeStringObj("null"))
+    if alts.isEmpty then unknownOf(ClassType.String) else alternatives(alts)
+
+  // the content of String.valueOf(obj) (StringBuilder.append(Object))
+  private def stringOf(v: Value)(using Site, Fixed): Content = contentOrNull(valueOf(v))
+
+  override def stringConcat(s: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => onString(other)(d => strings(concat(c, d)))))
+
+  // the substrings from begin of the strings of a pattern, and whether the index may be out of bounds
+  private def substring(p: StringPattern, begin: Option[Int]): (Option[StringPattern], Boolean) = begin match
+    case Some(b) if b < 0 => (None, true)
+    case Some(b) => p.dropPrefix(b) match
+      case Some(q) => (Some(q), false)
+      case None if p.exact.isDefined => (None, true)
+      // beyond the shortest string: the rest ends with the rest of the suffix
+      case None => (Some(StringPattern.affix("", p.suffix.drop(b))), true)
+    case None => (Some(Top), true)
+
+  private def substring(p: StringPattern, begin: Option[Int], end: Option[Int]): (Option[StringPattern], Boolean) = (begin, end) match
+    case (Some(b), Some(e)) if b < 0 || b > e => (None, true)
+    case (Some(b), Some(e)) => p match
+      case Exact(v) => if e > v.length then (None, true) else (Some(Exact(v.substring(b, e))), false)
+      // the strings are at least as long as the prefix
+      case _ if e <= p.prefix.length => (Some(Exact(p.prefix.substring(b, e))), false)
+      case _ => (Some(StringPattern.affix(p.prefix.substring(b min p.prefix.length), "")), true)
+    case _ => (Some(Top), true)
+
+  private def substrings(c: Content)(f: StringPattern => (Option[StringPattern], Boolean))(using Site): Value =
+    val results = c.map(f)
+    val found = results.flatMap(_._1)
+    val mayFail = results.exists(_._2)
+    if found.isEmpty then throwClass(StringIndexOutOfBoundsException)
+    else if mayFail then mayThrow(strings(normalized(found)), StringIndexOutOfBoundsException)
+    else strings(normalized(found))
+
+  override def stringSubstring(s: Value, begin: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => substrings(c)(substring(_, constantInt(begin)))))
+
+  override def stringSubstring(s: Value, begin: Value, end: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => substrings(c)(substring(_, constantInt(begin), constantInt(end)))))
+
+  // toString of a string returns the string itself
+  override def stringToString(s: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nonNull(s)(r => r))
+
+  override def stringLength(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => int(decided(c)(_.exact.map(_.length)))))
+
+  override def stringIsEmpty(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => bool(decided(c)(p => p.exact.map(_.isEmpty).orElse(Option.when(p.minLength > 0)(false))))))
+
+  override def stringHashCode(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => int(decided(c)(_.exact.map(_.hashCode)))))
+
+  // String.equals: other strings are compared by their patterns, other objects are never equal
+  override def stringEquals(s: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s): c =>
+      val o = other.asRef
+      val decisions: Seq[Option[Boolean]] = o.objects.toSeq.flatMap(ob => stringPattern(ob) match
+        case Some(q) => c.map(p => (p, q) match
+          case (Exact(a), Exact(b)) => Some(a == b)
+          case _ => if p.disjoint(q) then Some(false) else None)
+        // a string whose content is not tracked
+        case None if ob.cls.thisType == ClassType.String => Seq(None)
+        case None => Seq(Some(false))) ++
+        Option.when(o.arrays.nonEmpty || o.maybeNull)(Some(false)) ++ Option.when(o.unknown)(None)
+      bool(if decisions.nonEmpty && decisions.forall(_.isDefined) && decisions.distinct.size == 1 then decisions.head else None))
+
+  override def stringStartsWith(s: Value, prefix: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => onString(prefix)(d => bool(decided(for p <- c; q <- d yield (p, q))(pq => pq._2.exact.flatMap(pq._1.startsWith))))))
+
+  override def stringEndsWith(s: Value, suffix: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => onString(suffix)(d => bool(decided(for p <- c; q <- d yield (p, q))(pq => pq._2.exact.flatMap(pq._1.endsWith))))))
+
+  override def stringValueOfObject(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(valueOf(obj))
+
+  override def stringValueOfPrimitive(v: Value, t: BaseType)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(strings(primitiveString(v, t)))
+
+  // Object.toString: getClass().getName() + "@" + Integer.toHexString(hashCode()), where hashCode may be a method of
+  // the program. The class of a view is unknown.
+  override def objectToString(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(obj): o =>
+      callBack(o, ClassType.Object, "hashCode", "()I", Seq())
+      val r = o.asRef
+      val names = r.objects.toSeq.map(x => if isView(x) then Top else identityString(x.cls.thisType)) ++
+        r.arrays.toSeq.map(a => identityString(a.arrayType)) ++ Option.when(r.unknown)(Top)
+      strings(normalized(names)))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // string builders (StringBuilder and StringBuffer): the content of a version of a builder is stored at the synthetic
+  // field $content of the version (a version of the builder at the allocation site S that an append at the call site
+  // C returned has its content at Site.BuilderVersion(S, C)), the versions of a builder at the synthetic field
+  // $versions of the allocation site. The base object (allocated by `new`) has the content at the allocation site.
+
+  private val AbstractStringBuilderType = ClassType("java/lang/AbstractStringBuilder")
+  private val BuilderContent = FieldIdent(AbstractStringBuilderType, "$content", ClassType.String)
+  private val BuilderVersions = FieldIdent(AbstractStringBuilderType, "$versions", ClassType.Object)
+
+  // the builders whose content the model tracks (allocated at a single site)
+  private def isBuilder(o: AbstractObject): Boolean =
+    sites(o).size == 1 && !isView(o) && isSubtype(o.cls.thisType, AbstractStringBuilderType)
+
+  private def contentAddr(o: AbstractObject): AddrSet = o.fields.getOrElse(BuilderContent, fieldAddr(o, BuilderContent))
+
+  private def builderContent(o: AbstractObject): Content =
+    store.read(contentAddr(o)).toOption.map(contentOf).getOrElse(Seq(Top))
+
+  // all versions of the builder that the appends returned so far, and the base object
+  private def versions(o: AbstractObject): Set[AbstractObject] =
+    val base = o.copy(fields = o.fields - BuilderContent)
+    store.read(fieldAddr(o, BuilderVersions)).toOption.toSet.flatMap(_.asRef.objects) + base + o
+
+  // every reference to the builder sees the new content
+  private def writeContent(o: AbstractObject, c: Content): Unit =
+    val content = strings(c)
+    versions(o).foreach(v => store.write(contentAddr(v), content))
+
+  // whether the receiver of the append at the site is the only reference to the builder (BuilderChains)
+  private def isLinearAppend(site: Site): Boolean = site match
+    case Site.Instruction(m, pc) => BuilderChains.linearAppends(m, project.classHierarchy).contains(pc)
+    case _ => false
+
+  // appends the string to the builders, returns the versions of the builders that the call site returns. Unless the
+  // receiver is the only reference to the builder, every version of the builder gets the new content.
+  private def appendTo(sb: Value, appended: Content)(using site: Site): Value =
+    val r = sb.asRef
+    val (builders, others) = r.objects.partition(isBuilder)
+    val linear = isLinearAppend(site)
+    val returned = builders.map: o =>
+      val content = concat(builderContent(o), appended)
+      if !linear then writeContent(o, content)
+      val version = o.copy(fields = o.fields + (BuilderContent -> PowersetAddr(Addr.Field(Site.BuilderVersion(sites(o).head, site), BuilderContent))))
+      store.write(contentAddr(version), strings(content))
+      store.write(fieldAddr(o, BuilderVersions), Value.ReferenceValue(objectRef(version)))
+      version
+    Value.ReferenceValue(r.copy(objects = returned ++ others))
+
+  private def initBuilder(sb: Value, c: Content): Value =
+    sb.asRef.objects.filter(isBuilder).foreach(o => store.write(contentAddr(o), strings(c)))
+    void
+
+  override def stringBuilderInit(sb: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(initBuilder(sb, Seq(Exact(""))))
+
+  override def stringBuilderInitCapacity(sb: Value, capacity: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(constantInt(capacity) match
+      case Some(c) if c < 0 => throwClass(NegativeArraySizeException)
+      case Some(_) => initBuilder(sb, Seq(Exact("")))
+      case None => mayThrow(initBuilder(sb, Seq(Exact(""))), NegativeArraySizeException))
+
+  override def stringBuilderInitString(sb: Value, s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => initBuilder(sb, c)))
+
+  override def stringBuilderAppend(sb: Value, v: Value, t: FieldType)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(sb): b =>
+      val appended = t match
+        case bt: BaseType => primitiveString(v, bt)
+        case ClassType.String => contentOrNull(v)
+        case _ => stringOf(v)
+      appendTo(b, appended))
+
+  private def builderContents(sb: Value): Content =
+    val r = sb.asRef
+    normalized(r.objects.toSeq.flatMap(o => if isBuilder(o) then builderContent(o) else Seq(Top)) ++ Option.when(r.unknown)(Top))
+
+  override def stringBuilderToString(sb: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(sb)(b => strings(builderContents(b))))
+
+  override def stringBuilderLength(sb: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(sb)(b => int(decided(builderContents(b))(_.exact.map(_.length)))))

@@ -3,7 +3,7 @@ package sturdy.language.bytecode.analyses
 import org.opalj.br.*
 import sturdy.data.MayJoin.WithJoin
 import sturdy.effect.failure.Failure
-import sturdy.language.bytecode.abstractions.{FieldIdent, Site, getIdent}
+import sturdy.language.bytecode.abstractions.{FieldIdent, Site, StringPattern, getIdent}
 import sturdy.language.bytecode.algorithms.java6.selectVirtualMethod
 import sturdy.language.bytecode.generic.{ReflectionLookup, ReflectionModels}
 import sturdy.language.bytecode.generic.ReflectionLookup.*
@@ -31,6 +31,14 @@ import java.net.URL
 //   The boxes of unknown values of cached types may be cached objects and are therefore unknown objects. Only these
 //   boxes are unboxed precisely: the fields of objects allocated by `new Integer(...)` are not initialized by the
 //   analysis, since it does not analyze the constructors of the JDK.
+//
+// The names of classes and members are the contents of strings (string literals and computed strings, see
+// ConstantJDKModels). A name that is known exactly is looked up exactly. A name that is only known by a prefix/suffix
+// pattern (e.g., `Class.forName("com.example.plugins." + name)`) resolves to every class of the project, or every
+// member of the class, whose name the pattern describes, or fails (ClassNotFoundException, NoSuchMethodException,
+// NoSuchFieldException) for a name of no class or member. A pattern of a class name that describes more than
+// MaxPatternClasses classes (e.g., only the prefix "java.") is treated like an unknown name, as are names that may
+// be the names of array classes (descriptors such as "[Lcom.example.Plugin;").
 //
 // The lookups (getMethod, getDeclaredField, ...) are exact if the class and the name are known; since the analysis
 // summarizes all elements of an array (and joins them with the default value null), the parameter types of
@@ -222,10 +230,12 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
         val values = unboxed.flatten ++ Option.when(r.unknown)(topOf(bt))
         Converted(values.reduceOption(join), unboxed.exists(_.isEmpty) || r.arrays.nonEmpty || r.mayBeNull)
       case rt: ReferenceType =>
-        val types = r.objects.toSeq.map(typeOf) ++ r.arrays.toSeq.map(_.arrayType)
-        val mayFail = r.unknown || types.exists(!isSubtype(_, rt))
-        val maySucceed = r.mayBeNull || types.exists(isSubtype(_, rt))
-        Converted(Option.when(maySucceed)(v), mayFail)
+        // the method only gets the objects and arrays of the parameter type; the others throw
+        val objects = r.objects.filter(o => isSubtype(typeOf(o), rt))
+        val arrays = r.arrays.filter(a => isSubtype(a.arrayType, rt))
+        val mayFail = r.unknown || objects.size < r.objects.size || arrays.size < r.arrays.size
+        val maySucceed = r.mayBeNull || r.unknown || objects.nonEmpty || arrays.nonEmpty
+        Converted(Option.when(maySucceed)(Value.ReferenceValue(r.copy(objects = objects, arrays = arrays))), mayFail)
       case _ => Converted(None, true)
 
   // calls f with the converted arguments, or throws an IllegalArgumentException
@@ -274,19 +284,51 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
   // -------------------------------------------------------------------------------------------------------------
   // classes
 
-  private def forName(nameV: Value, initialize: Option[Boolean])(using site: Site, fixed: Fixed): Value =
+  // the maximal number of classes that the pattern of a class name resolves to
+  val MaxPatternClasses = 64
+
+  // the binary names of the classes of the project (the names that Class.forName loads)
+  private lazy val classNames: Seq[(String, ClassType)] =
+    project.allClassFiles.iterator.map(cf => cf.thisType.toJava -> cf.thisType).toSeq.sortBy(_._1)
+
+  private val classesByPattern = scala.collection.mutable.HashMap[StringPattern, Option[Seq[ClassType]]]()
+
+  // the classes whose names the pattern describes, None if there are more than MaxPatternClasses
+  private def classesMatching(p: StringPattern): Option[Seq[ClassType]] =
+    classesByPattern.getOrElseUpdate(p, {
+      val matching = classNames.iterator.filter((n, _) => p.contains(n)).map(_._2).take(MaxPatternClasses + 1).toSeq
+      Option.when(matching.size <= MaxPatternClasses)(matching) })
+
+  // whether the pattern may describe the name of an array class, a descriptor such as [I or [Ljava.lang.String;
+  private def mayNameArray(p: StringPattern): Boolean =
+    (p.prefix.isEmpty || p.prefix.startsWith("[")) && (p.suffix.isEmpty || p.suffix.endsWith(";") || p.suffix.matches("\\[*[BCDFIJSZ]"))
+
+  // the alternatives for the contents of a name: f for each name that is known exactly, and pattern for each pattern;
+  // null throws a NullPointerException, names whose content is unknown yield unknownResult(resultType)
+  private def onNames(nameV: Value, resultType: Type)(f: String => Value)(pattern: StringPattern => Value)(using Site): Value =
     val r = ref(nameV)
+    if r.isDefinitelyNull then npe
+    else stringPatterns(r.copy(maybeNull = false)) match
+      case Some(patterns) if patterns.nonEmpty =>
+        alternatives(patterns.map:
+          case StringPattern.Exact(n) => () => f(n)
+          case p => () => pattern(p)
+        ++ Option.when(r.maybeNull)(() => npe))
+      case _ => unknownResult(resultType)
+
+  private def forName(nameV: Value, initialize: Option[Boolean])(using site: Site, fixed: Fixed): Value =
+    def forType(t: ReferenceType): Value = decide(initialize)(initialized(t))(classObject(t))
     def forKnownName(name: String): Value = typeForName(name) match
       case None => throwClassWithMessage(ClassNotFoundException, name)
-      case Some(t) => decide(initialize)(initialized(t))(classObject(t))
-    // the name may be one of several string literals (e.g., chosen by a condition or read from a collection)
-    val names = r.objects.toSeq.map(literal)
-    if r.isDefinitelyNull then npe
-    else knownString(r) match
-      case Some(name) => forKnownName(name)
-      case None if !r.unknown && r.arrays.isEmpty && r.objects.nonEmpty && names.forall(_.isDefined) =>
-        alternatives(names.flatten.distinct.map(n => () => forKnownName(n)) ++ Option.when(r.maybeNull)(() => npe))
-      case None => unknownResult(ClassType.Class)
+      case Some(t) => forType(t)
+    // the name may be one of several strings (e.g., chosen by a condition or read from a collection), and strings that
+    // are only known by a pattern
+    onNames(nameV, ClassType.Class)(forKnownName): p =>
+      classesMatching(p) match
+        case Some(classes) =>
+          alternatives(classes.map(c => () => forType(c)) ++ Seq(() => throwClass(ClassNotFoundException)) ++
+            Option.when(mayNameArray(p))(() => unknownResult(ClassType.Class)))
+        case None => unknownResult(ClassType.Class)
 
   private def initialized(t: ReferenceType)(using site: Site, fixed: Fixed): Value =
     t match
@@ -323,12 +365,11 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
           else mayThrow(found.map(memberObject).reduce(join), NoSuchMethodException)
     if alts.isEmpty then unknownResult(MethodClass) else alternatives(alts)
 
-  private def withName(nameV: Value, resultType: Type)(f: String => Value)(using Site): Value =
-    val r = ref(nameV)
-    if r.isDefinitelyNull then npe
-    else knownString(r) match
-      case Some(name) => f(name)
-      case None => unknownResult(resultType)
+  // the alternatives for the name of a member: f for the names that are known exactly, and for the names of the
+  // candidates that a pattern describes; a name that only a pattern describes may be the name of no candidate
+  private def withName(nameV: Value, resultType: Type, candidates: => Seq[String], missing: ClassType)(f: String => Value)(using Site): Value =
+    onNames(nameV, resultType)(f): p =>
+      alternatives(candidates.distinct.filter(p.contains).map(n => () => f(n)) :+ (() => throwClass(missing)))
 
   // whether an object of the type is an instance of the class (Class.isInstance and Class.cast)
   // isNull is the result for null
@@ -397,18 +438,22 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
   override def classGetFields(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     members(cls, FieldClass)(ReflectionLookup.publicFields)
   override def classGetDeclaredMethod(cls: Value, name: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, MethodClass)(t => withName(name, MethodClass)(n => lookupMethod(classFile(t).toSeq.flatMap(declaredMethods), n, parameterTypes))))
+    Some(onClass(cls, MethodClass): t =>
+      val candidates = classFile(t).toSeq.flatMap(declaredMethods)
+      withName(name, MethodClass, candidates.map(_.name), NoSuchMethodException)(n => lookupMethod(candidates, n, parameterTypes)))
   override def classGetMethod(cls: Value, name: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, MethodClass)(t => withName(name, MethodClass)(n => lookupMethod(publicMethods(t), n, parameterTypes))))
+    Some(onClass(cls, MethodClass): t =>
+      val candidates = publicMethods(t)
+      withName(name, MethodClass, candidates.map(_.name), NoSuchMethodException)(n => lookupMethod(candidates, n, parameterTypes)))
   override def classGetDeclaredConstructor(cls: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ConstructorClass)(t => lookupMethod(classFile(t).toSeq.flatMap(declaredConstructors), "<init>", parameterTypes)))
   override def classGetConstructor(cls: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ConstructorClass)(t => lookupMethod(classFile(t).toSeq.flatMap(publicConstructors), "<init>", parameterTypes)))
   override def classGetDeclaredField(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, FieldClass)(t => withName(name, FieldClass)(n =>
+    Some(onClass(cls, FieldClass)(t => withName(name, FieldClass, classFile(t).toSeq.flatMap(_.fields.map(_.name)), NoSuchFieldException)(n =>
       classFile(t).flatMap(_.fields.find(_.name == n)).map(memberObject).getOrElse(throwClass(NoSuchFieldException)))))
   override def classGetField(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, FieldClass)(t => withName(name, FieldClass)(n =>
+    Some(onClass(cls, FieldClass)(t => withName(name, FieldClass, ReflectionLookup.publicFields(t).map(_.name), NoSuchFieldException)(n =>
       findPublicField(t, n).map(memberObject).getOrElse(throwClass(NoSuchFieldException)))))
   override def classNewInstance(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ClassType.Object)(t => classFile(t).toSeq.flatMap(declaredConstructors).find(_.parameterTypes.isEmpty) match
