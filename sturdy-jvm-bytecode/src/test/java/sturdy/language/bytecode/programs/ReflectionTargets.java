@@ -132,6 +132,14 @@ public class ReflectionTargets {
     public static int invokeWrongType() throws Exception {
         try { Counter.class.getMethod("twice", int.class).invoke(null, "x"); return 0; } catch (IllegalArgumentException e) { return 1; }
     }
+    public static class Setters {
+        public static int setArray(String[] values) { return values.length; }
+    }
+    // the argument is either a list or an array: the method only gets the array, the list throws
+    public static int invokeArgumentOfOtherType() throws Exception {
+        Object arg = opaque("a").length() == 1 ? new java.util.ArrayList<String>() : new String[2];
+        try { return (Integer) Setters.class.getMethod("setArray", String[].class).invoke(null, arg); } catch (IllegalArgumentException e) { return -1; }
+    }
     public static int missingMethodPrecise() {
         try { Counter.class.getMethod("missing"); return 0; } catch (NoSuchMethodException e) { return 1; }
     }

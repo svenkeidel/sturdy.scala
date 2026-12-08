@@ -230,10 +230,12 @@ class ConstantReflectionModel(interp: ConstantAnalysis.Instance) extends Reflect
         val values = unboxed.flatten ++ Option.when(r.unknown)(topOf(bt))
         Converted(values.reduceOption(join), unboxed.exists(_.isEmpty) || r.arrays.nonEmpty || r.mayBeNull)
       case rt: ReferenceType =>
-        val types = r.objects.toSeq.map(typeOf) ++ r.arrays.toSeq.map(_.arrayType)
-        val mayFail = r.unknown || types.exists(!isSubtype(_, rt))
-        val maySucceed = r.mayBeNull || types.exists(isSubtype(_, rt))
-        Converted(Option.when(maySucceed)(v), mayFail)
+        // the method only gets the objects and arrays of the parameter type; the others throw
+        val objects = r.objects.filter(o => isSubtype(typeOf(o), rt))
+        val arrays = r.arrays.filter(a => isSubtype(a.arrayType, rt))
+        val mayFail = r.unknown || objects.size < r.objects.size || arrays.size < r.arrays.size
+        val maySucceed = r.mayBeNull || r.unknown || objects.nonEmpty || arrays.nonEmpty
+        Converted(Option.when(maySucceed)(Value.ReferenceValue(r.copy(objects = objects, arrays = arrays))), mayFail)
       case _ => Converted(None, true)
 
   // calls f with the converted arguments, or throws an IllegalArgumentException

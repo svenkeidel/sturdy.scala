@@ -144,8 +144,11 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       if ((v1 eq v2) || ((!v2.maybeNull || v1.maybeNull) && (!v2.unknown || v1.unknown) &&
           v2.objects.subsetOf(v1.objects) && v2.arrays.subsetOf(v1.arrays))) then
         return MaybeChanged.Unchanged(v1)
+      // the computed strings of v1 are normalized already: only new computed strings of v2 need a normalization
+      val objects = v1.objects ++ v2.objects
+      val newComputed = v2.objects.exists(o => isComputedString(o) && !v1.objects.contains(o))
       val joined = AbstractReference(
-        mergeComputedStrings(v1.objects ++ v2.objects),
+        if newComputed then mergeComputedStrings(objects) else objects,
         normalizeArrays(v1.arrays ++ v2.arrays),
         v1.maybeNull || v2.maybeNull,
         v1.unknown || v2.unknown)
@@ -314,9 +317,14 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
   // the pattern of a computed string (see Instance.computedString)
   def computedPattern(o: AbstractObject): Option[StringPattern] =
-    o.oid.addrs.toSeq match
-      case Seq(Addr.Object(Site.ComputedString(p))) => Some(p)
-      case _ => None
+    // called for every object of every join of references (mergeComputedStrings): the class is checked first
+    if o.cls.thisType != ClassType.String then None
+    else
+      val addrs = o.oid.addrs
+      if addrs.size != 1 then None
+      else addrs.head match
+        case Addr.Object(Site.ComputedString(p)) => Some(p)
+        case _ => None
 
   def isComputedString(o: AbstractObject): Boolean = computedPattern(o).isDefined
 
