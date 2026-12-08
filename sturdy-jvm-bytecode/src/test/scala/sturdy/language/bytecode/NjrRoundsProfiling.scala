@@ -7,7 +7,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.SturdyThrowable
 import sturdy.language.bytecode.abstractions.Site
 import sturdy.language.bytecode.abstractions
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.generic.FixIn
 
 import java.io.{File, PrintWriter}
@@ -44,7 +44,7 @@ object NjrRoundsProfiling:
     val seen: mutable.HashSet[(Method, Int, Int)] = mutable.HashSet()
 
   // newRound: the counters of a new round (with Opts.cacheAcrossRounds, all rounds run in the same instance)
-  class A(proj: Project[URL], newRound: () => RoundCounters, heap: Map[abstractions.Addr, ConstantAnalysis.Value]) extends ConstantAnalysis.Instance(proj, heap, true):
+  class A(proj: Project[URL], newRound: () => RoundCounters, heap: Map[abstractions.Addr, AbstractInterpreter.Value]) extends AbstractInterpreter.Instance(proj, heap, true):
     var c: RoundCounters = newRound()
     override def roundStarted(round: Int): Unit = if round > 1 then c = newRound()
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
@@ -76,7 +76,7 @@ object NjrRoundsProfiling:
         case _ => 0
       c.exceptMax = c.exceptMax max es
       super.enterMethod_open(pc, mth)
-    override def invoke(mth: Method, args: Seq[ConstantAnalysis.Value])(using site: Site)(using Fixed): ConstantAnalysis.Value =
+    override def invoke(mth: Method, args: Seq[AbstractInterpreter.Value])(using site: Site)(using Fixed): AbstractInterpreter.Value =
       c.calls += 1
       super.invoke(mth, args)
 
@@ -90,13 +90,13 @@ object NjrRoundsProfiling:
     val rounds = mutable.ArrayBuffer[RoundCounters]()
     val start = System.nanoTime()
     def body(): String =
-      ConstantAnalysis.inRounds[A, String] { heap =>
+      AbstractInterpreter.inRounds[A, String] { heap =>
         A(proj, () => { val c = RoundCounters(); rounds += c; c }, heap)
       } { a =>
         val c = rounds.last
         val rs = System.nanoTime()
         given Site = Site.External
-        a.stack.push(a.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String))
+        a.stack.push(a.createArray(AbstractInterpreter.Value.Int32(AbstractInterpreter.topI32), ClassType.String))
         try
           try { a.invokeExternal(main); "completed" }
           catch case e: SturdyThrowable => "completed (throws)"

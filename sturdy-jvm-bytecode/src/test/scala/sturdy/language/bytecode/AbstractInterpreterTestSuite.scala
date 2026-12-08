@@ -14,7 +14,7 @@ import org.scalatest.matchers.should.Matchers
 import sturdy.effect.SturdyThrowable
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.abstractions.Site
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.util.ClassTypeValues
 
 import java.net.URL
@@ -177,9 +177,9 @@ abstract class AbstractInterpreterTestSuite extends AnyFunSuite with Matchers wi
 
   // analyzes the tested method (in rounds with a global heap); returns the instance of the final round and the result
   // or the exception or failure of the analysis
-  def analyze(project: Project[URL], caseName: String, method: Method): (ConstantAnalysis.Instance, Either[SturdyThrowable, ConstantAnalysis.Value]) =
+  def analyze(project: Project[URL], caseName: String, method: Method): (AbstractInterpreter.Instance, Either[SturdyThrowable, AbstractInterpreter.Value]) =
     val mType = methodType(caseName, method)
-    val rounds = ConstantAnalysis.analyze(project): abstractInterpreter =>
+    val rounds = AbstractInterpreter.analyze(project): abstractInterpreter =>
       // args for invocation of main
       implicit val site: Site = Site.External
       abstractInterpreter.stack.push(abstractInterpreter.createArray(abstractInterpreter.bytecodeOps.i32ops.integerLit(0), ClassType.String))

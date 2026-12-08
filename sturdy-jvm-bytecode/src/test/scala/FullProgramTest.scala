@@ -1,6 +1,6 @@
 import org.opalj.br.analyses.Project
 import org.scalatest.funsuite.AnyFunSuite
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 
 import java.nio.file.Paths
@@ -21,13 +21,13 @@ class FullProgramTest extends AnyFunSuite:
 
     for(mth <- mainMethods.filter(meth => meth.classFile.thisType.simpleName == "QuickSort")){
       val interp = new ConcreteInterpreter.Instance(pWithLibrary, Map())
-      val absInterp = new ConstantAnalysis.Instance(pWithLibrary, Map(), globalHeap = false)
+      val absInterp = new AbstractInterpreter.Instance(pWithLibrary, Map(), globalHeap = false)
       println("- - - - - - - - - - - - - - - - -")
       println("Executing Method: " ++ mth.name ++ " from " ++ mth.classFile.thisType.simpleName)
       // main expects a String[] argument
       interp.stack.push(interp.createArray(ConcreteInterpreter.Value.Int32(0), org.opalj.br.ClassType.String)(using sturdy.language.bytecode.abstractions.Site.External))
       println("Concrete Interpretation: " ++ interp.invokeExternal(mth).toString)
-      absInterp.stack.push(absInterp.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), org.opalj.br.ClassType.String)(using sturdy.language.bytecode.abstractions.Site.External))
+      absInterp.stack.push(absInterp.createArray(AbstractInterpreter.Value.Int32(AbstractInterpreter.topI32), org.opalj.br.ClassType.String)(using sturdy.language.bytecode.abstractions.Site.External))
       println("Abstract Interpretation: " ++ absInterp.invokeExternal(mth).toString)
       //println(interp.arrayValStore.entries.toSeq.sortBy(_._1))
       //println(interp.objFieldStore.entries)

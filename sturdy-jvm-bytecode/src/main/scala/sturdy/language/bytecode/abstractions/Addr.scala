@@ -15,7 +15,7 @@ enum Addr extends ManageableAddr(true) with AbstractAddr[Addr]:
   case Field(site: Site, ident: FieldIdent)
   case Static(ident: FieldIdent)
   // abstract interpreters: the summary of the contents of the collections or maps of the JDK allocated at the site
-  // (see analyses.ConstantAnalysis.AbstractCollection and AbstractMap)
+  // (see analyses.AbstractInterpreter.AbstractCollection and AbstractMap)
   case Contents(site: Site, slot: ContentSlot)
 
   // implementation without much thought put into it currently

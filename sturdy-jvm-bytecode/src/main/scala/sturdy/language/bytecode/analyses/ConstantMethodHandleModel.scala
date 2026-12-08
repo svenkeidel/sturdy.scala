@@ -49,9 +49,9 @@ import scala.collection.mutable
 // arguments, or more for methods with variable arity), and may return any value or throw any exception. Limitation:
 // handles that refer to methods of the program through library code (e.g., a handle that the library creates with
 // a lookup of the program) are only covered by this approximation if they are unknown objects.
-class ConstantMethodHandleModel(interp: ConstantAnalysis.Instance, models: ConstantJDKModels, reflection: ConstantReflectionModel)
-  extends MethodHandleModels[ConstantAnalysis.Value](interp.project):
-  import ConstantAnalysis.*
+class ConstantMethodHandleModel(interp: AbstractInterpreter.Instance, models: ConstantJDKModels, reflection: ConstantReflectionModel)
+  extends MethodHandleModels[AbstractInterpreter.Value](interp.project):
+  import AbstractInterpreter.*
   import MethodModels.{Cls, Obj, Str}
   import interp.{arrayOps, catchThrown, createObject, ensureInitialization, objectOps, project, store, throwValue}
 

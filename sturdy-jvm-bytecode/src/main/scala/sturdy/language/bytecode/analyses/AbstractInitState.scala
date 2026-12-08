@@ -26,5 +26,5 @@ object AbstractInitState:
   // GenericInterpreter.ifInitializationFailed: with MaybeFailure, the initialization may have failed or not
   def ifFailed(state: AbstractInitState)(failed: => Unit)(using WithJoin[Unit]): Unit = state match
     case Failure => failed
-    case MaybeFailure => ConstantAnalysis.joinAll(Seq(() => (), () => failed))
+    case MaybeFailure => AbstractInterpreter.joinAll(Seq(() => (), () => failed))
     case Ongoing | Success => ()

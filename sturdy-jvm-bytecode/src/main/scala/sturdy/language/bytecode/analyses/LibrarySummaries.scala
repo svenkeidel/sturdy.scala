@@ -5,7 +5,7 @@ import org.opalj.br.{BooleanType, ByteType, CharType, ClassType, DoubleType, Fie
 import java.lang.reflect.InvocationTargetException
 import scala.collection.mutable.ListBuffer
 
-// Summaries of JDK methods for analyses that do not analyze the bytecode of the JDK (see ConstantAnalysis).
+// Summaries of JDK methods for analyses that do not analyze the bytecode of the JDK (see AbstractInterpreter).
 //
 // A summary describes which exceptions a library method may throw, depending on its abstract arguments, and the side
 // effects of the method on the analyzed program (writes into arrays of the program, calls of methods of objects of the

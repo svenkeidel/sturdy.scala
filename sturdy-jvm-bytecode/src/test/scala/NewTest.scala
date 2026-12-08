@@ -31,12 +31,12 @@ class NewTest extends AnyFunSuite:
 
     val testMths = methodsPlain.methodsWithBody.filter(mth => !mth.name.startsWith("<"))
 
-    println("ConstantAnalysis Test Results")
+    println("AbstractInterpreter Test Results")
     println("- - - - - - - - - - - - - - -")
     for (mth <- testMths) {
       try {
         val interp = new ConcreteInterpreter.Instance(pWithLibrary, Map())
-        //val constInterp = new ConstantAnalysis.Instance(pWithLibrary, projectPath, Map())
+        //val constInterp = new AbstractInterpreter.Instance(pWithLibrary, projectPath, Map())
         if (mth.parameterTypes.nonEmpty || mth.isNotStatic)
           val args = InitParams(mth, interp)
           interp.stack.pushN(args.toList)

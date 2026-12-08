@@ -5,7 +5,7 @@ import org.opalj.br.analyses.Project
 import org.opalj.br.instructions.*
 import org.opalj.io.process
 import org.scalatest.funsuite.AnyFunSuite
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 
 import java.io.{DataInputStream, File, FileInputStream}
@@ -46,7 +46,7 @@ class test extends AnyFunSuite:
 
     val interp = new ConcreteInterpreter.Instance(pWithLibrary, Map())
 
-    val absInterp = new ConstantAnalysis.Instance(pWithLibrary, Map(), globalHeap = false)
+    val absInterp = new AbstractInterpreter.Instance(pWithLibrary, Map(), globalHeap = false)
 
     //val fixpoint = new ConcreteFixpoint[FixIn, FixOut]
 
@@ -257,7 +257,7 @@ class test extends AnyFunSuite:
     //  absInterp.evalExternal(ICONST_0)
     //  println(absInterp.invokeExternal(constTest2, true))
     //  println(absInterp.stack.size)
-    //  absInterp.stack.push(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32))
+    //  absInterp.stack.push(AbstractInterpreter.Value.Int32(AbstractInterpreter.topI32))
     //  println(absInterp.invokeExternal(constTest2, true))
     //  val constLoopTest = cfs.findMethod("constantLoopTest").head
     ////  absInterp.evalExternal(ICONST_0)

@@ -15,7 +15,7 @@ import java.net.URL
 // Models of library methods that return objects of the analyzed program, for the constant analysis: the abstract
 // instance of the interface of the models of JDK methods (generic.JDKModels), whose operations the concrete
 // interpreter implements in ConcreteJDKModels. The operations that the analysis does not model have their default
-// (None): the method is treated like any library method without a model (ConstantAnalysis.libraryModel).
+// (None): the method is treated like any library method without a model (AbstractInterpreter.libraryModel).
 //
 // Without a model, the result of a library method is an unknown value. When the program calls one of its own methods
 // on such an unknown object, the analysis cannot know which method is called and does not analyze it, which is
@@ -24,7 +24,7 @@ import java.net.URL
 //
 // - Object.clone: a shallow copy of the receiver, allocated at the call site.
 // - collections and maps (java.util): the collections and maps of library classes are abstract values of their own
-//   (ConstantAnalysis.AbstractCollection and AbstractMap) without the fields of their classes: all elements of a
+//   (AbstractInterpreter.AbstractCollection and AbstractMap) without the fields of their classes: all elements of a
 //   collection are summarized by a single abstract location per allocation site, and the keys and the values of a map
 //   by one location each (Addr.Contents). The models of the methods that add elements (add, put, addAll, ...) join the
 //   added values into the summaries (weak updates), the models of the methods that return elements (get, remove, poll,
@@ -70,8 +70,8 @@ import java.net.URL
 // The concrete interpreter executes the bytecode of the JDK for most of these methods; it models their native methods
 // (Object.clone, Reference.get0/refersTo0/clear0) in ConcreteJDKModels. JDKModelsTest tests the soundness of each
 // model against the concrete interpreter, and the concrete interpreter against the JVM.
-class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[ConstantAnalysis.Value](interp.project):
-  import ConstantAnalysis.*
+class ConstantJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[AbstractInterpreter.Value](interp.project):
+  import AbstractInterpreter.*
   import interp.{arrayAlloc, arrayOps, objAlloc, objectOps, project, store}
 
   private type Fixed = interp.Fixed
@@ -188,7 +188,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   def isView(o: AbstractObject): Boolean = viewKind(o).isDefined
 
-  // collections and maps of library classes (AbstractCollection, AbstractMap, see ConstantAnalysis.Instance.containerKind)
+  // collections and maps of library classes (AbstractCollection, AbstractMap, see AbstractInterpreter.Instance.containerKind)
   // and views. Other iterators (e.g., Scanner, StringTokenizer) are not containers: their elements do not come from
   // methods that add elements.
   def isContainer(o: AbstractObject): Boolean = o match

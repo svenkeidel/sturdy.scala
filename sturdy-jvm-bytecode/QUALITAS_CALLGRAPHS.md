@@ -1,7 +1,7 @@
 # Call-graph precision and recall of the constant analysis on the Qualitas corpus
 
 This file reports how precise and complete the call-site edges of the JVM bytecode constant analysis
-(`ConstantAnalysis.Instance`, with a global heap) are. They are compared with the dynamic call graphs in
+(`AbstractInterpreter.Instance`, with a global heap) are. They are compared with the dynamic call graphs in
 `src/test/resources/qualitas/<project>/`.
 
 ## Setup

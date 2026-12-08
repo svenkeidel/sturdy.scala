@@ -3,7 +3,7 @@ package sturdy.language.bytecode
 import org.opalj.br.ClassType
 import sturdy.{IsSound, Soundness}
 import sturdy.language.bytecode.abstractions.{Addr, HandleKind, Site}
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.values.types.BaseType
 
@@ -11,9 +11,9 @@ import scala.annotation.tailrec
 
 object ConstantAnalysisSoundness {
   type CValue = ConcreteInterpreter.Value
-  type AValue = ConstantAnalysis.Value
+  type AValue = AbstractInterpreter.Value
   val CValue = ConcreteInterpreter.Value
-  val AValue = ConstantAnalysis.Value
+  val AValue = AbstractInterpreter.Value
 
   def inGamma[A](c: A, a: BaseType[A], same: (A, A) => Boolean = (x: A, y: A) => x == y): Boolean =
     InstructionSoundness.inGamma(c, a, same)
@@ -39,9 +39,9 @@ object ConstantAnalysisSoundness {
                 case _ => false)) ||
               // the class of a view of a library model is the interface that the library method declares (ConstantJDKModels),
               // or Proxy for proxies, whose concrete classes are not part of the project (ConcreteProxies)
-              (ConstantAnalysis.isLibraryView(o) && sturdy.language.bytecode.algorithms.java6.isSubtypeOf(cls, o.cls.thisType)(using interp.project)) ||
+              (AbstractInterpreter.isLibraryView(o) && sturdy.language.bytecode.algorithms.java6.isSubtypeOf(cls, o.cls.thisType)(using interp.project)) ||
               // the instances of lambdas of LambdaMetafactory, whose concrete classes are synthesized (ConcreteMethodHandleModel)
-              (ConstantAnalysis.isLibraryView(o) && interp.jdkModels.methodHandleModel.lambdaClassFile(cls.thisType).exists(_.interfaceTypes.exists(i => i == o.cls.thisType || interp.project.classHierarchy.isSubtypeOf(i, o.cls.thisType))))),
+              (AbstractInterpreter.isLibraryView(o) && interp.jdkModels.methodHandleModel.lambdaClassFile(cls.thisType).exists(_.interfaceTypes.exists(i => i == o.cls.thisType || interp.project.classHierarchy.isSubtypeOf(i, o.cls.thisType))))),
               s"no abstract object describes the object of class ${cls.thisType.toJava} allocated at $site")
           case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
             IsSound(ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||

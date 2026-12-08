@@ -8,7 +8,7 @@ import sturdy.data.JOptionC
 import sturdy.effect.SturdyThrowable
 import sturdy.effect.except.AbstractSturdyException
 import sturdy.language.bytecode.abstractions.Site
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.generic.FixIn
 
 import java.io.{File, PrintWriter}
@@ -88,8 +88,8 @@ object QualitasCallGraphs:
   // records the invocations of the analysis. With Opts.cacheAcrossRounds, the final round does not recompute the
   // reused cache entries, so the edges are recorded per computation of a fixpoint node and joined per cache entry;
   // the edges of removed cache entries are removed (as the abstract states in RecordingAnalysis).
-  class CallGraphAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, ConstantAnalysis.Value] = Map())
-    extends ConstantAnalysis.Instance(proj, initStore, globalHeap = true):
+  class CallGraphAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AbstractInterpreter.Value] = Map())
+    extends AbstractInterpreter.Instance(proj, initStore, globalHeap = true):
     private val logging = sturdy.util.Opts.cacheAcrossRounds
     private val logs = mutable.HashMap[(FixIn, Any), mutable.HashSet[Edge]]()
     val edges: mutable.HashSet[Edge] = mutable.HashSet()
@@ -144,7 +144,7 @@ object QualitasCallGraphs:
         if traceMethod != null && mth.toJava.contains(traceMethod) then
           inst match
             case g: org.opalj.br.instructions.GETFIELD => stack.peekN(1) match
-              case JOptionC.Some(Seq(ConstantAnalysis.Value.ReferenceValue(ref))) =>
+              case JOptionC.Some(Seq(AbstractInterpreter.Value.ReferenceValue(ref))) =>
                 for o <- ref.objects; (f, a) <- o.fields if f.name == g.name do
                   System.err.println(s"TRACE-FIELD $pc ${o} $f -> $a = ${store.read(a).toString.take(400)}")
               case _ => ()
@@ -155,18 +155,18 @@ object QualitasCallGraphs:
             val r = receivers.getOrElseUpdate((mth, pc), Receiver(s"${i.declaringClass.toJava}.${i.name}${i.methodDescriptor.toJVMDescriptor}"))
             stack.peekN(i.methodDescriptor.parametersCount + 1) match
               case JOptionC.Some(vs) => vs.last match
-                case ConstantAnalysis.Value.ReferenceValue(ref) =>
+                case AbstractInterpreter.Value.ReferenceValue(ref) =>
                   r.unknown ||= ref.unknown
                   r.maybeNull ||= ref.maybeNull
                   r.onlyNull ||= ref.objects.isEmpty && ref.arrays.isEmpty && !ref.unknown
                   r.objects = r.objects max ref.objects.size
-                  r.views ||= ref.objects.exists(ConstantAnalysis.isLibraryView)
+                  r.views ||= ref.objects.exists(AbstractInterpreter.isLibraryView)
                 case _ => r.unknown = true
               case _ => ()
           case _ => ()
       super.eval(inst, mth, pc)
 
-    override def invoke(mth: Method, args: Seq[ConstantAnalysis.Value])(using site: Site)(using Fixed): ConstantAnalysis.Value =
+    override def invoke(mth: Method, args: Seq[AbstractInterpreter.Value])(using site: Site)(using Fixed): AbstractInterpreter.Value =
       site match
         case Site.Instruction(caller, pc) if caller != null =>
           val e = (caller, pc, mth)
@@ -188,17 +188,17 @@ object QualitasCallGraphs:
   val stackSamples = mutable.ArrayBuffer[String]()
 
   def analyze(proj: Project[URL], main: Method,
-              mk: (Project[URL], Map[abstractions.Addr, ConstantAnalysis.Value]) => CallGraphAnalysis = CallGraphAnalysis(_, _)): (Status, Option[CallGraphAnalysis], Long) =
+              mk: (Project[URL], Map[abstractions.Addr, AbstractInterpreter.Value]) => CallGraphAnalysis = CallGraphAnalysis(_, _)): (Status, Option[CallGraphAnalysis], Long) =
     stackSamples.clear()
     val start = System.nanoTime()
     @volatile var last: CallGraphAnalysis = null
     def run(interp: CallGraphAnalysis): Unit =
       given Site = Site.External
       // an argument array of unknown length with unknown (non-null) strings
-      val args = interp.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String)
+      val args = interp.createArray(AbstractInterpreter.Value.Int32(AbstractInterpreter.topI32), ClassType.String)
       args match
-        case ConstantAnalysis.Value.ReferenceValue(r) => r.arrays.foreach(a =>
-          interp.store.write(a.elements, ConstantAnalysis.Value.ReferenceValue(ConstantAnalysis.topRef.copy(maybeNull = false))))
+        case AbstractInterpreter.Value.ReferenceValue(r) => r.arrays.foreach(a =>
+          interp.store.write(a.elements, AbstractInterpreter.Value.ReferenceValue(AbstractInterpreter.topRef.copy(maybeNull = false))))
         case _ => ()
       interp.stack.push(args)
       val failures = interp.failure.asInstanceOf[sturdy.effect.failure.CollectedFailures[?]]
@@ -215,7 +215,7 @@ object QualitasCallGraphs:
     @volatile var result: Option[Status] = None
     val thread = Thread(null, () => result = Some(
       try
-        val rounds = ConstantAnalysis.inRounds(heap => { last = mk(proj, heap); last })(run)
+        val rounds = AbstractInterpreter.inRounds(heap => { last = mk(proj, heap); last })(run)
         Status.Completed(rounds.rounds)
       catch
         case _: InterruptedException => Status.Timeout(Option(last).map(_.round).getOrElse(0))
@@ -292,7 +292,7 @@ object QualitasCallGraphs:
       val w = PrintWriter(File(out, s"$p.edges.tsv"))
       try
         // the fourth column marks abstract callees (calls on the views of library models resolve to the method of the
-        // interface, see ConstantAnalysis.AbstractObjectOps.invokeMethod)
+        // interface, see AbstractInterpreter.AbstractObjectOps.invokeMethod)
         for (caller, pc, callee, abs) <- edges.toSeq.map(e => (show(e._1), e._2, show(e._3), e._3.isAbstract)).distinct.sorted do
           w.println(s"$caller\t$pc\t$callee\t${if abs then "abstract" else ""}")
       finally w.close()

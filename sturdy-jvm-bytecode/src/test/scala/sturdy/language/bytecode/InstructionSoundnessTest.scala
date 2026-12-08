@@ -8,7 +8,7 @@ import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.{AFallible, CollectedFailures}
 import sturdy.language.bytecode.RealPrograms.*
 import sturdy.language.bytecode.abstractions.ExceptionTarget
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 import sturdy.values.types.BaseType
@@ -34,9 +34,9 @@ import java.lang.reflect.InvocationTargetException
 // The number of samples per method can be set with the environment variable INSTRUCTION_TESTS_SAMPLES (default 100).
 object InstructionSoundness:
   type CValue = ConcreteInterpreter.Value
-  type AValue = ConstantAnalysis.Value
+  type AValue = AbstractInterpreter.Value
   val CValue = ConcreteInterpreter.Value
-  val AValue = ConstantAnalysis.Value
+  val AValue = AbstractInterpreter.Value
 
   val targetClasses: Seq[String] = Seq("InstructionTargets", "StackInstructionTargets")
 
@@ -132,7 +132,7 @@ object InstructionSoundness:
 
   def runAbstract(m: Method, args: Seq[Arg]): AbstractOutcome =
     // a single instruction: one instance with a flow-sensitive heap, whose final state is inspected
-    val interp = ConstantAnalysis.Instance(project, Map(), globalHeap = false)
+    val interp = AbstractInterpreter.Instance(project, Map(), globalHeap = false)
     args.foreach(a => interp.stack.push(a.abstractValue))
     val failures = interp.failure.asInstanceOf[CollectedFailures[?]]
     val result = failures.fallible:

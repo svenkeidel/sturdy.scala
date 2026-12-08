@@ -4,7 +4,7 @@ import MonotoneFixpoint.Iteration
 # Rounds with a global state and a fixpoint cache that is kept across rounds
 
 The constant analysis of `sturdy-jvm-bytecode` analyzes the program in rounds with a global heap that only grows
-(`ConstantAnalysis.inRounds`, see `MonotoneState.lean` for why the final round is sound). With
+(`AbstractInterpreter.inRounds`, see `MonotoneState.lean` for why the final round is sound). With
 `Opts.cacheAcrossRounds`, the rounds share the fixpoint cache: the computation of every fixpoint node records which
 parts of the global state it read (`ReadTracker`), including the reads of the computations it contains and of the
 cache entries it reuses, and at the end of a round, `StackedStates.invalidateReads` removes the cache entries that are
@@ -87,7 +87,7 @@ def keep (changed : List K) : Option (Bool × B × List K) → Option (Bool × B
   | some (st, b, rd) => if st && !rd.any (fun x => decide (x ∈ changed)) then some (true, b, rd) else none
   | none => none
 
-/-- The cache at the start of the next round (`ConstantAnalysis.Instance.startNextRound`). -/
+/-- The cache at the start of the next round (`AbstractInterpreter.Instance.startNextRound`). -/
 def startNextRound (changed : List K) (q : A → Option (Bool × B × List K)) : A → Option (Bool × B × List K) :=
   fun a => keep changed (q a)
 
@@ -122,7 +122,7 @@ structure Config (A B K V W : Type) [Poset A] [Lattice B] where
   changed : (K → V) → (K → V) → List K
   changed_ok : ∀ g g' x, x ∉ changed g g' → g x = g' x
 
-/-- Analyzes call `a₀` in rounds (`ConstantAnalysis.inRoundsWithCache`), starting in the global state `g` with the
+/-- Analyzes call `a₀` in rounds (`AbstractInterpreter.inRoundsWithCache`), starting in the global state `g` with the
 cache `q`, with fuel `n` per round and at most `m` rounds: every round runs the fixpoint algorithm in the global state
 of the round; if the round changed the global state, the next round starts with the entries of the cache that are
 stable and did not read a part of the global state that changed. Returns the result and the global state of the final

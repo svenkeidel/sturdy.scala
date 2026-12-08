@@ -7,7 +7,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.SturdyThrowable
 import sturdy.language.bytecode.abstractions.Site
 import sturdy.language.bytecode.abstractions
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.generic.FixIn
 
 import java.io.File
@@ -45,8 +45,8 @@ object NjrProfiling:
     // the number of rounds of the analysis with a global heap
     var rounds = 0
 
-  class ProfilingAnalysis(proj: Project[URL], val counters: Counters, initStore: Map[abstractions.Addr, ConstantAnalysis.Value] = Map(),
-                          globalHeap: Boolean = true) extends ConstantAnalysis.Instance(proj, initStore, globalHeap):
+  class ProfilingAnalysis(proj: Project[URL], val counters: Counters, initStore: Map[abstractions.Addr, AbstractInterpreter.Value] = Map(),
+                          globalHeap: Boolean = true) extends AbstractInterpreter.Instance(proj, initStore, globalHeap):
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       if mth != null then counters.evals((mth, pc)) = counters.evals.getOrElse((mth, pc), 0L) + 1
       super.eval(inst, mth, pc)
@@ -71,7 +71,7 @@ object NjrProfiling:
       counters.maxExceptStateSize = counters.maxExceptStateSize max exceptStateSize
       super.enterMethod_open(pc, mth)
 
-    override def invoke(mth: Method, args: Seq[ConstantAnalysis.Value])(using site: Site)(using Fixed): ConstantAnalysis.Value =
+    override def invoke(mth: Method, args: Seq[AbstractInterpreter.Value])(using site: Site)(using Fixed): AbstractInterpreter.Value =
       counters.calls += 1
       counters.callsPerMethod(mth) = counters.callsPerMethod.getOrElse(mth, 0L) + 1
       super.invoke(mth, args)
@@ -119,7 +119,7 @@ object NjrProfiling:
       interp = Some(analysis)
       counters.rounds += 1
       given Site = Site.External
-      analysis.stack.push(analysis.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String))
+      analysis.stack.push(analysis.createArray(AbstractInterpreter.Value.Int32(AbstractInterpreter.topI32), ClassType.String))
       try
         analysis.invokeExternal(main)
         "completed"
@@ -128,7 +128,7 @@ object NjrProfiling:
         case e: SturdyThrowable => "completed (throws)"
     def runAll(): String =
       if NjrTests.globalHeap then
-        ConstantAnalysis.inRounds[ProfilingAnalysis, String](heap => ProfilingAnalysis(proj, counters, heap, globalHeap = true))(run).result
+        AbstractInterpreter.inRounds[ProfilingAnalysis, String](heap => ProfilingAnalysis(proj, counters, heap, globalHeap = true))(run).result
       else run(ProfilingAnalysis(proj, counters, globalHeap = false))
     val result = NjrTests.withTimeout(runAll())
     val millis = (System.nanoTime() - start) / 1000000

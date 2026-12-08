@@ -8,7 +8,7 @@ import sturdy.effect.SturdyThrowable
 import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.{AFallible, CFailureException, CollectedFailures}
 import sturdy.language.bytecode.abstractions.{ExceptionTarget, Site}
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 
@@ -25,7 +25,7 @@ import scala.jdk.CollectionConverters.*
 //
 // Each benchmark is a Java program with a main class. Its application classes (classes/) are analyzed, its third-party
 // libraries (lib/) and the JDK are library code: the constant analysis does not analyze library methods (see the
-// soundness assumptions in ConstantAnalysis), the concrete interpreter executes them.
+// soundness assumptions in AbstractInterpreter), the concrete interpreter executes them.
 //
 // For each benchmark, the main method is analyzed with an empty argument array, recording for every instruction of an
 // application method the join of the abstract states (operand stack and local variables) in which the analysis
@@ -64,9 +64,9 @@ object NjrTests:
   import ValuePrinting.*
 
   type CValue = ConcreteInterpreter.Value
-  type AValue = ConstantAnalysis.Value
+  type AValue = AbstractInterpreter.Value
   val CValue = ConcreteInterpreter.Value
-  val AValue = ConstantAnalysis.Value
+  val AValue = AbstractInterpreter.Value
 
   val baseDir: File = File("./sturdy-jvm-bytecode/njr-tests")
   val manifest: File = File(baseDir, "benchmarks.tsv")
@@ -204,7 +204,7 @@ object NjrTests:
   // analyzes main in the instance; throws if the analysis does not support the program
   private def analyzeMain(interp: RecordingAnalysis, main: Method): AbstractOutcome =
     given Site = Site.External
-    interp.stack.push(interp.createArray(AValue.Int32(ConstantAnalysis.topI32), ClassType.String))
+    interp.stack.push(interp.createArray(AValue.Int32(AbstractInterpreter.topI32), ClassType.String))
     val failures = interp.failure.asInstanceOf[CollectedFailures[?]]
     val r = failures.fallible:
       try Some(interp.invokeExternal(main)) catch case AbstractSturdyException => None
@@ -223,7 +223,7 @@ object NjrTests:
     val result = withTimeout:
       try
         if global then
-          val rounds = ConstantAnalysis.inRounds(heap => RecordingAnalysis(proj, heap, globalHeap = true))(analyzeMain(_, main))
+          val rounds = AbstractInterpreter.inRounds(heap => RecordingAnalysis(proj, heap, globalHeap = true))(analyzeMain(_, main))
           AnalysisResult.Completed(rounds.instance, rounds.result, millis, rounds.rounds)
         else
           val interp = RecordingAnalysis(proj, globalHeap = false)

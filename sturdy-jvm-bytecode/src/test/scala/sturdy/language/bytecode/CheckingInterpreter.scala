@@ -6,8 +6,8 @@ import org.opalj.br.{ClassType, Method}
 import sturdy.Soundness
 import sturdy.data.JOptionC
 import sturdy.language.bytecode.abstractions.{Addr, Site}
-import sturdy.language.bytecode.analyses.ConstantAnalysis
-import sturdy.language.bytecode.analyses.ConstantAnalysis.Value as AValue
+import sturdy.language.bytecode.analyses.AbstractInterpreter
+import sturdy.language.bytecode.analyses.AbstractInterpreter.Value as AValue
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter.Value as CValue
 import sturdy.language.bytecode.ValuePrinting.*

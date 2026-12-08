@@ -4,8 +4,8 @@ import org.opalj.br.{ClassType, Method}
 import org.opalj.br.instructions.MethodInvocationInstruction
 import sturdy.Soundness
 import sturdy.language.bytecode.abstractions.Site
-import sturdy.language.bytecode.analyses.ConstantAnalysis
-import sturdy.language.bytecode.analyses.ConstantAnalysis.Value as AValue
+import sturdy.language.bytecode.analyses.AbstractInterpreter
+import sturdy.language.bytecode.analyses.AbstractInterpreter.Value as AValue
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter.Value as CValue
 import sturdy.language.bytecode.ValuePrinting.*
@@ -80,7 +80,7 @@ object NjrReflection:
     else Option(analysis.states.get(m)).flatMap(_.get(pc)).flatMap(_.stack.lift(params.size - 1 - index)) match
       case None => "-"
       case Some(AValue.ReferenceValue(r)) =>
-        val kinds = r.objects.toSeq.map(o => ConstantAnalysis.objectSite(o) match
+        val kinds = r.objects.toSeq.map(o => AbstractInterpreter.objectSite(o) match
           case Some(Site.StringLiteral(_)) => "literal"
           case Some(Site.ComputedString(p)) => if p.exact.isDefined then "computed exact" else "computed pattern"
           case _ => "unknown") ++ Option.when(r.unknown)("unknown")
@@ -89,7 +89,7 @@ object NjrReflection:
       case Some(_) => "unknown"
 
   // the known objects of an abstract target, and whether it may be an unknown object
-  private def known(a: AValue): (Set[ConstantAnalysis.AbstractObject], Boolean) = a match
+  private def known(a: AValue): (Set[AbstractInterpreter.AbstractObject], Boolean) = a match
     case AValue.ReferenceValue(r) => (r.objects, r.unknown)
     case _ => (Set(), true)
 

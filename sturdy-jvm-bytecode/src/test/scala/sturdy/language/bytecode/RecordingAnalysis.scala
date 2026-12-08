@@ -4,8 +4,8 @@ import org.opalj.br.analyses.Project
 import org.opalj.br.instructions.Instruction
 import org.opalj.br.{ClassFile, Method}
 import sturdy.data.JOptionC
-import sturdy.language.bytecode.analyses.ConstantAnalysis
-import sturdy.language.bytecode.analyses.ConstantAnalysis.Value as AValue
+import sturdy.language.bytecode.analyses.AbstractInterpreter
+import sturdy.language.bytecode.analyses.AbstractInterpreter.Value as AValue
 import sturdy.language.bytecode.generic.FixIn
 import sturdy.values.{Join, given}
 import sturdy.values.types.given
@@ -25,16 +25,16 @@ final class AbstractState(var stack: List[AValue], var locals: ArraySeq[AValue],
 
 object AbstractState:
   private val joinValue: Join[AValue] =
-    import ConstantAnalysis.given
+    import AbstractInterpreter.given
     import sturdy.values.integer.given
     import sturdy.values.floating.given
-    ConstantAnalysis.CombineValue
+    AbstractInterpreter.CombineValue
 
   def joinValues(vs1: Seq[AValue], vs2: Seq[AValue]): Seq[AValue] =
     vs1.lazyZip(vs2).map((v1, v2) => joinValue(v1, v2).get)
 
 class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AValue] = Map(), globalHeap: Boolean = true)
-  extends ConstantAnalysis.Instance(proj, initStore, globalHeap):
+  extends AbstractInterpreter.Instance(proj, initStore, globalHeap):
   val states: java.util.IdentityHashMap[Method, mutable.HashMap[Int, AbstractState]] = java.util.IdentityHashMap()
 
   // With Opts.cacheAcrossRounds, the rounds share the fixpoint cache, so the final round does not evaluate the

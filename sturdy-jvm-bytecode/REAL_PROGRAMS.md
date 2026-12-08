@@ -180,7 +180,7 @@ canonical class objects.
 
 ### 10. The constant analysis
 
-**Missing:** `ConstantAnalysis` crashed on the first jump (`exceptionHandler = ???`); `getField`, `invokeMethod`,
+**Missing:** `AbstractInterpreter` crashed on the first jump (`exceptionHandler = ???`); `getField`, `invokeMethod`,
 `ifInstanceOf`, `typeOf` of null, arrays with unknown size and the join of two objects were `???` or returned `Top`
 for identical objects. `JvmExceptAbstract.handle` evaluated the handlers of all pending exceptions eagerly one after
 another and only joined their values, so the effects of one branch (operand stack, locals, heap) leaked into the next.
@@ -697,14 +697,14 @@ Two causes multiply:
 ### A global monotone heap
 
 Following the diagnosis above, the constant analysis keeps the heap as one global state that only grows
-(`ConstantAnalysis.Instance(..., globalHeap = true)`, run in rounds by `ConstantAnalysis.analyze`): the store is not part of the in- and out-states of fixpoint
+(`AbstractInterpreter.Instance(..., globalHeap = true)`, run in rounds by `AbstractInterpreter.analyze`): the store is not part of the in- and out-states of fixpoint
 nodes, of the states of jumps, returns and exceptions, or of the joins of alternative computations, and
-`ConstantAnalysis.inRounds` analyzes the program in rounds (fresh fixpoint caches, the heap of the previous round)
+`AbstractInterpreter.inRounds` analyzes the program in rounds (fresh fixpoint caches, the heap of the previous round)
 until a round does not grow the heap. The soundness of this algorithm is proven in Lean in `sturdy-fixpoint-lean`
 (theorems `embed_postfixpoint`, `round_sound` and `solve_sound`, based on Proposition 5.1 and Theorem 5.2 of the
 paper on combinator-based fixpoint algorithms): the final round is a fixpoint computation for the abstract interpreter
 specialized to the final heap. The heap becomes flow-insensitive: a read sees all values written anywhere, also later.
-This is the default of the constant analysis; `ConstantAnalysis.analyze(proj, globalHeap = false)` (or
+This is the default of the constant analysis; `AbstractInterpreter.analyze(proj, globalHeap = false)` (or
 `Instance(..., globalHeap = false)`) selects the flow-sensitive heap, and `NJR_GLOBAL_HEAP=false` selects it in the
 NJR tests.
 

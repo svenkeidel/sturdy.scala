@@ -5,7 +5,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.RealPrograms.*
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 
@@ -36,10 +36,10 @@ class JDKModelsTest extends AnyFunSuite:
   import JDKModelTargets.*
 
   // the analysis of the target, with a global heap in rounds (the instance of the final round) or without
-  def analyze(m: Method, global: Boolean): (RecordingAnalysis, Option[ConstantAnalysis.Value]) =
+  def analyze(m: Method, global: Boolean): (RecordingAnalysis, Option[AbstractInterpreter.Value]) =
     def run(analysis: RecordingAnalysis) = try Some(analysis.invokeExternal(m)) catch case AbstractSturdyException => None
     if global then
-      val rounds = ConstantAnalysis.inRounds(heap => RecordingAnalysis(project, heap, globalHeap = true))(run)
+      val rounds = AbstractInterpreter.inRounds(heap => RecordingAnalysis(project, heap, globalHeap = true))(run)
       (rounds.instance, rounds.result)
     else
       val analysis = RecordingAnalysis(project, globalHeap = false)

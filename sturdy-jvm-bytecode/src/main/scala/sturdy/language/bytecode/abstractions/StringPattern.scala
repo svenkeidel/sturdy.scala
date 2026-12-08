@@ -6,7 +6,7 @@ package sturdy.language.bytecode.abstractions
 // The prefix and the suffix may overlap in a concrete string: Affix("ab", "bc") describes "abc" and "abxbc".
 // Affix("", "") describes all strings.
 //
-// A reference may point to several computed strings (at most MaxComputedStrings, see analyses.ConstantAnalysis), whose
+// A reference may point to several computed strings (at most MaxComputedStrings, see analyses.AbstractInterpreter), whose
 // patterns form a set of patterns of which none subsumes another (normalize).
 //
 // Joins keep the longest common prefix and the longest common suffix. Ascending chains are finite: an exact string

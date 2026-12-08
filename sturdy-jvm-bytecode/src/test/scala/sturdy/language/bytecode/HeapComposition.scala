@@ -4,8 +4,8 @@ import org.opalj.br.analyses.Project
 import org.opalj.br.{ClassType, Method, MethodDescriptor}
 import sturdy.language.bytecode.QualitasCallGraphs.*
 import sturdy.language.bytecode.abstractions.{Addr, Site}
-import sturdy.language.bytecode.analyses.ConstantAnalysis
-import sturdy.language.bytecode.analyses.ConstantAnalysis.{AbstractObject, Value}
+import sturdy.language.bytecode.analyses.AbstractInterpreter
+import sturdy.language.bytecode.analyses.AbstractInterpreter.{AbstractObject, Value}
 
 import java.io.{File, PrintWriter}
 import java.net.URL

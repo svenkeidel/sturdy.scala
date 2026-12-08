@@ -65,7 +65,7 @@ given Finite[FixIn] with {}
 given Finite[FixOut] with {}
 
 // The generic interpreter of JVM bytecode: the shared interpreter of the concrete interpreter (ConcreteInterpreter)
-// and the abstract interpreters (analyses.ConstantAnalysis, analyses.CFAAnalysis).
+// and the abstract interpreters (analyses.AbstractInterpreter, analyses.CFAAnalysis).
 //
 // Design principle (Sven Keidel, Casper Bach Poulsen, and Sebastian Erdweg. 2018. Compositional Soundness Proofs of
 // Abstract Interpreters. Proc. ACM Program. Lang. 2, ICFP, Article 72. https://doi.org/10.1145/3236767): the concrete
@@ -142,7 +142,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // The generic interpreter is independent of the analysis: which effects belong to the states of the effect stack
   // (the in- and out-states of fixpoint nodes, the states of jumps, returns and exceptions, and the joins of
   // alternative computations) is decided by the interpreter that instantiates it. By default, all of them do; an
-  // analysis may keep some of them as global states instead (e.g., the global heap of ConstantAnalysis).
+  // analysis may keep some of them as global states instead (e.g., the global heap of AbstractInterpreter).
   protected def stateEffects(effects: Effect*): EffectList = EffectList(effects*)
 
   // needs to be lazy due to the initialization order, do not use the companion object here!

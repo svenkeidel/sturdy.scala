@@ -59,7 +59,7 @@ import sturdy.util.Opts
 //   unless they have a summary (see LibrarySummaries) that describes their exceptions and side effects.
 // - static initializers of library classes are not executed and their static fields are unknown.
 // - writes to fields of unknown objects are ignored.
-object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
+object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   override type J[A] = WithJoin[A]
   override type Mth = Method
   override type StaticMth = StaticMethodDeclaration
@@ -107,7 +107,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     override def fields: Map[FieldIdent, AddrSet] = Map()
     override def toString: String = s"${cls.thisType.toJava}[map]@${oid.addrs.mkString(",")}"
 
-  // the kind of container that an object allocated at a site of the class is (ConstantAnalysis.Instance.containerKind)
+  // the kind of container that an object allocated at a site of the class is (AbstractInterpreter.Instance.containerKind)
   enum ContainerKind:
     case Collection, Map
 
@@ -219,7 +219,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
   // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object.
   // unknownCall: the effects on the arguments of a call of a method of an unknown object that is not summarized (as
-  // the effects of a library method without a model, see ConstantAnalysis.Instance.libraryModel).
+  // the effects of a library method without a model, see AbstractInterpreter.Instance.libraryModel).
   // trimmed: whether the object of the class has no heap cell for the field (Opts.trimLibraryFields): its reads are
   // unknown and its writes are ignored
   class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (Site, StaticMth, Seq[Value]) => Value,
@@ -658,7 +658,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
     Fixpoint.DEBUG = false
 
     override val joinUnit: WithJoin[Unit] = implicitly
-    override val jvV: WithJoin[ConstantAnalysis.Value] = implicitly
+    override val jvV: WithJoin[AbstractInterpreter.Value] = implicitly
     override val joinAddr: WithJoin[Addr] = implicitly
 
     override val stack = new JoinableDecidableOperandStack
@@ -830,8 +830,8 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val bytecodeOps: BytecodeOps[Value, ReferenceType] = implicitly
 
-    override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
-      new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
+    override val objectOps: ObjectOps[FieldName, Addr, AbstractInterpreter.Value, ClassFile, AbstractInterpreter.Value, Site, Method, StaticMth, AbstractInterpreter.Value, InvokeContext, FieldAccessContext, WithJoin] =
+      new LiftedObjectOps[FieldName, Addr, AbstractInterpreter.Value, ClassFile, AbstractInterpreter.Value, Site, Method, StaticMth, AbstractInterpreter.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
         using AbstractObjectOps(summarizedLibraryMethod, unknownLibraryCall, trimmedField, containerKind)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
       )
 

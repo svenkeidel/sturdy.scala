@@ -7,7 +7,7 @@ import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.{DataInputStream, FileInputStream}
 import java.nio.file.Paths
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 
 class AbstractInterpreterTest extends AnyFunSuite:
@@ -37,7 +37,7 @@ class AbstractInterpreterTest extends AnyFunSuite:
     println("- - - - - - - - - - - - - - -")
     for(mth <- testMths){
       val interp = new ConcreteInterpreter.Instance(pWithLibrary, Map())
-      val constInterp = new ConstantAnalysis.Instance(pWithLibrary, Map(), globalHeap = false)
+      val constInterp = new AbstractInterpreter.Instance(pWithLibrary, Map(), globalHeap = false)
       println("Executing Method: " ++ mth.name)
       println("Concrete Interpretation: " ++ interp.invokeExternal(mth).toString)
       println("Abstract Interpretation Constant Analysis: " ++ constInterp.invokeExternal(mth).toString)

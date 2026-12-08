@@ -5,7 +5,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.SturdyThrowable
 import sturdy.language.bytecode.RealPrograms.*
 import sturdy.language.bytecode.abstractions.Site
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.values.types.BaseType
 
@@ -18,21 +18,21 @@ object ConstantAnalysisRunner:
     ConcreteInterpreter.Instance(project, Map()).invokeExternal(m)
 
   // global: the analysis with a global heap, in rounds (the default); otherwise with a flow-sensitive heap
-  def runAbstract(m: Method, global: Boolean = true): ConstantAnalysis.Value = withLargeStack:
-    ConstantAnalysis.analyze(project, globalHeap = global)(_.invokeExternal(m)).result
+  def runAbstract(m: Method, global: Boolean = true): AbstractInterpreter.Value = withLargeStack:
+    AbstractInterpreter.analyze(project, globalHeap = global)(_.invokeExternal(m)).result
 
   def suffix(global: Boolean): String = if global then "" else " with a flow-sensitive heap"
 
   // whether the concrete value is described by the abstract value
-  def isSound(c: ConcreteInterpreter.Value, a: ConstantAnalysis.Value): Boolean =
+  def isSound(c: ConcreteInterpreter.Value, a: AbstractInterpreter.Value): Boolean =
     // the numbers are abstracted by the unit domains of their types, which describe every number of the type
     def topped[A](v: A, t: BaseType[A]) = true
     (c, a) match
-      case (_, ConstantAnalysis.Value.TopValue) => true
-      case (ConcreteInterpreter.Value.Int32(i), ConstantAnalysis.Value.Int32(t)) => topped(i, t)
-      case (ConcreteInterpreter.Value.Int64(l), ConstantAnalysis.Value.Int64(t)) => topped(l, t)
-      case (ConcreteInterpreter.Value.Float32(f), ConstantAnalysis.Value.Float32(t)) => topped(f, t)
-      case (ConcreteInterpreter.Value.Float64(d), ConstantAnalysis.Value.Float64(t)) => topped(d, t)
+      case (_, AbstractInterpreter.Value.TopValue) => true
+      case (ConcreteInterpreter.Value.Int32(i), AbstractInterpreter.Value.Int32(t)) => topped(i, t)
+      case (ConcreteInterpreter.Value.Int64(l), AbstractInterpreter.Value.Int64(t)) => topped(l, t)
+      case (ConcreteInterpreter.Value.Float32(f), AbstractInterpreter.Value.Float32(t)) => topped(f, t)
+      case (ConcreteInterpreter.Value.Float64(d), AbstractInterpreter.Value.Float64(t)) => topped(d, t)
       case _ => false
 
 class ConstantAnalysisTest extends AnyFunSuite:
@@ -57,8 +57,8 @@ class ConstantAnalysisProgramsTest extends AnyFunSuite:
       val thread = Thread(null, () => result = Some(
         try
           given Site = Site.External
-          Right(ConstantAnalysis.analyze(project): interp =>
-            interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String))
+          Right(AbstractInterpreter.analyze(project): interp =>
+            interp.stack.push(interp.createArray(AbstractInterpreter.Value.Int32(AbstractInterpreter.topI32), ClassType.String))
             interp.invokeExternal(mainMethod(program))
           .result.toString)
         catch

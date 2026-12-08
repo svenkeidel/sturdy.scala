@@ -161,7 +161,7 @@ takes fuel). See the header of `Iteration.lean` for details.
 
 ### Rounds with a cache that is kept across rounds (`Rounds.lean`)
 
-`Rounds.rounds` runs the algorithm of `Iteration.lean` in rounds with a global state (`ConstantAnalysis.inRounds`): a
+`Rounds.rounds` runs the algorithm of `Iteration.lean` in rounds with a global state (`AbstractInterpreter.inRounds`): a
 round runs in the global state of the round; if the round changed the global state, the next round starts with the
 cache entries that are stable and did not read a part that changed (`startNextRound`, `StackedStates.invalidateReads`,
 `Opts.cacheAcrossRounds`).
@@ -259,17 +259,17 @@ final heap must not write anything new: otherwise reads that happened earlier in
 
 `sturdy-jvm-bytecode` implements the rounds of `round_sound` for the constant analysis:
 
-* `ConstantAnalysis.Instance.globalStore` (`stateEffects`): with a global store, the store is not part of the states of the effect stack —
+* `AbstractInterpreter.Instance.globalStore` (`stateEffects`): with a global store, the store is not part of the states of the effect stack —
   not of the in- and out-states of fixpoint nodes, not of the states of jumps, returns and exceptions, and not of the
   joins of alternative computations. All heap updates of the constant analysis are weak, so the writes of all
   alternatives accumulate in the store, which only grows (the global heap `Hg`).
-* `ConstantAnalysis.inRounds`: every round analyzes the program with the heap of the previous round as global heap
+* `AbstractInterpreter.inRounds`: every round analyzes the program with the heap of the previous round as global heap
   (and, with `Opts.cacheAcrossRounds`, the fixpoint cache entries of the previous round that are still valid, see
   `Rounds.lean`; otherwise fresh fixpoint caches), until a round does not grow the heap. In the final round, every read sees the final
   heap and nothing new is written, so the round is a fixpoint computation for the abstract interpreter specialized to
   the final heap, computed by the existing fixpoint algorithm (`φ_innermost` with stack widening); its result is sound
   by `round_sound`.
-* `ConstantAnalysis.analyze` runs the analysis in rounds with a global heap; this is the default.
+* `AbstractInterpreter.analyze` runs the analysis in rounds with a global heap; this is the default.
   `globalHeap = false` selects the flow-sensitive heap, in which the store is part of all states.
 
 The heap becomes flow-insensitive: a read sees all values written anywhere in the program, also later. Since all heap

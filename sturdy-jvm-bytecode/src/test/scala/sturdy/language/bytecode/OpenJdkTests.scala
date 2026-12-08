@@ -9,7 +9,7 @@ import sturdy.effect.SturdyThrowable
 import sturdy.effect.except.{AbstractSturdyException, ConcreteSturdyException}
 import sturdy.effect.failure.CFailureException
 import sturdy.language.bytecode.abstractions.Site
-import sturdy.language.bytecode.analyses.ConstantAnalysis
+import sturdy.language.bytecode.analyses.AbstractInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.JvmExcept
 
@@ -204,8 +204,8 @@ object OpenJdkTests:
         val start = System.nanoTime()
         given Site = Site.External
         try
-          ConstantAnalysis.analyze(proj): interp =>
-            interp.stack.push(interp.createArray(ConstantAnalysis.Value.Int32(ConstantAnalysis.topI32), ClassType.String))
+          AbstractInterpreter.analyze(proj): interp =>
+            interp.stack.push(interp.createArray(AbstractInterpreter.Value.Int32(AbstractInterpreter.topI32), ClassType.String))
             interp.invokeExternal(main)
           Outcome.Pass
         catch
