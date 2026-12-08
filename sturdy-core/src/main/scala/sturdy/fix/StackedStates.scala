@@ -152,6 +152,17 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   // analyzed again with the join of both in-states (PopResult.Restart). A node then has at most one active frame,
   // whose in-state grows like the in-state of a loop head.
   var restartable: Dom => Boolean = null
+  // With Opts.restartLoopsInInvocation: for a restartable node, the node that owns its frames (e.g., the method entry
+  // of a loop head), or None. A frame of the node is restarted only if it lies above the innermost active frame of
+  // its owner, i.e., in the same invocation of the method; a frame of an outer invocation is kept, and a new frame
+  // is pushed. The owner must be tracked (restartable or joinedPush). Null: every active frame is restarted.
+  var restartOwner: Dom => Option[Dom] = null
+  private def restartsActiveFrame(dom: Dom, activeHeight: Int): Boolean =
+    restartOwner == null || (restartOwner(dom) match
+      case Some(owner) => activeByNode.get(owner) match
+        case Some((_, ownerHeight) :: _) => ownerHeight < activeHeight
+        case _ => true
+      case None => true)
   // With Opts.joinLoops (sturdy-fixpoint-lean, Iteration.lean, `StackWidening`): the nodes (e.g., loop heads) whose
   // requests are widened with the in-state of their active frame, or null. A request that the active frame covers is
   // a recurrent call of that frame; otherwise a new frame is pushed with the joined in-state. Unlike a restart, the
@@ -277,7 +288,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
 
         // restart the active frame of the node instead of pushing a new one
         if (restartable != null && restartable(dom)) activeByNode.get(dom) match
-          case Some((activeIn, activeHeight) :: _) =>
+          case Some((activeIn, activeHeight) :: _) if restartsActiveFrame(dom, activeHeight) =>
             val joined = state.joinIn[Unit](using unitJoin)(dom)(((), activeIn), ((), widenedIn)).get._2
             val activeFrame = (dom, activeIn)
             stack.get(activeFrame) match

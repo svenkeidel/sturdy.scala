@@ -51,6 +51,12 @@ final class Innermost[Dom, Codom, Ctx]
     case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.restartable = p
     case _ => throw IllegalStateException("restarts of frames need StackedStates")
 
+  /** With `Opts.restartLoopsInInvocation`: the owner of the frames of a restartable node (see
+   * `StackedStates.restartOwner`). */
+  def setRestartOwner(p: Dom => Option[Dom]): Unit = stack match
+    case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.restartOwner = p
+    case _ => throw IllegalStateException("restarts of frames need StackedStates")
+
   /** With `Opts.joinLoops`: the nodes whose requests are widened with the in-state of their active frame (see
    * `StackedStates.joinedPush`). */
   def setJoinedPush(p: Dom => Boolean): Unit = stack match

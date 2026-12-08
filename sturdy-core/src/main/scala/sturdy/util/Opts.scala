@@ -3,24 +3,29 @@ package sturdy.util
 // Switches for the performance changes of the fixpoint algorithm and the constant analysis of JVM bytecode (see
 // sturdy-jvm-bytecode/REAL_PROGRAMS.md, "Running time with the global heap"). They are read once from the environment
 // variable STURDY_OPTS (or the system property sturdy.opts): a comma-separated list of numbers and ranges, e.g.
-// "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 7 and 8 are enabled; an empty value
+// "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 7, 8 and 11 are enabled; an empty value
 // (STURDY_OPTS=) disables all of them. Changes 4 and 5 are proven sound in sturdy-fixpoint-lean (Iteration.lean,
 // Rounds.lean); change 7 is not covered by the proofs (see the README there), and change 6 is unsound.
 // The former changes 1-3 are always enabled and no longer switches (numbers 1-3 are ignored): joins keep the
 // identity of unchanged values, abstract objects and references cache their hash codes, and the joins of the pending
-// exceptions of alternative computations take the other side if one side is unchanged.
+// exceptions of alternative computations take the other side if one side is unchanged. The former change 9 (restart
+// the active frame of any loop head, also of an outer invocation of the method) is removed; it is replaced by 11
+// (number 9 is ignored).
 //   4  the stability of fixpoint results is decided per frame
 //   5  the fixpoint cache is kept across the rounds of the analysis with a global heap
 //   6  each fixpoint node is computed with one growing in-state
 //   7  the class initialization state and the static field table are global, like the heap
 //   8  a recursive call of a method whose in-state the active frame of the method does not cover restarts that frame
 //      with the joined in-state instead of unfolding the recursion (proven sound in Iteration.lean, `Restart`)
-//   9  with 8, also a loop head reached with an in-state that its active frame does not cover restarts that frame
-//      (the same rule, `Restart` chooses any frame on the stack)
 //  10  a loop head reached with an in-state that its active frame does not cover is analyzed in a new frame with the
-//      join of both in-states (stack widening, Iteration.lean, `StackWidening`); the frames above are kept
+//      join of both in-states (stack widening, Iteration.lean, `StackWidening`); the frames above are kept. Only
+//      without 11
+//  11  with 8, also a loop head reached with an in-state that its active frame does not cover restarts that frame,
+//      if the frame belongs to the same invocation of the method (it lies above the innermost active frame of the
+//      method's entry; the same rule, `Restart` chooses any frame on the stack); a frame of an outer invocation is
+//      kept and a new frame is pushed
 object Opts:
-  val default: Set[Int] = Set(4, 5, 7, 8)
+  val default: Set[Int] = Set(4, 5, 7, 8, 11)
 
   val enabled: Set[Int] =
     sys.env.get("STURDY_OPTS").orElse(sys.props.get("sturdy.opts")).map(parse).getOrElse(default)
@@ -38,7 +43,7 @@ object Opts:
   final val joinedInStates: Boolean = enabled(6)
   final val globalClassState: Boolean = enabled(7)
   final val restartFrames: Boolean = enabled(8)
-  final val restartLoops: Boolean = enabled(9)
   final val joinLoops: Boolean = enabled(10)
+  final val restartLoopsInInvocation: Boolean = enabled(11)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")

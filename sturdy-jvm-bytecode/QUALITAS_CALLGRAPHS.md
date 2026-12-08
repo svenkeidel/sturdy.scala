@@ -194,7 +194,7 @@ and precision 0.782; the pooled numbers become P 0.792, R 0.326. The table above
 The boundary analysis above led to changes of the fixpoint algorithm, new models of JDK methods, and an analysis of
 all jars of the class path. Results of the corpus with these changes are at the end of this section.
 
-### Fixpoint algorithm: restarts instead of unfolding (`Opts` 8 and 10)
+### Fixpoint algorithm: restarts instead of unfolding (`Opts` 8, 10 and 11)
 
 Method entries and loop heads are fixpoint nodes keyed by their in-state (`StackedStates`). A recursive call whose
 in-state is not covered by the active frame of the method was analyzed in a new frame. With a growing in-state (e.g.,
@@ -219,10 +219,16 @@ plays its role. The new rule joins per method entry within this design:
   method does not cover restarts that frame: the frames above it are abandoned, and the frame is analyzed again with
   the join of both in-states. A method has at most one active frame, whose in-state grows like the in-state of a loop
   head in a worklist algorithm. The number of restarts is bounded by the height of the in-state lattice.
-* **Loop heads.** Restarting loop heads in the same way (`Opts` 9) thrashes when the loops are deep in the stack
-  (batik's DOM event loops: recall of batik-1.19 drops from 0.43 to 0.13). Instead, `Opts` 10 widens the
-  request of a loop head with the in-state of its active frame and pushes a new frame with the joined in-state,
-  keeping the frames above (a stack widening).
+* **Loop heads** (`Opts` 11, default). A loop head whose in-state the active frame of that loop head does not cover
+  restarts that frame, but only if the frame belongs to the current invocation of the method: it lies above the
+  innermost active frame of the method's entry. A frame of an outer invocation is kept, and a new frame is pushed.
+  Restarting every active frame of a loop head (the former `Opts` 9, removed) thrashes when the same method is
+  invoked again within one of its loops: the callback model of the SAX parser nests the calls of
+  `SAXDocumentFactory.startElement`, the restart joined the attribute loop of an inner call with that of an outer call,
+  and `setAttributeNS` was then restarted with one more element class at a time (recall of batik-1.19 dropped from
+  0.43 to 0.13, see "Loop heads: restarts within an invocation" below). Without 11, `Opts` 10 widens the request of a
+  loop head with the in-state of its active frame and pushes a new frame with the joined in-state, keeping the frames
+  above (a stack widening).
 
 Both are proven sound in `sturdy-fixpoint-lean` (`Iteration.lean`): the `Restart` rule of `Iter.solve` may choose
 any frame on the stack and analyze the join instead, and `StackWidening.joinActive` is an instance of the stack
@@ -293,9 +299,41 @@ Pooled: TP 163,739 of |A| 240,542 and |G| 371,841, precision 0.681 (before 0.792
   intermediate run), recall was 0.455.
 * jgrapht completed 8 rounds before and now times out in round 3 (0.632 → 0.552).
 
-Switches 9 and 10 compared on the same build (pooled TP): 1-5,7,8: 161,330; 1-5,7,8,10: 159,802; 1-5,7,8,9: 90,234
-without commons-collections (batik-1.19 drops to 0.134, while javacc-8.1.0 reaches 0.766 and lucene 0.699). Neither is
-enabled by default.
+Switches 9 (since removed) and 10 compared on the same build (pooled TP): 1-5,7,8: 161,330; 1-5,7,8,10: 159,802;
+1-5,7,8,9: 90,234 without commons-collections (batik-1.19 drops to 0.134, while javacc-8.1.0 reaches 0.766 and lucene
+0.699).
+
+### Loop heads: restarts within an invocation (`Opts` 11)
+
+Every jump target is a fixpoint node (`FixIn.Jump(pc, method)`), and a jump enters its target as a nested fixpoint
+call. Without restarts of loop heads, a loop whose in-state grows unfolds, and the arms of a switch that jump to the
+same merge point are not joined.
+
+* **jasml-0.10** ran out of memory with 4, 5 and 7 GB in 90 minutes. Almost all of the analysis was in
+  `SourceCodeParser.parseMethodInstructions`, entered 2.9 million times: its token loop (pc 70) has an opcode switch
+  with 18 arms that jump to the merge point at pc 3977, with 15 allocation sites of `Attribute_Code$Opcode`. Each
+  unrolled iteration added one allocation site to the local of the current opcode and set some `int` locals from 0
+  to Top, so the loop head was analyzed once per combination of these, and the cache kept all of them.
+* **batik-1.19** with the former `Opts` 9: the SAX model nests the callbacks, so a call of `startElement` is analyzed
+  within another one. The inner call reached the attribute loop (pc 533) of `startElement` while the outer call's
+  frame of that loop was active, and the restart joined both: the element became several element classes. Then
+  `setAttributeNS` was restarted 32,274 times (253 times without 9), each time with one more element class as
+  receiver (`SVGOMFlowRegionBreakElement`, `+SVGOMSymbolElement`, `+SVGOMGlyphRefElement`, ...), abandoning about
+  11 frames each time, which store nothing in the cache. The analysis did not get past the construction of the DOM:
+  5,638 true edges were lost (CSS engine 2,032, bridge 1,408, image rendering 659, GVT 234) and none were gained.
+
+`Opts` 11 restarts only the frames of a loop head of the current invocation (on the merged build, `Opts` 4,5,7,8 plus
+the one compared; batik 600 s, jasml up to 900 s, 5 GB):
+
+| Switches | batik-1.19 | jasml-0.10 |
+|---|---|---|
+| 4,5,7,8 | Timeout (2), P 0.653, R 0.407 | out of memory (90 min), P 0.805, R 0.769 |
+| 4,5,7,8,9 (removed) | Timeout (2), P 0.753, R 0.138 | Completed (4) in 23 s, P 0.749, R 0.911 |
+| 4,5,7,8,10 | – | Timeout (1) at 900 s, P 0.804, R 0.844 |
+| 4,5,7,8,11 | Timeout (2), P 0.657, R 0.407 | Completed (4) in 14 s, P 0.749, R 0.911 |
+
+On batik, 11 and the default differ by 190 and 178 true edges in either direction. `setAttributeNS` is still
+entered 208k times with 11 (17k without), so some restarts within an invocation still repeat work there.
 
 ### Remaining causes at the FN boundary
 

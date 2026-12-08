@@ -557,11 +557,15 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
               // with Opts.restartFrames, recursive calls of a method restart its active frame with the joined in-state
               if Opts.restartFrames then iteration.setRestartable:
                 case FixIn.Jump(0, _) => true
-                // with Opts.restartLoops, also the loop heads (the other jump targets)
-                case FixIn.Jump(_, _) => Opts.restartLoops
+                // with Opts.restartLoopsInInvocation, also the loop heads (the other jump targets), but only the frames
+                // of the current invocation of their method (the frames above the innermost frame of its entry)
+                case FixIn.Jump(_, _) => Opts.restartLoopsInInvocation
                 case _ => false
+              if Opts.restartFrames && Opts.restartLoopsInInvocation then iteration.setRestartOwner:
+                case FixIn.Jump(pc, mth) if pc != 0 => Some(FixIn.Jump(0, mth))
+                case _ => None
               if Opts.joinLoops then iteration.setJoinedPush:
-                case FixIn.Jump(pc, _) => pc != 0 && !Opts.restartLoops
+                case FixIn.Jump(pc, _) => pc != 0 && !Opts.restartLoopsInInvocation
                 case _ => false
               iteration }
           )
