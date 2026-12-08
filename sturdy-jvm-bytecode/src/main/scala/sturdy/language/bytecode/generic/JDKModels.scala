@@ -272,6 +272,20 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def collectionsMax(c: V)(using Site, Fixed): Option[V] = None
   def collectionsMin(c: V)(using Site, Fixed): Option[V] = None
 
+  // the factories of the immutable collections and maps (List.of, Set.of, Map.of, Map.ofEntries, Map.entry, copyOf):
+  // the elements are the arguments, or the elements of the array of the varargs overload
+  def listOf(elements: Seq[V])(using Site, Fixed): Option[V] = None
+  def listOfArray(elements: V)(using Site, Fixed): Option[V] = None
+  def listCopyOf(c: V)(using Site, Fixed): Option[V] = None
+  def setOf(elements: Seq[V])(using Site, Fixed): Option[V] = None
+  def setOfArray(elements: V)(using Site, Fixed): Option[V] = None
+  def setCopyOf(c: V)(using Site, Fixed): Option[V] = None
+  // the keys and the values alternate
+  def mapOf(keysAndValues: Seq[V])(using Site, Fixed): Option[V] = None
+  def mapOfEntries(entries: V)(using Site, Fixed): Option[V] = None
+  def mapCopyOf(map: V)(using Site, Fixed): Option[V] = None
+  def mapEntry(key: V, value: V)(using Site, Fixed): Option[V] = None
+
   // -------------------------------------------------------------------------------------------------------------
   // the constructors of the collections and maps of java.util
 
@@ -304,6 +318,12 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def collectionIsEmpty(c: V)(using Site, Fixed): Option[V] = None
   def collectionHashCode(c: V)(using Site, Fixed): Option[V] = None
   def collectionClear(c: V)(using Site, Fixed): Option[V] = None
+  // the methods that call functions of the program on the elements: Collection.removeIf, Iterable.forEach (also of
+  // Iterable.forEach above), List.replaceAll, List.sort, Collection.toArray(IntFunction)
+  def collectionRemoveIf(c: V, filter: V)(using Site, Fixed): Option[V] = None
+  def listReplaceAll(list: V, operator: V)(using Site, Fixed): Option[V] = None
+  def listSort(list: V, comparator: V)(using Site, Fixed): Option[V] = None
+  def collectionToArrayGenerator(c: V, generator: V)(using Site, Fixed): Option[V] = None
   // the clone methods of the collection classes (ArrayList.clone, HashSet.clone, ...)
   def collectionClone(c: V)(using Site, Fixed): Option[V] = None
   // ArrayList.trimToSize, Vector.trimToSize, ArrayList.ensureCapacity, Vector.ensureCapacity
@@ -387,6 +407,16 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def mapIsEmpty(map: V)(using Site, Fixed): Option[V] = None
   def mapHashCode(map: V)(using Site, Fixed): Option[V] = None
   def mapClear(map: V)(using Site, Fixed): Option[V] = None
+  def mapReplace(map: V, key: V, value: V)(using Site, Fixed): Option[V] = None
+  def mapReplace(map: V, key: V, oldValue: V, newValue: V)(using Site, Fixed): Option[V] = None
+  def mapRemove(map: V, key: V, value: V)(using Site, Fixed): Option[V] = None
+  // the methods that call functions of the program on the keys and values
+  def mapForEach(map: V, action: V)(using Site, Fixed): Option[V] = None
+  def mapReplaceAll(map: V, function: V)(using Site, Fixed): Option[V] = None
+  def mapComputeIfAbsent(map: V, key: V, mappingFunction: V)(using Site, Fixed): Option[V] = None
+  def mapComputeIfPresent(map: V, key: V, remappingFunction: V)(using Site, Fixed): Option[V] = None
+  def mapCompute(map: V, key: V, remappingFunction: V)(using Site, Fixed): Option[V] = None
+  def mapMerge(map: V, key: V, value: V, remappingFunction: V)(using Site, Fixed): Option[V] = None
   // the clone methods of the map classes (HashMap.clone, TreeMap.clone, Hashtable.clone, ...)
   def mapClone(map: V)(using Site, Fixed): Option[V] = None
   def sortedMapFirstKey(map: V)(using Site, Fixed): Option[V] = None
@@ -419,6 +449,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def iteratorHasNext(it: V)(using Site, Fixed): Option[V] = None
   def iteratorNext(it: V)(using Site, Fixed): Option[V] = None
   def iteratorRemove(it: V)(using Site, Fixed): Option[V] = None
+  def iteratorForEachRemaining(it: V, action: V)(using Site, Fixed): Option[V] = None
   def listIteratorHasPrevious(it: V)(using Site, Fixed): Option[V] = None
   def listIteratorPrevious(it: V)(using Site, Fixed): Option[V] = None
   def listIteratorNextIndex(it: V)(using Site, Fixed): Option[V] = None
@@ -700,6 +731,13 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/util/Collections.shuffle(Ljava/util/List;)V")(a => collectionsShuffle(a(0))),
     op(s"java/util/Collections.max($Coll)$Obj")(a => collectionsMax(a(0))),
     op(s"java/util/Collections.min($Coll)$Obj")(a => collectionsMin(a(0))),
+    op(s"java/util/List.of([$Obj)Ljava/util/List;")(a => listOfArray(a(0))),
+    op(s"java/util/List.copyOf($Coll)Ljava/util/List;")(a => listCopyOf(a(0))),
+    op(s"java/util/Set.of([$Obj)Ljava/util/Set;")(a => setOfArray(a(0))),
+    op(s"java/util/Set.copyOf($Coll)Ljava/util/Set;")(a => setCopyOf(a(0))),
+    op(s"java/util/Map.ofEntries([Ljava/util/Map$$Entry;)Ljava/util/Map;")(a => mapOfEntries(a(0))),
+    op(s"java/util/Map.copyOf(Ljava/util/Map;)Ljava/util/Map;")(a => mapCopyOf(a(0))),
+    op(s"java/util/Map.entry($Obj$Obj)Ljava/util/Map$$Entry;")(a => mapEntry(a(0), a(1))),
 
     op(s"java/sql/DriverManager.registerDriver(Ljava/sql/Driver;)V")(a => driverManagerRegisterDriver(a(0))),
     op(s"java/sql/DriverManager.registerDriver(Ljava/sql/Driver;Ljava/sql/DriverAction;)V")(a => driverManagerRegisterDriver(a(0), a(1))),
@@ -741,6 +779,10 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"javax/xml/xpath/XPathFactory.newInstance($Str${Str}Ljava/lang/ClassLoader;)Ljavax/xml/xpath/XPathFactory;")(a => xPathFactoryNewInstance(a(0), a(1), a(2))),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader()Lorg/xml/sax/XMLReader;")(_ => xmlReaderFactoryCreateXMLReader()),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader($Str)Lorg/xml/sax/XMLReader;")(a => xmlReaderFactoryCreateXMLReader(a(0))),
+  ) ++ (0 to 10).flatMap(n => Seq(
+    op(s"java/util/List.of(${Obj * n})Ljava/util/List;")(a => listOf(a.take(n))),
+    op(s"java/util/Set.of(${Obj * n})Ljava/util/Set;")(a => setOf(a.take(n))),
+    op(s"java/util/Map.of(${Obj * (2 * n)})Ljava/util/Map;")(a => mapOf(a.take(2 * n))))
   ) ++ Seq(BooleanType, CharType, IntegerType, LongType, FloatType, DoubleType).map(t =>
     op(s"java/lang/String.valueOf(${t.toJVMTypeName})$Str")(a => stringValueOfPrimitive(a(0), t))
   ) ++ Seq("java/lang/StringBuilder", "java/lang/StringBuffer").flatMap(cls => Seq(
@@ -818,7 +860,8 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("set", s"($Obj)V")(a => listIteratorSet(a(0), a(1))),
       op("add", s"($Obj)V")(a => listIteratorAdd(a(0), a(1))),
       op("hasMoreElements", "()Z")(a => enumerationHasMoreElements(a(0))),
-      op("nextElement", s"()$Obj")(a => enumerationNextElement(a(0))))),
+      op("nextElement", s"()$Obj")(a => enumerationNextElement(a(0))),
+      op("forEachRemaining", "(Ljava/util/function/Consumer;)V")(a => iteratorForEachRemaining(a(0), a(1))))),
     Family(Seq(ClassType("java/util/Map"), ClassType("java/util/Dictionary")), constructorOps ++ Map(
       op("put", s"($Obj$Obj)$Obj")(a => mapPut(a(0), a(1), a(2))),
       op("putIfAbsent", s"($Obj$Obj)$Obj")(a => mapPutIfAbsent(a(0), a(1), a(2))),
@@ -839,6 +882,15 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("hashCode", "()I")(a => mapHashCode(a(0))),
       op("clear", "()V")(a => mapClear(a(0))),
       op("clone", s"()$Obj")(a => mapClone(a(0))),
+      op("replace", s"($Obj$Obj)$Obj")(a => mapReplace(a(0), a(1), a(2))),
+      op("replace", s"($Obj$Obj$Obj)Z")(a => mapReplace(a(0), a(1), a(2), a(3))),
+      op("remove", s"($Obj$Obj)Z")(a => mapRemove(a(0), a(1), a(2))),
+      op("forEach", "(Ljava/util/function/BiConsumer;)V")(a => mapForEach(a(0), a(1))),
+      op("replaceAll", "(Ljava/util/function/BiFunction;)V")(a => mapReplaceAll(a(0), a(1))),
+      op("computeIfAbsent", s"(${Obj}Ljava/util/function/Function;)$Obj")(a => mapComputeIfAbsent(a(0), a(1), a(2))),
+      op("computeIfPresent", s"(${Obj}Ljava/util/function/BiFunction;)$Obj")(a => mapComputeIfPresent(a(0), a(1), a(2))),
+      op("compute", s"(${Obj}Ljava/util/function/BiFunction;)$Obj")(a => mapCompute(a(0), a(1), a(2))),
+      op("merge", s"($Obj${Obj}Ljava/util/function/BiFunction;)$Obj")(a => mapMerge(a(0), a(1), a(2), a(3))),
       op("firstKey", s"()$Obj")(a => sortedMapFirstKey(a(0))),
       op("lastKey", s"()$Obj")(a => sortedMapLastKey(a(0))),
       op("headMap", s"($Obj)Ljava/util/SortedMap;")(a => sortedMapHeadMap(a(0), a(1))),
@@ -875,6 +927,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("hashCode", "()I")(a => collectionHashCode(a(0))),
       op("clear", "()V")(a => collectionClear(a(0))),
       op("clone", s"()$Obj")(a => collectionClone(a(0))),
+      op("forEach", "(Ljava/util/function/Consumer;)V")(a => iterableForEach(a(0), a(1))),
+      op("removeIf", "(Ljava/util/function/Predicate;)Z")(a => collectionRemoveIf(a(0), a(1))),
+      op("replaceAll", "(Ljava/util/function/UnaryOperator;)V")(a => listReplaceAll(a(0), a(1))),
+      op("sort", "(Ljava/util/Comparator;)V")(a => listSort(a(0), a(1))),
+      op("toArray", "(Ljava/util/function/IntFunction;)[Ljava/lang/Object;")(a => collectionToArrayGenerator(a(0), a(1))),
       op("trimToSize", "()V")(a => collectionTrimToSize(a(0))),
       op("ensureCapacity", "(I)V")(a => collectionEnsureCapacity(a(0), a(1))),
       op("add", s"(I$Obj)V")(a => listAdd(a(0), a(1), a(2))),

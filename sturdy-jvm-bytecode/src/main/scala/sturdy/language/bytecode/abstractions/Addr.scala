@@ -14,6 +14,9 @@ enum Addr extends ManageableAddr(true) with AbstractAddr[Addr]:
   case Object(site: Site)
   case Field(site: Site, ident: FieldIdent)
   case Static(ident: FieldIdent)
+  // abstract interpreters: the summary of the contents of the collections or maps of the JDK allocated at the site
+  // (see analyses.ConstantAnalysis.AbstractCollection and AbstractMap)
+  case Contents(site: Site, slot: ContentSlot)
 
   // implementation without much thought put into it currently
   override def isEmpty: Boolean = false
@@ -23,6 +26,11 @@ enum Addr extends ManageableAddr(true) with AbstractAddr[Addr]:
   override def reduce[A](f: Addr => A)(using Join[A]): A = f(this)
 
   override def iterator: Iterator[Addr] = Iterator(this)
+
+// the summaries of the contents of a collection (its elements and its comparator) or of a map (its keys, its values
+// and its comparator)
+enum ContentSlot:
+  case Elements, Keys, Values, Comparator
 
 given Finite[Addr] with {}
 

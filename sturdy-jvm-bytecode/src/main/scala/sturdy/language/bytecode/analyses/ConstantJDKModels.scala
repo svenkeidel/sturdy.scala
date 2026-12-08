@@ -23,10 +23,14 @@ import java.net.URL
 // the objects of the program that the library methods return:
 //
 // - Object.clone: a shallow copy of the receiver, allocated at the call site.
-// - collections and maps (java.util): every collection or map object that the program allocates has abstract contents,
-//   stored at synthetic fields of the object: the elements of a collection, or the keys and the values of a map. The
-//   models of the methods that add elements (add, put, addAll, ...) join the added values into the contents (weak
-//   updates), the models of the methods that return elements (get, remove, poll, next, ...) return the contents.
+// - collections and maps (java.util): the collections and maps of library classes are abstract values of their own
+//   (ConstantAnalysis.AbstractCollection and AbstractMap) without the fields of their classes: all elements of a
+//   collection are summarized by a single abstract location per allocation site, and the keys and the values of a map
+//   by one location each (Addr.Contents). The models of the methods that add elements (add, put, addAll, ...) join the
+//   added values into the summaries (weak updates), the models of the methods that return elements (get, remove, poll,
+//   next, ...) return the summaries. The methods that take functions of the program (forEach, removeIf, replaceAll,
+//   sort, computeIfAbsent, compute, merge, ...) call them on the summaries and add their results; the factories of
+//   immutable collections (List.of, Set.of, Map.of, Map.entry, copyOf) allocate collections with their arguments.
 //   Iterators, views (keySet, values, entrySet, subList, unmodifiable wrappers, Arrays.asList) and map entries are
 //   abstract objects allocated at Site.LibraryView(kind, call site) that refer to the object whose contents they
 //   give access to. Their class is the interface that the library method declares (their concrete class is unknown),
@@ -166,14 +170,10 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   private val IllegalArgumentException = ClassType("java/lang/IllegalArgumentException")
 
   // the slots of the contents: the elements of a collection (the keys of a map), the values of a map, and the
-  // comparator of a sorted collection
+  // comparator of a sorted collection. A collection or a map stores them in its summaries (AbstractCollection,
+  // AbstractMap); a view gives access to the contents of the object that it refers to.
   private enum Slot:
     case Elements, Values, Comparator
-
-  private def slotIdent(slot: Slot): FieldIdent = slot match
-    case Slot.Elements => FieldIdent(ClassType.Object, "$elements", ClassType.Object)
-    case Slot.Values => FieldIdent(ClassType.Object, "$values", ClassType.Object)
-    case Slot.Comparator => FieldIdent(ClassType.Object, "$comparator", ClassType.Object)
 
   // the object whose contents a view gives access to
   private val Backing = FieldIdent(ClassType.Object, "$backing", ClassType.Object)
@@ -188,12 +188,12 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   def isView(o: AbstractObject): Boolean = viewKind(o).isDefined
 
-  private val containerTypes = Seq(CollectionType, MapType, DictionaryType)
-
-  // collections and maps of library classes allocated by the program, and views. Other iterators (e.g., Scanner,
-  // StringTokenizer) are not containers: their elements do not come from methods that add elements.
-  def isContainer(o: AbstractObject): Boolean =
-    isView(o) || (project.isLibraryType(o.cls.thisType) && containerTypes.exists(t => isSubtype(o.cls.thisType, t)))
+  // collections and maps of library classes (AbstractCollection, AbstractMap, see ConstantAnalysis.Instance.containerKind)
+  // and views. Other iterators (e.g., Scanner, StringTokenizer) are not containers: their elements do not come from
+  // methods that add elements.
+  def isContainer(o: AbstractObject): Boolean = o match
+    case _: AbstractCollection | _: AbstractMap => true
+    case _ => isView(o)
 
   // where the contents of a slot of a value are stored
   private enum Source:
@@ -216,9 +216,23 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   private def objectSources(o: AbstractObject, slot: Slot, depth: Int): Seq[Source] =
     def viewed(s: Slot) = sources(backing(o), s, depth + 1)
+    o match
+      // the summaries of the contents
+      case c: AbstractCollection => slot match
+        case Slot.Elements => Seq(Source.Stored(c.elements))
+        case Slot.Values => Seq()
+        case Slot.Comparator => Seq(Source.Stored(c.comparator))
+      case m: AbstractMap => slot match
+        case Slot.Elements => Seq(Source.Stored(m.keys))
+        case Slot.Values => Seq(Source.Stored(m.values))
+        case Slot.Comparator => Seq(Source.Stored(m.comparator))
+      case _ => viewSources(o, slot, viewed)
+
+  private def viewSources(o: AbstractObject, slot: Slot, viewed: Slot => Seq[Source]): Seq[Source] =
     viewKind(o) match
-      case None => if isContainer(o) then Seq(Source.Stored(fieldAddr(o, slotIdent(slot)))) else Seq(Source.Unknown)
-      case Some(ViewKind.Owned) => Seq(Source.Stored(fieldAddr(o, slotIdent(slot))))
+      case None => Seq(Source.Unknown)
+      // the collections that the models allocate are AbstractCollections and AbstractMaps
+      case Some(ViewKind.Owned) => Seq(Source.Unknown)
       case Some(ViewKind.Map) => viewed(slot)
       case Some(ViewKind.Entry) => if slot == Slot.Comparator then Seq() else viewed(slot)
       case Some(ViewKind.Elements) => if slot == Slot.Values then Seq() else viewed(slot)
@@ -489,13 +503,13 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   override def serviceLoaderReload(loader: Value)(using site: Site, fixed: Fixed): Option[Value] = onServiceLoader(loader)(_ => void)
 
+  // the consumer is called on the elements of the service loader or of the collection (or not at all, if it is empty)
   override def iterableForEach(iterable: Value, consumer: Value)(using site: Site, fixed: Fixed): Option[Value] =
     onServiceLoader(iterable): self =>
       nonNull(consumer): c =>
-        read(self, Slot.Elements).foreach(e => alternatives(Seq(
-          () => { callBack(c, ClassType("java/util/function/Consumer"), "accept", "(Ljava/lang/Object;)V", Seq(e), InvokeType.Interface); void },
-          () => void)))
+        read(self, Slot.Elements).foreach(e => maybe(apply(c, ConsumerType, "accept", "(Ljava/lang/Object;)V", Seq(e))))
         mayThrow(void, ServiceConfigurationError)
+    .orElse(eachElement(iterable, consumer, ConsumerType, "accept", "(Ljava/lang/Object;)V"))
 
   // -------------------------------------------------------------------------------------------------------------
   // the factories of JAXP and StAX (DocumentBuilderFactory.newInstance, TransformerFactory.newInstance, ...): the
@@ -886,9 +900,10 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
     val exceptions = if isSorted(container) then Seq(ClassType.ClassCastException) else Seq()
     if requiresNonNull then nonNull(key)(_ => mayThrow(f, exceptions*)) else mayThrow(f, exceptions*)
 
-  // writes through views and wrappers may be unsupported
+  // writes through views and wrappers, and to the (immutable) collections that the models allocate (Collections.emptyList,
+  // List.of, ...), may be unsupported
   private def writable(o: AbstractObject)(f: => Value)(using Site): Value =
-    if isView(o) && viewKind(o) != Some(ViewKind.Owned) then mayThrow(f, UnsupportedOperationException) else f
+    if isView(o) then mayThrow(f, UnsupportedOperationException) else f
 
   // -------------------------------------------------------------------------------------------------------------
   // the dispatch and the operations on the objects of the collections and maps of the model
@@ -1303,6 +1318,226 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   override def collectionsMin(c: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c)
 
   // -------------------------------------------------------------------------------------------------------------
+  // the methods of collections and maps that call functions of the program (lambdas, method references or objects of
+  // the program that implement the functional interfaces): the function is called on the summarized elements, keys
+  // and values (or not at all, since the collection may be empty), and its results are added to the contents. The
+  // exceptions of the function propagate; the library throws ConcurrentModificationException if the function modifies
+  // the collection.
+
+  private val ConsumerType = ClassType("java/util/function/Consumer")
+  private val BiConsumerType = ClassType("java/util/function/BiConsumer")
+  private val FunctionType = ClassType("java/util/function/Function")
+  private val BiFunctionType = ClassType("java/util/function/BiFunction")
+  private val PredicateType = ClassType("java/util/function/Predicate")
+  private val UnaryOperatorType = ClassType("java/util/function/UnaryOperator")
+  private val IntFunctionType = ClassType("java/util/function/IntFunction")
+  private val ObjObj = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
+
+  // the result of the function of the program (an interface method)
+  private def apply(f: Value, iface: ClassType, name: String, descriptor: String, args: Seq[Value])(using Site, Fixed): Value =
+    callResult(f, iface, name, descriptor, args, InvokeType.Interface)
+
+  // the function is called on each element of the container (Iterable.forEach, Iterator.forEachRemaining)
+  private def eachElement(c: Value, f: Value, iface: ClassType, name: String, descriptor: String)(using Site, Fixed): Option[Value] =
+    container(c): o =>
+      nonNull(f): fn =>
+        read(selfOf(o), Slot.Elements).foreach(e => maybe(apply(fn, iface, name, descriptor, Seq(e))))
+        mayThrow(void, ConcurrentModificationException)
+
+  override def iteratorForEachRemaining(it: Value, action: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    eachElement(it, action, ConsumerType, "accept", "(Ljava/lang/Object;)V")
+
+  override def collectionRemoveIf(c: Value, filter: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    nonNull(filter): p =>
+      read(selfOf(o), Slot.Elements).foreach(e => maybe(apply(p, PredicateType, "test", "(Ljava/lang/Object;)Z", Seq(e))))
+      writable(o)(mayThrow(topInt, ConcurrentModificationException))
+
+  override def listReplaceAll(list: Value, operator: Value)(using site: Site, fixed: Fixed): Option[Value] = container(list): o =>
+    nonNull(operator): op =>
+      val self = selfOf(o)
+      read(self, Slot.Elements).foreach: e =>
+        maybe(write(self, Slot.Elements, apply(op, UnaryOperatorType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", Seq(e))))
+      writable(o)(mayThrow(void, ConcurrentModificationException))
+
+  // List.sort compares the elements with the comparator, or with compareTo if the comparator is null
+  override def listSort(list: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] = container(list): o =>
+    read(selfOf(o), Slot.Elements).foreach: e =>
+      if comparator.asRef.mayBeNull then callBack(e, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(e), InvokeType.Interface)
+      if !comparator.asRef.isDefinitelyNull then
+        callBack(comparator, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(e, e), InvokeType.Interface)
+    writable(o)(mayThrow(void, ClassType.ClassCastException, IllegalArgumentException, ConcurrentModificationException))
+
+  // toArray(IntFunction) calls the generator with 0 and stores the elements in the array that it returns if they fit,
+  // otherwise in a new array of the same type (as toArray(Object[]))
+  override def collectionToArrayGenerator(c: Value, generator: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onContainer(c)(_ => Some(nonNull(generator): g =>
+      val array = apply(g, IntFunctionType, "apply", "(I)Ljava/lang/Object;", Seq(topInt))
+      collectionToArray(c, array).get))
+
+  // the action is called on the keys and the values
+  override def mapForEach(map: Value, action: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map): o =>
+    nonNull(action): f =>
+      val self = selfOf(o)
+      (read(self, Slot.Elements), read(self, Slot.Values)) match
+        case (Some(k), Some(v)) => maybe(apply(f, BiConsumerType, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V", Seq(k, v)))
+        case _ => ()
+      mayThrow(void, ConcurrentModificationException)
+
+  // the values are replaced by the results of the function on the keys and the values
+  override def mapReplaceAll(map: Value, function: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map): o =>
+    nonNull(function): f =>
+      val self = selfOf(o)
+      (read(self, Slot.Elements), read(self, Slot.Values)) match
+        case (Some(k), Some(v)) => maybe(write(self, Slot.Values, apply(f, BiFunctionType, "apply", ObjObj, Seq(k, v))))
+        case _ => ()
+      writable(o)(mayThrow(void, ConcurrentModificationException))
+
+  // the operations on the entry of a key: the key is compared with the keys of the map, and the map may refuse it
+  private def onKey(map: Value, key: Value)(f: (AbstractObject, Value) => Value)(using Site, Fixed): Option[Value] = container(map): o =>
+    compareKey(o, key)
+    writable(o)(checkKey(o, key)(f(o, selfOf(o))))
+
+  // stores the key and the value (if it is not null: a null result of a remapping function removes the entry)
+  private def storeEntry(self: Value, key: Value, value: Value): Unit =
+    val r = value.asRef
+    if !r.isDefinitelyNull then
+      write(self, Slot.Elements, key)
+      write(self, Slot.Values, Value.ReferenceValue(r.copy(maybeNull = false)))
+
+  // the result of the function on the key, which becomes the value of the key if it is not null; or the present value
+  override def mapComputeIfAbsent(map: Value, key: Value, mappingFunction: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onKey(map, key): (o, self) =>
+      nonNull(mappingFunction): f =>
+        val computed = () =>
+          val v = apply(f, FunctionType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", Seq(key))
+          storeEntry(self, key, v)
+          mayThrow(v, ConcurrentModificationException)
+        alternatives(read(self, Slot.Values).map(v => () => v).toSeq :+ computed)
+
+  // null if the key is absent, otherwise the result of the function on the key and its value (its new value)
+  override def mapComputeIfPresent(map: Value, key: Value, remappingFunction: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onKey(map, key): (o, self) =>
+      nonNull(remappingFunction): f =>
+        val remapped = read(self, Slot.Values).map: old =>
+          () =>
+            val v = apply(f, BiFunctionType, "apply", ObjObj, Seq(key, old))
+            storeEntry(self, key, v)
+            mayThrow(v, ConcurrentModificationException)
+        alternatives(remapped.toSeq :+ (() => nullValue))
+
+  // the result of the function on the key and its value (null if absent), which becomes the new value
+  override def mapCompute(map: Value, key: Value, remappingFunction: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onKey(map, key): (o, self) =>
+      nonNull(remappingFunction): f =>
+        val v = apply(f, BiFunctionType, "apply", ObjObj, Seq(key, elementOrNull(self, Slot.Values)))
+        storeEntry(self, key, v)
+        mayThrow(v, ConcurrentModificationException)
+
+  // the value if the key is absent, otherwise the result of the function on the present and the given value
+  override def mapMerge(map: Value, key: Value, value: Value, remappingFunction: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onKey(map, key): (o, self) =>
+      nonNull(value)(v => nonNull(remappingFunction): f =>
+        val merged = read(self, Slot.Values).map: old =>
+          () =>
+            val m = apply(f, BiFunctionType, "apply", ObjObj, Seq(old, v))
+            storeEntry(self, key, m)
+            mayThrow(m, ConcurrentModificationException)
+        storeEntry(self, key, v)
+        alternatives((() => v) +: merged.toSeq))
+
+  // replace(key, value): the old value (null if absent), the value replaces it
+  override def mapReplace(map: Value, key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onKey(map, key): (o, self) =>
+      val old = elementOrNull(self, Slot.Values)
+      if read(self, Slot.Elements).isDefined then write(self, Slot.Values, value)
+      if isHashtable(o) then nonNull(value)(_ => old) else old
+
+  // compares the present values with the value (the library calls equals on either)
+  private def compareValue(self: Value, value: Value)(using Site, Fixed): Unit =
+    read(self, Slot.Values).foreach: v =>
+      callBack(value, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(v))
+      callBack(v, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(value))
+
+  // replace(key, oldValue, newValue): compares the present value with oldValue
+  override def mapReplace(map: Value, key: Value, oldValue: Value, newValue: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onKey(map, key): (o, self) =>
+      compareValue(self, oldValue)
+      if read(self, Slot.Elements).isDefined then write(self, Slot.Values, newValue)
+      if isHashtable(o) then nonNull(newValue)(_ => topInt) else topInt
+
+  // remove(key, value): compares the present value with the value
+  override def mapRemove(map: Value, key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onKey(map, key): (o, self) =>
+      compareValue(self, value)
+      topInt
+
+  // -------------------------------------------------------------------------------------------------------------
+  // the factories of the immutable collections and maps (List.of, Set.of, Map.of, ...): collections with their own
+  // contents (Site.LibraryView(Owned)), which reject null elements, and sets and maps duplicate elements or keys. The
+  // elements of sets and the keys of maps are hashed (hashCode and equals).
+
+  // the elements of an array (of the varargs overloads)
+  private def arrayElements(array: Value)(using Site): Option[Value] = read(array, Slot.Elements)
+
+  private def immutable(cls: ClassType, elements: Seq[Value], hashed: Boolean, values: Seq[Value] = Seq())(using Site, Fixed): Value =
+    val c = owned(cls)
+    val self = c.asRef.objects.head
+    elements.foreach: e =>
+      if hashed then compareKey(self, e)
+      write(c, Slot.Elements, e)
+    values.foreach(write(c, Slot.Values, _))
+    val mayBeNull = (elements ++ values).exists(_.asRef.mayBeNull)
+    val duplicates = hashed && elements.size > 1
+    alternatives(Seq(() => c) ++ Option.when(mayBeNull)(() => throwClass(ClassType.NullPointerException)) ++
+      Option.when(duplicates)(() => throwClass(IllegalArgumentException)))
+
+  // the varargs overloads (and copyOf): the elements of the array or collection, which may be null or duplicates
+  private def immutableFrom(cls: ClassType, source: Value, hashed: Boolean, values: Value => Option[Value] = _ => None)(using Site, Fixed): Value =
+    nonNull(source): s =>
+      val elements = read(s, Slot.Elements)
+      val c = owned(cls)
+      val self = c.asRef.objects.head
+      elements.foreach: e =>
+        if hashed then compareKey(self, e)
+        write(c, Slot.Elements, Value.ReferenceValue(e.asRef.copy(maybeNull = false)))
+      values(s).foreach(v => write(c, Slot.Values, Value.ReferenceValue(v.asRef.copy(maybeNull = false))))
+      alternatives(Seq(() => c) ++ Option.when(elements.isDefined)(() => throwClass(ClassType.NullPointerException)) ++
+        Option.when(hashed && elements.isDefined)(() => throwClass(IllegalArgumentException)))
+
+  override def listOf(elements: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] = Some(immutable(ListType, elements, hashed = false))
+  override def setOf(elements: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] = Some(immutable(SetType, elements, hashed = true))
+  override def mapOf(keysAndValues: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val (keys, values) = keysAndValues.grouped(2).map(kv => (kv(0), kv(1))).toSeq.unzip
+    Some(immutable(MapType, keys, hashed = true, values))
+  override def listOfArray(elements: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(immutableFrom(ListType, elements, hashed = false))
+  override def setOfArray(elements: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(immutableFrom(SetType, elements, hashed = true))
+  override def listCopyOf(c: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(immutableFrom(ListType, c, hashed = false))
+  override def setCopyOf(c: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(immutableFrom(SetType, c, hashed = true))
+  override def mapCopyOf(map: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(immutableFrom(MapType, map, hashed = true, m => read(m, Slot.Values)))
+  // the entries of the array: their keys and values
+  override def mapOfEntries(entries: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(entries): a =>
+      val es = arrayElements(a)
+      val m = owned(MapType)
+      es.foreach: e =>
+        nonNull(e): entry =>
+          read(entry, Slot.Elements).foreach: k =>
+            compareKey(m.asRef.objects.head, k)
+            write(m, Slot.Elements, k)
+          read(entry, Slot.Values).foreach(write(m, Slot.Values, _))
+          void
+      alternatives(Seq(() => m) ++ Option.when(es.isDefined)(() => throwClass(ClassType.NullPointerException)) ++
+        Option.when(es.isDefined)(() => throwClass(IllegalArgumentException))))
+  // an entry of a map with the key and the value
+  override def mapEntry(key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(key)(k => nonNull(value): v =>
+      val m = owned(MapType)
+      write(m, Slot.Elements, k)
+      write(m, Slot.Values, v)
+      view(ViewKind.Entry, m, EntryType)))
+
+  // -------------------------------------------------------------------------------------------------------------
   // natives of the VM (Runtime, Thread, System, the security context, processes): the concrete interpreter
   // models them in ConcreteJDKModels. Without a model, the analysis would treat them like any library method, which
   // may write the arrays and library fields of its arguments and throw the exceptions that it declares. The models
@@ -1629,6 +1864,11 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
   private def isBuilder(o: AbstractObject): Boolean =
     sites(o).size == 1 && !isView(o) && isSubtype(o.cls.thisType, AbstractStringBuilderType)
 
+  // builders are plain objects
+  private def withFields(o: AbstractObject, fields: Map[FieldIdent, AddrSet]): AbstractObject = o match
+    case p: PlainObject => p.copy(fields = fields)
+    case _ => o
+
   private def contentAddr(o: AbstractObject): AddrSet = o.fields.getOrElse(BuilderContent, fieldAddr(o, BuilderContent))
 
   private def builderContent(o: AbstractObject): Content =
@@ -1636,7 +1876,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
 
   // all versions of the builder that the appends returned so far, and the base object
   private def versions(o: AbstractObject): Set[AbstractObject] =
-    val base = o.copy(fields = o.fields - BuilderContent)
+    val base = withFields(o, o.fields - BuilderContent)
     store.read(fieldAddr(o, BuilderVersions)).toOption.toSet.flatMap(_.asRef.objects) + base + o
 
   // every reference to the builder sees the new content
@@ -1658,7 +1898,7 @@ class ConstantJDKModels(interp: ConstantAnalysis.Instance) extends JDKModels[Con
     val returned = builders.map: o =>
       val content = concat(builderContent(o), appended)
       if !linear then writeContent(o, content)
-      val version = o.copy(fields = o.fields + (BuilderContent -> PowersetAddr(Addr.Field(Site.BuilderVersion(sites(o).head, site), BuilderContent))))
+      val version = withFields(o, o.fields + (BuilderContent -> PowersetAddr(Addr.Field(Site.BuilderVersion(sites(o).head, site), BuilderContent))))
       store.write(contentAddr(version), strings(content))
       store.write(fieldAddr(o, BuilderVersions), Value.ReferenceValue(objectRef(version)))
       version

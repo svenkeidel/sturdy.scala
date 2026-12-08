@@ -17,7 +17,7 @@ import sturdy.fix
 import sturdy.fix.StackConfig.StackedStates
 import sturdy.fix.{Fixpoint, Logger}
 import sturdy.language.bytecode.{Interpreter, abstractions}
-import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, Exceptions, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Numbers, Site, StaticMethodDeclaration, StringPattern, getIdent, given}
+import sturdy.language.bytecode.abstractions.{Addr, AddrSet, ArrayOpContext, ContentSlot, Exceptions, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Numbers, Site, StaticMethodDeclaration, StringPattern, getIdent, given}
 import sturdy.language.bytecode.algorithms.java6.{resolveField, resolveMethod, selectMethodForInvocation}
 import sturdy.language.bytecode.generic.{BytecodeFailure, BytecodeOps, FixIn, FixOut, JvmExcept, MethodModels, ReflectionLookup, ThrowClass, given}
 import sturdy.language.bytecode.util.{ClassTypeValues, given}
@@ -72,16 +72,51 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   override type TypeRep = ReferenceType
   override type AType = ArrayType
 
+  // the abstract objects: an object with fields (PlainObject), or a collection or a map of the JDK, whose contents are
+  // summarized (AbstractCollection, AbstractMap)
+  sealed trait AbstractObject:
+    def oid: AddrSet
+    def cls: ClassFile
+    // the addresses of the fields of the object
+    def fields: Map[FieldIdent, AddrSet]
+    override def toString: String = s"${cls.thisType.toJava}@${oid.addrs.mkString(",")}"
+
   // abstract objects and references compute their hash code once (the hash code of an object
   // includes its map of fields), and equality compares the hash codes first
-  case class AbstractObject(oid: AddrSet, cls: ClassFile, fields: Map[FieldIdent, AddrSet]):
+  final case class PlainObject(oid: AddrSet, cls: ClassFile, fields: Map[FieldIdent, AddrSet]) extends AbstractObject:
     private val cachedHash: Int = MurmurHash3.productHash(this)
     override def hashCode: Int = cachedHash
     override def equals(o: Any): Boolean = o match
-      case that: AbstractObject =>
+      case that: PlainObject =>
         (this eq that) || (cachedHash == that.cachedHash && cls == that.cls && oid == that.oid && fields == that.fields)
       case _ => false
     override def toString: String = s"${cls.thisType.toJava}@${oid.addrs.mkString(",")}"
+
+  // a collection of the JDK (a list, set, queue, ...) that the program allocates (or a model, see ConstantJDKModels):
+  // all elements of the collection are summarized by a single abstract location per allocation site (Addr.Contents),
+  // and the comparator of a sorted collection by another one. The object has no fields: the fields of the library
+  // classes (e.g., the array of an ArrayList, the table of a HashSet) are only accessed by library methods, whose
+  // models read and write the summaries instead.
+  final case class AbstractCollection(oid: AddrSet, cls: ClassFile, elements: AddrSet, comparator: AddrSet) extends AbstractObject:
+    override def fields: Map[FieldIdent, AddrSet] = Map()
+    override def toString: String = s"${cls.thisType.toJava}[collection]@${oid.addrs.mkString(",")}"
+
+  // a map of the JDK (HashMap, TreeMap, ConcurrentHashMap, Hashtable, Properties, ...): its keys, its values and the
+  // comparator of a sorted map are summarized by one abstract location each per allocation site (Addr.Contents)
+  final case class AbstractMap(oid: AddrSet, cls: ClassFile, keys: AddrSet, values: AddrSet, comparator: AddrSet) extends AbstractObject:
+    override def fields: Map[FieldIdent, AddrSet] = Map()
+    override def toString: String = s"${cls.thisType.toJava}[map]@${oid.addrs.mkString(",")}"
+
+  // the kind of container that an object allocated at a site of the class is (ConstantAnalysis.Instance.containerKind)
+  enum ContainerKind:
+    case Collection, Map
+
+  private def contents(oid: AddrSet, slot: ContentSlot): AddrSet =
+    PowersetAddr(oid.addrs.collect { case Addr.Object(s) => Addr.Contents(s, slot) })
+
+  def makeContainer(oid: AddrSet, cls: ClassFile, kind: ContainerKind): AbstractObject = kind match
+    case ContainerKind.Collection => AbstractCollection(oid, cls, contents(oid, ContentSlot.Elements), contents(oid, ContentSlot.Comparator))
+    case ContainerKind.Map => AbstractMap(oid, cls, contents(oid, ContentSlot.Keys), contents(oid, ContentSlot.Values), contents(oid, ContentSlot.Comparator))
 
   // the length of an array is a unit value like all numbers (abstractions.Numbers). The abstract array keeps the length
   // that is known when the array is allocated: the constant that the bytecode pushes right before the allocation, or
@@ -135,7 +170,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
   // the abstract object of the computed strings that the pattern describes
   def computedStringObject(pattern: StringPattern, stringClass: ClassFile): AbstractObject =
-    AbstractObject(PowersetAddr(Addr.Object(Site.ComputedString(pattern))), stringClass, Map())
+    PlainObject(PowersetAddr(Addr.Object(Site.ComputedString(pattern))), stringClass, Map())
 
   // arrays with the same allocation site and type are merged, joining their lengths
   private def normalizeArrays(arrays: Set[AbstractArray]): Set[AbstractArray] =
@@ -188,16 +223,21 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
   // trimmed: whether the object of the class has no heap cell for the field (Opts.trimLibraryFields): its reads are
   // unknown and its writes are ignored
   class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (Site, StaticMth, Seq[Value]) => Value,
-                          trimmed: (ClassFile, FieldIdent) => Boolean = (_, _) => false)(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
+                          trimmed: (ClassFile, FieldIdent) => Boolean = (_, _) => false,
+                          containerKind: (AddrSet, ClassFile) => Option[ContainerKind] = (_, _) => None)(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
 
+    // collections and maps of the JDK have no fields (AbstractCollection, AbstractMap)
     override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =
-      val fieldAddrs = fields.map: (v, site, name) =>
-        val addr = alloc(site)
-        store.write(addr, v)
-        (name, addr)
-      .toMap
-      objectRef(AbstractObject(oid, c, fieldAddrs))
+      containerKind(oid, c) match
+        case Some(kind) => objectRef(makeContainer(oid, c, kind))
+        case None =>
+          val fieldAddrs = fields.map: (v, site, name) =>
+            val addr = alloc(site)
+            store.write(addr, v)
+            (name, addr)
+          .toMap
+          objectRef(PlainObject(oid, c, fieldAddrs))
 
     private def npe(site: Site): Nothing = throwClass(site)(ClassType.NullPointerException)
 
@@ -207,7 +247,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val reads: Seq[() => Value] = ref.objects.toSeq.map: o =>
         () => o.fields.get(field) match
           case Some(addr) => store.read(addr).getOrElse(topOf(field.fieldType))
-          case None if trimmed(o.cls, field) => topOf(field.fieldType)
+          case None if trimmed(o.cls, field) || !o.isInstanceOf[PlainObject] => topOf(field.fieldType)
           case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
       onTargets(reads ++
         Option.when(ref.unknown)(() => topOf(field.fieldType)) ++
@@ -220,7 +260,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       val writes: Seq[() => Unit] = ref.objects.toSeq.map: o =>
         () => o.fields.get(field) match
           case Some(addr) => store.write(addr, v)
-          case None if trimmed(o.cls, field) => ()
+          case None if trimmed(o.cls, field) || !o.isInstanceOf[PlainObject] => ()
           case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
       onTargets(writes ++
         // writes to unknown objects are ignored
@@ -723,6 +763,26 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
       !withoutFields(ct) && (!Opts.trimLibraryFields || !project.isLibraryType(ct) || field.isPublic || field.isProtected ||
         (!field.isPrivate && applicationPackages.contains(ct.packageName)) || modelFields.contains((ct.fqn, field.name)))
 
+    // the collections and maps of the JDK are AbstractCollections and AbstractMaps: the objects of library classes that
+    // are subtypes of Collection, Map or Dictionary, and the collections and maps that the models allocate with their
+    // own contents (Site.LibraryView(Owned), e.g., Collections.emptyList, a ServiceLoader). The other views of the
+    // models (iterators, key sets, entries, ...) are plain objects that refer to the object whose contents they give
+    // access to (ConstantJDKModels).
+    private val containerKinds = scala.collection.mutable.HashMap[ClassType, Option[ContainerKind]]()
+    private def containerKind(oid: AddrSet, cls: ClassFile): Option[ContainerKind] =
+      val sites = oid.addrs.collect { case Addr.Object(s) => s }
+      val owned = sites.nonEmpty && sites.forall { case Site.LibraryView(abstractions.ViewKind.Owned, _) => true; case _ => false }
+      val view = sites.exists { case Site.LibraryView(_, _) => true; case _ => false }
+      if view && !owned then None
+      else
+        val kind = containerKinds.getOrElseUpdate(cls.thisType,
+          if !project.isLibraryType(cls.thisType) then None
+          else if isSubtype(cls.thisType, ClassType("java/util/Map")) || isSubtype(cls.thisType, ClassType("java/util/Dictionary")) then Some(ContainerKind.Map)
+          else if isSubtype(cls.thisType, ClassType("java/util/Collection")) then Some(ContainerKind.Collection)
+          else None)
+        // the collections of the models (e.g., ServiceLoader, which is only Iterable)
+        if owned then kind.orElse(Some(ContainerKind.Collection)) else kind
+
     private def withoutFields(ct: ClassType): Boolean =
       ct == ClassType.String || (project.isLibraryType(ct) && isSubtype(ct, ClassType.Throwable))
 
@@ -772,7 +832,7 @@ object ConstantAnalysis extends Interpreter, Numbers, Exceptions:
 
     override val objectOps: ObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin] =
       new LiftedObjectOps[FieldName, Addr, ConstantAnalysis.Value, ClassFile, ConstantAnalysis.Value, Site, Method, StaticMth, ConstantAnalysis.Value, InvokeContext, FieldAccessContext, WithJoin, RefValue, I32](_.asRef, Value.ReferenceValue.apply, _.asInt32, Value.Int32.apply)(
-        using AbstractObjectOps(summarizedLibraryMethod, unknownLibraryCall, trimmedField)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
+        using AbstractObjectOps(summarizedLibraryMethod, unknownLibraryCall, trimmedField, containerKind)(using objFieldAlloc, store, project, failure, effectStack, this.throwClass, jvV, joinUnit)
       )
 
     override val arrayOps: ArrayOps[Addr, Value, Value, Value, ArrayType, ArrayOpContext, WithJoin] =

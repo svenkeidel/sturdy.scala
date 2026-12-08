@@ -90,6 +90,7 @@ object HeapComposition:
           val (kind, site, decl, field, ftype) = a match
             case Addr.Field(s, id) => ("Field", siteCategory(proj, s), id.declaringClass, id.name, id.fieldType.toJava)
             case Addr.Static(id) => ("Static", "-", id.declaringClass, id.name, id.fieldType.toJava)
+            case Addr.Contents(s, slot) => ("Contents", siteCategory(proj, s), null, slot.toString, "")
             case Addr.ArrayElement(s, d) => ("ArrayElement", siteCategory(proj, s), null, s"[dim $d]", "")
             case Addr.Object(s) => ("Object", siteCategory(proj, s), null, "", "")
             case Addr.Array(s) => ("Array", siteCategory(proj, s), null, "", "")

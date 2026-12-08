@@ -1975,5 +1975,141 @@ public class JDKModelTargets {
         t.start();
         return t.isDaemon() ? 1 : 0;
     }
-}
 
+    // -------------------------------------------------------------------------------------------------------------
+    // the methods of collections and maps that call functions of the program, and the factories of immutable
+    // collections (the contents are summarized: AbstractCollection, AbstractMap)
+
+    public static int listForEach() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(2));
+        list.add(new Item(3));
+        int[] sum = { 0 };
+        list.forEach(i -> sum[0] += i.value());
+        return sum[0];
+    }
+
+    public static int setForEachMethodReference() {
+        Set<Item> set = new HashSet<>();
+        set.add(new Item(4));
+        List<Item> copy = new LinkedList<>();
+        set.forEach(copy::add);
+        return copy.get(0).value();
+    }
+
+    public static int iteratorForEachRemaining() {
+        Deque<Item> deque = new ArrayDeque<>();
+        deque.push(new Item(5));
+        int[] sum = { 0 };
+        deque.iterator().forEachRemaining(i -> sum[0] += i.value());
+        return sum[0];
+    }
+
+    public static int collectionRemoveIf() {
+        List<Item> list = new ArrayList<>(List.of(new Item(1), new Item(2), new Item(3)));
+        list.removeIf(i -> i.value() % 2 == 1);
+        return list.size() * 10 + list.get(0).value();
+    }
+
+    public static int listReplaceAll() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        list.replaceAll(i -> new Item(i.value() + 6));
+        return list.get(0).value();
+    }
+
+    public static int listSortComparator() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        list.add(new Item(9));
+        ByValue byValue = new ByValue();
+        list.sort(byValue);
+        list.sort(null);
+        return list.get(0).value() + (byValue.calls > 0 ? 10 : 0);
+    }
+
+    public static int collectionToArrayGenerator() {
+        Set<Item> set = new TreeSet<>();
+        set.add(new Item(8));
+        Item[] items = set.toArray(Item[]::new);
+        return items[0].value();
+    }
+
+    public static int mapForEach() {
+        Map<Item, Item> map = new TreeMap<>();
+        map.put(new Item(1), new Item(2));
+        int[] sum = { 0 };
+        map.forEach((k, v) -> sum[0] += k.value() * 10 + v.value());
+        return sum[0];
+    }
+
+    public static int mapReplaceAll() {
+        Map<String, Item> map = new HashMap<>();
+        map.put("a", new Item(1));
+        map.replaceAll((k, v) -> new Item(v.value() + k.length() + 1));
+        return map.get("a").value();
+    }
+
+    public static int mapComputeIfAbsent() {
+        Map<String, List<Item>> map = new HashMap<>();
+        map.computeIfAbsent("a", k -> new ArrayList<>()).add(new Item(3));
+        map.computeIfAbsent("a", k -> new ArrayList<>()).add(new Item(4));
+        int sum = 0;
+        for (Item i : map.get("a")) sum += i.value();
+        return sum;
+    }
+
+    public static int mapComputeIfPresentCompute() {
+        Map<Item, Item> map = new java.util.concurrent.ConcurrentHashMap<>();
+        Item key = new Item(1);
+        Item absent = map.computeIfPresent(key, (k, v) -> new Item(100));
+        map.compute(key, (k, v) -> v == null ? new Item(2) : new Item(v.value() + 1));
+        map.computeIfPresent(key, (k, v) -> new Item(v.value() * 10));
+        return map.get(key).value() + (absent == null ? 1 : 0);
+    }
+
+    public static int mapMerge() {
+        Map<String, Item> map = new LinkedHashMap<>();
+        map.merge("a", new Item(2), (a, b) -> new Item(a.value() + b.value()));
+        map.merge("a", new Item(5), (a, b) -> new Item(a.value() + b.value()));
+        return map.get("a").value();
+    }
+
+    public static int mapReplaceRemove() {
+        Map<String, Item> map = new Hashtable<>();
+        Item one = new Item(1);
+        map.put("a", one);
+        Item old = map.replace("a", new Item(2));
+        boolean replaced = map.replace("a", new Item(2), new Item(3));
+        boolean removed = map.remove("a", new Item(4));
+        return old.value() + (replaced ? 10 : 0) + (removed ? 100 : 0) + map.get("a").value() * 1000;
+    }
+
+    public static int immutableListOf() {
+        List<Item> list = List.of(new Item(1), new Item(2));
+        List<Item> varargs = List.of(new Item(1), new Item(2), new Item(3), new Item(4), new Item(5), new Item(6),
+            new Item(7), new Item(8), new Item(9), new Item(10), new Item(11));
+        List<Item> copy = List.copyOf(list);
+        int r = list.get(1).value() + varargs.get(10).value() + copy.get(0).value();
+        try { list.add(new Item(3)); } catch (UnsupportedOperationException e) { r += 100; }
+        try { List.of(new Item(1), null); } catch (NullPointerException e) { r += 1000; }
+        return r;
+    }
+
+    public static int immutableSetOf() {
+        Set<Item> set = Set.of(new Item(4));
+        int r = set.iterator().next().value();
+        try { Set.of(new Item(1), new Item(1)); } catch (IllegalArgumentException e) { r += 10; }
+        return r + Set.copyOf(set).iterator().next().value() * 100;
+    }
+
+    public static int immutableMapOf() {
+        Map<String, Item> map = Map.of("a", new Item(1), "b", new Item(2));
+        Map<Item, Item> entries = Map.ofEntries(Map.entry(new Item(3), new Item(4)));
+        Map<Item, Item> copy = Map.copyOf(entries);
+        int r = map.get("b").value();
+        for (Map.Entry<Item, Item> e : copy.entrySet()) r += e.getKey().value() * 10 + e.getValue().value() * 100;
+        try { map.put("c", new Item(5)); } catch (UnsupportedOperationException e) { r += 1000; }
+        return r;
+    }
+}
