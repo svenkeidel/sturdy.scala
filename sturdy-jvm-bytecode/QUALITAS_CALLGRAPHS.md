@@ -387,12 +387,7 @@ at a branch 70k (75k), library call without callback 39k (46k). The largest libr
 
 ## Reproducing
 
-Requirements: the LFS files of `src/test/resources/qualitas`, a JDK 25 and a JDK 8 installation, and OPAL
-7.0.1-SNAPSHOT, the version of JCG, in the local ivy repository:
-
-```bash
-git clone https://github.com/opalj/opal && cd opal && git checkout develop && sbt publishLocal
-```
+Requirements: the LFS files of `src/test/resources/qualitas`, and a JDK 25 and a JDK 8 installation.
 
 ```bash
 # export the test classpath once (then run the projects with plain java, in parallel if you like)

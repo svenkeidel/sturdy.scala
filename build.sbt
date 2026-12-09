@@ -191,9 +191,9 @@ lazy val sturdy_tutorial = (project in file("sturdy-tutorial"))
     )
   )
 
-// The same version of OPAL as in JCG (https://github.com/opalj/JCG). Snapshots of OPAL are not published: clone
-// https://github.com/opalj/opal, check out the develop branch and run `sbt publishLocal`.
-val opalVersion = "7.0.1-SNAPSHOT"
+// The latest release of OPAL. JCG (https://github.com/opalj/JCG) uses the snapshot 7.0.1-SNAPSHOT, which replaces this
+// version on the class path of JCG; Sturdy is compatible with both.
+val opalVersion = "7.0.0"
 
 // OpenJDK regression tests for sturdy-jvm-bytecode (see project/OpenJdkTests.scala). They are licensed under GPLv2
 // and therefore not part of the repository.
