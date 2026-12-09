@@ -18,6 +18,17 @@ enum Addr extends ManageableAddr(true) with AbstractAddr[Addr]:
   // (see analyses.AbstractInterpreter.AbstractCollection and AbstractMap)
   case Contents(site: Site, slot: ContentSlot)
 
+  // the hash code is computed once (addresses, sites and field identifiers are keys of the heap, of the fixpoint
+  // cache and of the read tracker, and their hash codes hash the nested sites recursively). Races are benign: every
+  // thread computes the same value.
+  private var hash: Int = 0
+  override def hashCode(): Int =
+    var h = hash
+    if h == 0 then
+      h = scala.util.hashing.MurmurHash3.productHash(this)
+      hash = h
+    h
+
   // implementation without much thought put into it currently
   override def isEmpty: Boolean = false
 

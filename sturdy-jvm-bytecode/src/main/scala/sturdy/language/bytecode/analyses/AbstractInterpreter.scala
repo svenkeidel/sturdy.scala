@@ -576,10 +576,13 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     while true do
       round += 1
       val interp = mk(heap)
+      interp.startRoundTracking()
       val version = storeVersion(interp)
       val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
       val grown = interp.store.getState
-      if storeVersion(interp) == version then result match
+      // Opts.endWithoutConfirmingRound: a round that read no value that a later write of the round grew is a round in
+      // the heap at its end (see inRoundsWithCache)
+      if storeVersion(interp) == version || Opts.endWithoutConfirmingRound && !interp.roundDirty then result match
         case Right(r) => return Rounds(interp, r, round)
         case Left(e) => throw e
       if round >= maxRounds then throw IllegalStateException(s"the heap still grows after $maxRounds rounds")
@@ -603,12 +606,17 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       round += 1
       if round > 1 then interp.effectStack.setAllState(initialState)
       interp.resetRound()
+      interp.startRoundTracking()
       interp.roundStarted(round)
       val version = storeVersion(interp)
       val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
       val grown = interp.store.getState
       val grownTables = interp.classStateSnapshot
-      if storeVersion(interp) == version && (tables == null && grownTables.isEmpty || grownTables == tables) then
+      // Opts.endWithoutConfirmingRound: a round that read no value that a later write of the round grew (and reused
+      // no result of an earlier round that read a value that grew before the reuse) is a round in the heap at its
+      // end, which a confirming round would repeat (roundsEarly_sound in sturdy-fixpoint-lean)
+      val clean = Opts.endWithoutConfirmingRound && !interp.roundDirty
+      if (storeVersion(interp) == version || clean) && (tables == null && grownTables.isEmpty || grownTables == tables) then
         interp.roundsFinished()
         result match
           case Right(r) => return Rounds(interp, r, round)
@@ -650,8 +658,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     override protected def leaveThrownState(): Unit = stack.clearCurrentOperandFrame()
 
     // with Opts.cacheAcrossRounds: the reads of the heap by the computations of fixpoint nodes, and the iteration
-    // combinator that holds the fixpoint cache
-    private val readTracker: fix.ReadTracker = if globalHeap && Opts.cacheAcrossRounds then fix.ReadTracker() else null
+    // combinator that holds the fixpoint cache. With Opts.endWithoutConfirmingRound, the tracker also tells whether a
+    // round read a value that a later write of the round grew (ReadTracker.dirty), also without Opts.cacheAcrossRounds.
+    private val readTracker: fix.ReadTracker =
+      if globalHeap && (Opts.cacheAcrossRounds || Opts.endWithoutConfirmingRound) then fix.ReadTracker() else null
     private var iteration: fix.iter.Innermost[FixIn, FixOut, Unit] = null
 
     /** For diagnostics: the active frames of the fixpoint (node and in-state), from the bottom of the stack to the top. */
@@ -659,6 +669,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
     // called at the start of each round of inRounds with Opts.cacheAcrossRounds
     def roundStarted(round: Int): Unit = ()
+
+    // starts the round in the read tracker, see ReadTracker.dirty
+    private[AbstractInterpreter] def startRoundTracking(): Unit = if readTracker != null then readTracker.startRound()
+
+    // whether a computation of the current round may have read a value that a later write of the round grew
+    def roundDirty: Boolean = readTracker == null || readTracker.dirty
 
     // called after the final round of inRounds with Opts.cacheAcrossRounds
     def roundsFinished(): Unit = ()
@@ -682,7 +698,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           fix.filter[FixIn, FixOut](_.isInstanceOf[FixIn.Jump],
             // the outputs of non-recursive fixpoint nodes (join points and method entries) are cached: otherwise the
             // analysis recomputes the rest of a method each time it reaches a join point in the same state
-            { iteration = fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true, readTracker = readTracker))
+            { iteration = fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true,
+                readTracker = if Opts.cacheAcrossRounds then readTracker else null))
               // with Opts.restartFrames, recursive calls of a method restart its active frame with the joined in-state
               if Opts.restartFrames then iteration.setRestartable:
                 case FixIn.Jump(0, _) => true
@@ -728,7 +745,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // round grew it
     override val store: AStoreThreaded[abstractions.Addr, Addr, Value] =
       if globalStore then new AStoreMonotone(initStore) else new AStoreThreaded(initStore)
-    if readTracker != null then store.readListener = a => readTracker.read(a)
+    if readTracker != null then
+      store.readListener = a => readTracker.read(a)
+      store match
+        case s: AStoreMonotone[abstractions.Addr, Addr, Value] @unchecked => s.growListener = a => readTracker.grew(a)
+        case _ => ()
     override val frame = JoinableDecidableCallFrame(0, List())
     override val project: Project[URL] = proj
 
@@ -762,10 +783,14 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         if !global then super.set(key, symbol, newEntry)
         else
           if !tables.contains(key) then putNew(key)
-          val joined = tables(key).get(symbol) match
+          val old = tables(key).get(symbol)
+          val joined = old match
             case Some(old) => Join(old, newEntry).get
             case None => newEntry
-          if readTracker != null then readTracker.write((prefix, symbol), joined)
+          if readTracker != null then
+            readTracker.write((prefix, symbol), joined)
+            // the tables are rebuilt in every round: results of earlier rounds are not checked against them
+            if !old.contains(joined) then readTracker.grew((prefix, symbol), sinceRoundStart = false)
           super.set(key, symbol, joined)
       def replay(symbol: Any, value: Any): Unit = set((), symbol.asInstanceOf[S], value.asInstanceOf[E])
       def reset(): Unit = tables = Map()

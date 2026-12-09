@@ -3,7 +3,7 @@ package sturdy.util
 // Switches for the performance changes of the fixpoint algorithm and the constant analysis of JVM bytecode (see
 // sturdy-jvm-bytecode/REAL_PROGRAMS.md, "Running time with the global heap"). They are read once from the environment
 // variable STURDY_OPTS (or the system property sturdy.opts): a comma-separated list of numbers and ranges, e.g.
-// "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 7, 8 and 11 are enabled; an empty value
+// "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 7, 8, 11 and 13 are enabled; an empty value
 // (STURDY_OPTS=) disables all of them. Changes 4 and 5 are proven sound in sturdy-fixpoint-lean (Iteration.lean,
 // Rounds.lean); change 7 is not covered by the proofs (see the README there), and change 6 is unsound.
 // The former changes 1-3 are always enabled and no longer switches (numbers 1-3 are ignored): joins keep the
@@ -26,8 +26,11 @@ package sturdy.util
 //      kept and a new frame is pushed
 //  12  the constant analysis of JVM bytecode keeps no heap cells for the fields of library classes that the analyzed
 //      code cannot access and that no model of a library method uses (AbstractInterpreter.Instance.keepsField)
+//  13  the rounds of the analysis with a global heap end without a confirming round when no computation of the round
+//      read a value of the global state that a later write of the round grew (ReadTracker.dirty; proven sound in
+//      Rounds.lean, `roundsEarly`)
 object Opts:
-  val default: Set[Int] = Set(4, 5, 7, 8, 11)
+  val default: Set[Int] = Set(4, 5, 7, 8, 11, 13)
 
   val enabled: Set[Int] =
     sys.env.get("STURDY_OPTS").orElse(sys.props.get("sturdy.opts")).map(parse).getOrElse(default)
@@ -48,5 +51,6 @@ object Opts:
   final val joinLoops: Boolean = enabled(10)
   final val restartLoopsInInvocation: Boolean = enabled(11)
   final val trimLibraryFields: Boolean = enabled(12)
+  final val endWithoutConfirmingRound: Boolean = enabled(13)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")
