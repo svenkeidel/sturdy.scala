@@ -30,7 +30,9 @@ import scala.jdk.CollectionConverters.*
 // graphs are compared on the compare_package in both cases.
 //
 // Usage: Test/runMain sturdy.language.bytecode.QualitasCallGraphs <out-dir> <project>...
-// Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME.
+// Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME, and CG_TRACE: a part
+// of the names of methods (as in the .tsv files, e.g. "Tool: org.antlr.v4.tool.ast.GrammarRootAST parse("), whose
+// evaluated instructions are printed to stderr with the top of the operand stack.
 object QualitasCallGraphs:
   val root: File = File("./sturdy-jvm-bytecode/src/test/resources/qualitas")
   val timeoutSeconds: Int = sys.env.get("CG_TIMEOUT").map(_.toInt).getOrElse(600)
@@ -141,7 +143,7 @@ object QualitasCallGraphs:
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       if mth != null then
         visited.getOrElseUpdate(mth, mutable.BitSet()) += pc
-        if traceMethod != null && mth.toJava.contains(traceMethod) then
+        if traceMethod != null && show(mth).contains(traceMethod) then
           inst match
             case g: org.opalj.br.instructions.GETFIELD => stack.peekN(1) match
               case JOptionC.Some(Seq(AbstractInterpreter.Value.ReferenceValue(ref))) =>
@@ -164,7 +166,14 @@ object QualitasCallGraphs:
                 case _ => r.unknown = true
               case _ => ()
           case _ => ()
-      super.eval(inst, mth, pc)
+      // an error of the interpreter (e.g., an operation that is not implemented for a value) names the instruction
+      try super.eval(inst, mth, pc)
+      catch case e: (NotImplementedError | IllegalArgumentException | IllegalStateException | UnsupportedOperationException) =>
+        val top = stack.peekN(2) match
+          case JOptionC.Some(vs) => vs.map(_.toString.take(300)).mkString(" | ")
+          case _ => "?"
+        System.err.println(s"CRASH-AT ${if mth == null then "?" else show(mth)} $pc $inst stack=$top")
+        throw e
 
     override def invoke(mth: Method, args: Seq[AbstractInterpreter.Value])(using site: Site)(using Fixed): AbstractInterpreter.Value =
       site match

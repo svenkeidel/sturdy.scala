@@ -349,6 +349,91 @@ at a branch 70k (75k), library call without callback 39k (46k). The largest libr
   XML configuration; htmlunit, axion); inherent to the analysis.
 * hsqldb: unknown receivers in the program's own data structures (`ClobData`, `Expression`), not library models.
 
+## The Java 25 projects after the constant-analysis changes (commit ee8c276)
+
+The 12 Java 25 projects, 600 s each, default switches (4, 5, 7, 8, 11), at most two projects at a time on 4 cores
+(commons-collections alone, with 11 GB). The harness runs on JDK 21 (the test sources use `sun.misc.Unsafe` methods that
+JDK 22 removed), with `JDK25_HOME` pointing to the JDK 25 whose jmods are analyzed. *R before* is the recall of
+"Results with these changes" above.
+
+| Project | Status (rounds) | P | R | \|A\| | TP | R before |
+|---|---|---|---|---|---|---|
+| antlr-4.13.2 | Timeout (3) | 0.664 | 0.284 | 7,071 | 4,697 | 0.265 |
+| batik-1.19 | Timeout (2) | 0.700 | 0.149 | 4,449 | 3,114 | 0.507 |
+| checkstyle-14.3.0 | Timeout (2) | 0.691 | 0.089 | 2,144 | 1,482 | 0.087 |
+| commons-collections-4.6.0 | Timeout (2) | 0.818 | 0.889 | 96,069 | 78,632 | 0.762 |
+| hsqldb-2.7.4 | Timeout (1) | 0.557 | 0.556 | 23,495 | 13,091 | 0.276 |
+| htmlunit-5.5.0 | Timeout (1) | 0.952 | 0.111 | 4,553 | 4,333 | 0.107 |
+| javacc-8.1.0 | Completed (5) | 0.612 | 0.929 | 12,042 | 7,374 | 0.448 |
+| jgrapht-1.5.3 | Timeout (2) | 0.452 | 0.664 | 25,434 | 11,498 | 0.552 |
+| log4j-2.26.1 | Timeout (2) | 0.515 | 0.474 | 9,493 | 4,891 | 0.365 |
+| lucene-10.4.0 | Crashed after 22 s | 0.120 | 0.169 | 12,480 | 1,501 | 0.517 |
+| proguard-7.9.1 | Timeout (3) | 0.441 | 0.849 | 40,349 | 17,794 | 0.703 |
+| xerces-2.12.2 | Timeout (2) | 0.209 | 0.843 | 20,518 | 4,296 | 0.484 |
+
+Pooled: TP 152,703 of |A| 258,097 and |G| 275,661, precision 0.592, recall 0.554 (macro: P 0.561, R 0.500).
+
+* javacc-8.1.0 now completes (5 rounds in 169 s); hsqldb-2.7.4, proguard-7.9.1, xerces-2.12.2 and commons-collections
+  gain most.
+* batik-1.19 drops from 0.507 to 0.149, and lucene crashes (see below).
+
+### The largest call sites at the FN boundary
+
+The call sites with the largest FN closures (`diagnose.py`, greedy gain in FN edges), with their cause. The causes were
+found with traces of the operand stack per instruction of selected methods (`CG_TRACE=<part of the method name>`) and
+the instruction at which an error of the interpreter escapes (`CRASH-AT` on stderr).
+
+| Project | Gain | Call site | Cause |
+|---|---|---|---|
+| htmlunit | 29,303 | `Entrypoint.entrypoint` → `WebClient.<init>` | timeout in the recursion of `AbstractJavaScriptConfiguration` (as before) |
+| batik | 12,697 + 3,819 | `SVGAbstractTranscoder.transcode` → `GVTBuilder.build` | the `Document` is always null: `SAXDocumentFactory.createDocument` never returns normally |
+| checkstyle | 12,153 | `Checker.processFile` @62 → `FileSetCheck.process` | unknown receiver: `createModule` resolves to 247 classes and `contextualize` on them is in progress at the timeout; the element read from the (empty) list of file-set checks is unknown, and calls of unknown receivers are not dispatched into the program |
+| antlr | 8,975 + 1,934 | `Entrypoint.parse` → `Tool.process` | `Tool.parse` returns only null, `createGrammar(null)` throws |
+| hsqldb | 1,762 | `Entrypoint.entrypoint` → `SqlFile.execute` | `JDBCDriver.connect` in progress at the timeout |
+| log4j | 231 | `Entrypoint.createMessages` → `ThreadDumpMessage.<init>` | `FACTORY.get()` is only null |
+| javacc | 102 | `JavaCCParser.BlockStatement` → `Statement` | `jj_3_8()` never returns in `jj_3R_107` (completed analysis) |
+
+### Causes of unsoundness
+
+**Array reads with an untyped top (lucene, confirmed).** `AbstractArrayOps.get` read the element cell with
+`store.read(a.elements).getOrElse(Value.TopValue)`. If the cell may be unbound, the read is the join of its value with
+the untyped `TopValue`, which has no size category. In lucene, `laload` on the `long[]` of
+`LongHashSet.allocateBuffers` (pc 33) gave `TopValue`, and the `dup2` of `LongHashSet.rehash` (pc 52) failed in
+`sizeOps` (`???`): the whole analysis aborted after 22 s. Field reads already use the top of the field type.
+
+**The class state of a round is not that of the final round (javacc, confirmed; `Opts` 7).** With `Opts` 7, the class
+initialization state and the static field table are global within a round, but every round starts with empty tables
+(`resetRound`), and the rounds end when the tables at the end of two rounds are equal. A computation early in the final
+round therefore reads tables that are smaller than the final ones (a class whose initialization has not run yet, a
+static field that is not written yet), and its cache entry is not computed again within the round. The argument of
+`round_sound` (every read in the final round sees the final state) holds for the heap, which a round starts with, but
+not for these tables. In javacc, `jj_3R_107` (the loop `while (true) { xsp = jj_scanpos; if (jj_3_8()) { ...; break; } }`)
+lies on a recursive cycle of 33 methods through `jj_3_8`, and the call `jj_3_8()` never returns in any of its
+computations, although the analysis completes:
+
+| Switches | Status | pc 9 of `jj_3R_107` visited | R |
+|---|---|---|---|
+| 4, 5, 7, 8, 11 (default) | Completed (5), 168 s | no | 0.929 |
+| 4, 7, 8, 11 (without 5) | Completed (5), 168 s | no | 0.929 |
+| 4, 5, 8, 11 (without 7) | Completed (3), 535 s | yes | 0.944 |
+
+**Reads before writes in a round that does not converge (antlr, batik, log4j).** A round reads the heap of the previous
+round plus the writes of the round so far; a computation that reads a cell before a later write of the round keeps its
+result until the next round. A timed-out project reports such a round. The traces show:
+* antlr: `grammarSpec_return.getTree()` in `Tool.parse` gives only the `GrammarASTErrorNode` of the error recovery of
+  `ANTLRParser.grammarSpec` (and null), the normal path of `grammarSpec` writes the tree with the `GrammarRootAST`
+  (pc 843) later. `checkcast GrammarRootAST` leaves null, and `putfield hasErrors` (pc 107) always throws.
+* batik: `AbstractDocument.getDocumentElement()` in `SAXDocumentFactory.createDocument` reads the first child of the
+  document before the callbacks of the SAX model append the elements; later reads (`checkChildType` in `appendChild`)
+  see the elements. `getNamespaceURI` on the null element (pc 111) always throws.
+* log4j: all `Lazy` objects are allocated at one site (`Lazy.lazy`, pc 5), so their `value` and `supplier` fields are
+  one cell each. The computation of `Lazy.get()` on that object is reused for `ThreadDumpMessage.FACTORY` before the
+  supplier of `ThreadDumpMessage` is in the cell; it gives `{PropertiesUtil, null}`, and `checkcast ThreadInfoFactory`
+  leaves null.
+
+Whether a later round of these projects recovers is open: without `Opts` 7 or without `Opts` 5, antlr and batik do
+not finish round 1 within 600 s (antlr R 0.231 and 0.136, batik 0.134 and 0.144).
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.
@@ -361,6 +446,9 @@ at a branch 70k (75k), library call without callback 39k (46k). The largest libr
 ## Reproducing
 
 Requirements: the LFS files of `src/test/resources/qualitas`, a JDK 25 and a JDK 8 installation, and Python 3.
+
+The harness and the test sources need JDK 21 (`sun.misc.Unsafe.shouldBeInitialized` was removed in JDK 22); the JDK 25 is only
+read for its jmods (`JDK25_HOME`).
 
 ```bash
 # export the test classpath once (then run the projects with plain java, in parallel if you like)
