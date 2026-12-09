@@ -496,6 +496,23 @@ the fixes 0.592 and 0.554.
   needs a cheaper invalidation (e.g., invalidating only the entries whose dependency lies at or above the restarted
   frame, or recording a reader's dependency on the unstable entries that it reads).
 
+### The global heap is threaded, not joined
+
+With the global heap, the store was already not forked or joined at control-flow branches:
+`AbstractInterpreter.Instance.stateEffects` left it out of the effect lists, so the `ComputationJoiner` of an
+alternative computation did not snapshot, restore or join it, and the fixpoint did not save it in in- or out-states.
+But that was a filter of the JVM analysis, and whether a round grew the heap was decided by comparing the whole heap
+with the one before (`inRounds`, `untilStable` of the JDK models).
+
+This is now a trait of `sturdy-core`, independent of the language and the analysis: `sturdy.effect.GlobalMonotone`.
+An effect with that trait is left out by `EffectList.apply`, so it is never part of a forked, joined or saved state.
+At a fork, its joiner does nothing: the state is threaded through the first alternative and then the second, and it
+is kept for alternatives without a result. It has a `version` that increases exactly when an operation grows the
+state. `sturdy.effect.store.AStoreMonotone` is a store with that trait: writes are always weak, free does nothing, and
+a write that changes no cell keeps the state object and the version. The JVM analysis uses it for the global heap,
+and the rounds and `untilStable` compare versions instead of heaps (the changed cells for `Opts` 5 are still computed
+from the heaps). javacc gives the same result as before (Completed (5), 12,769 edges, 695 s against 666 s).
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.

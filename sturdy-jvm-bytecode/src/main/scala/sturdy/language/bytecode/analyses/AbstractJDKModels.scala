@@ -441,11 +441,15 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private def untilStable[A](calls: => A): Seq[A] =
     val results = scala.collection.mutable.ArrayBuffer[A]()
-    var before = store.getState
+    // a global store tells by its version whether it grew; a flow-sensitive one is compared
+    def snapshot: Any = store match
+      case g: sturdy.effect.GlobalMonotone => g.version
+      case _ => store.getState
+    var before = snapshot
     var changed = true
     while changed do
       results += calls
-      val after = store.getState
+      val after = snapshot
       changed = after != before
       before = after
     results.toSeq

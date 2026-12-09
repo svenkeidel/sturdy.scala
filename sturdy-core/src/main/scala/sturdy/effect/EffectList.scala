@@ -7,7 +7,9 @@ import scala.reflect.ClassTag
 import scala.util.hashing.MurmurHash3
 
 object EffectList:
-  def apply(effects: Effect*): EffectList = new EffectList(ArraySeq.from(effects))
+  /** The list of the effects whose states are forked and joined: [[GlobalMonotone]] effects are left out, their state
+   * is threaded through all computations. */
+  def apply(effects: Effect*): EffectList = new EffectList(ArraySeq.from(effects.filterNot(_.isInstanceOf[GlobalMonotone])))
 
 case class EffectList(effects: ArraySeq[Effect]) extends Effect:
   override type State = EffectListState

@@ -11,7 +11,7 @@ import sturdy.effect.callframe.JoinableDecidableCallFrame
 import sturdy.effect.except.{Except, JoinedExcept}
 import sturdy.effect.failure.{CollectedFailures, Failure}
 import sturdy.effect.operandstack.JoinableDecidableOperandStack
-import sturdy.effect.store.{AStoreThreaded, Store}
+import sturdy.effect.store.{AStoreMonotone, AStoreThreaded, Store}
 import sturdy.effect.symboltable.JoinableDecidableSymbolTable
 import sturdy.fix
 import sturdy.fix.StackConfig.StackedStates
@@ -576,14 +576,20 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     while true do
       round += 1
       val interp = mk(heap)
+      val version = storeVersion(interp)
       val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
       val grown = interp.store.getState
-      if grown == heap then result match
+      if storeVersion(interp) == version then result match
         case Right(r) => return Rounds(interp, r, round)
         case Left(e) => throw e
       if round >= maxRounds then throw IllegalStateException(s"the heap still grows after $maxRounds rounds")
       heap = grown
     throw IllegalStateException("unreachable")
+
+  // the version of the global store of the instance (see GlobalMonotone): it increases exactly when the store grows
+  private def storeVersion(interp: Instance): Long = interp.store match
+    case s: AStoreMonotone[?, ?, ?] => s.version
+    case _ => throw IllegalStateException("rounds need a global store")
 
   private def inRoundsWithCache[I <: Instance, R](mk: Map[abstractions.Addr, Value] => I, initialHeap: Map[abstractions.Addr, Value],
                                                   maxRounds: Int)(run: I => R): Rounds[I, R] =
@@ -598,10 +604,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       if round > 1 then interp.effectStack.setAllState(initialState)
       interp.resetRound()
       interp.roundStarted(round)
+      val version = storeVersion(interp)
       val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
       val grown = interp.store.getState
       val grownTables = interp.classStateSnapshot
-      if grown == heap && (tables == null && grownTables.isEmpty || grownTables == tables) then
+      if storeVersion(interp) == version && (tables == null && grownTables.isEmpty || grownTables == tables) then
         interp.roundsFinished()
         result match
           case Right(r) => return Rounds(interp, r, round)
@@ -716,7 +723,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     override val staticAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
       case Site.StaticInitialization(ident) => PowersetAddr(Addr.Static(ident))
       case site => throw IllegalArgumentException(s"unexpected site for static field allocation: $site")
-    override val store: AStoreThreaded[abstractions.Addr, Addr, Value] = new AStoreThreaded(initStore)
+    // a global store is a GlobalMonotone effect: it is left out of the effect lists (stateEffects), so it is threaded
+    // through alternative computations and is not part of any state of the fixpoint, and its version tells whether a
+    // round grew it
+    override val store: AStoreThreaded[abstractions.Addr, Addr, Value] =
+      if globalStore then new AStoreMonotone(initStore) else new AStoreThreaded(initStore)
     if readTracker != null then store.readListener = a => readTracker.read(a)
     override val frame = JoinableDecidableCallFrame(0, List())
     override val project: Project[URL] = proj
@@ -733,10 +744,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // Whether the class initialization state and the static field table are global states, like a global store
     private def globalClassState: Boolean = globalHeap && Opts.globalClassState
 
-    // the global states are not part of the states of the effect stack
+    // the global states are not part of the states of the effect stack (the global store is left out by EffectList)
     override protected def stateEffects(effects: Effect*): EffectList =
-      EffectList(effects.filterNot(e => globalStore && (e eq store) ||
-        globalClassState && ((e eq staticFieldTable) || (e eq classInitializationState)))*)
+      EffectList(effects.filterNot(e => globalClassState && ((e eq staticFieldTable) || (e eq classInitializationState)))*)
 
     // With Opts.globalClassState, the class initialization state and the static field table are global within a
     // round, like the heap: writes join with the current entry, and the tables are not part of the states of the
