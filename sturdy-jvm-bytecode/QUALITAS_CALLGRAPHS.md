@@ -666,6 +666,55 @@ proguard (still in round 1 at every limit):
   (e.g., of OPAL's `Method`), so the result of the cache across rounds depends on the order: an order-dependent
   unsoundness that remains to be found.
 
+### The `topmost` fixpoint algorithm
+
+Switch 14 analyzes JVM bytecode with `fix.iter.topmost` instead of `fix.iter.innermost`. `topmost` iterates only on
+the call at the bottom of the stack: if any frame was looping (its cache entry grew) during a run, the whole run is
+repeated. `innermost` repeats each looping frame on its own. `Topmost` now supports the switches of `innermost` that
+make sense for it (shared in the trait `StackOptions`):
+
+* **Restarts** (switches 8 and 11). A frame that `StackedStates` restarts is analyzed again with the joined in-state,
+  from the state before the frame. The looping flag is restored to its value before the frame, because what the frame
+  and the frames above it found to be looping is analyzed again.
+* **Per-frame stability** (switch 4). Every frame that does not depend on a frame below it is marked stable (as in
+  `innermost`), not only the bottom call. In both cases this happens only if nothing has been looping since the
+  iteration of the bottom call started.
+* Switches 5, 6, 7, 10 and 12 are options of `StackedStates` or the interpreter alone, and work unchanged.
+
+Soundness: `Iter.solve_sound` in sturdy-fixpoint-lean already covers the strategy `topmost` with any `Restart` rule and
+`Stability.perFrame`. The global flag `someComponentIsLooping` covers the per-frame `looping` flags of the model.
+
+**Results** (javacc with an 1,800 s limit, two runs at a time; switches 5, 7 and 13 in every row):
+
+| Strategy, switches | Time | Rounds | P | R | TP | Edges |
+|---|---|---|---|---|---|---|
+| innermost, default (4,5,7,8,11,13) | 551–557 s | 5 | 0.593 | 0.954–0.955 | 7,570–7,578 | 12,761–12,769 |
+| topmost, plain (5,7,13,14) | 490 s | 2 | 0.593 | 0.955 | 7,578 | 12,785 |
+| topmost, + per-frame stability (4) | 452 s | 2 | 0.593 | 0.955 | 7,578 | 12,785 |
+| topmost, + restarts (8,11) | 158 s | 2 | 0.600 | 0.953 | 7,563 | 12,606 |
+| topmost, all (4,5,7,8,11,13,14) | 153 s | 2 | 0.600 | 0.953 | 7,563 | 12,606 |
+
+PROGUARD_RESULTS
+
+* `topmost` needs 2 rounds of the global heap on javacc, `innermost` needs 5. A `topmost` round ends only when the
+  whole program has converged in the round's heap, so most of the heap's growth happens within the first round.
+* Restarts make `topmost` 3× faster: a loop whose head is restarted with the joined state is not repeated from the
+  bottom call. With all switches, `topmost` is 3.6× faster than `innermost`.
+* With restarts, `topmost` finds 179 fewer edges, the 15 true ones all in `org.javacc.utils.TemplateBuilder`. This is
+  an unsoundness of restarts with cache entries that are read while unstable (`storeIntermediateOutput`). In
+  `process`, pc 0 is both the method entry and a loop head, and `processIf` calls `process` recursively. The run of
+  `process` that is restarted stores unstable entries for `processIf` that contain the recurrent call of `process`
+  answered with ⊥. After the restart, the joined run of `process` reads these entries instead of analyzing
+  `processIf` again, so the code of `processIf` after pc 77 and `process` pc 31 are never reached. `innermost` repeats
+  the frame of `processIf`, so the stale entries are replaced. Two fixes were tried and reverted:
+  * outdating, on a restart, the unstable entries of the abandoned run that depend on the restarted frame or above:
+    the containing entries depend on a frame of unknown height (they read entries whose dependency is unknown), so
+    they stay readable, and the 15 edges stay missing;
+  * also outdating every unstable entry that contains an outdated one: the 15 edges are found, but javacc does not
+    finish within 1,800 s with either strategy (16–23 M invalidations; `innermost` stops in round 2 with R 0.918).
+
+  The Lean model does not read unstable entries, which is why `Iter.solve_sound` does not cover this case.
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.
