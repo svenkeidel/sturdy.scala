@@ -396,10 +396,6 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       stackHeight = newStackHeight
       fire(FixpointControlEvent.EndFixpoint())
       if (restartHeight == newStackHeight) {
-        // the unstable entries computed in the abandoned analysis of the frame may have read recurrent calls of the
-        // frame and of the abandoned frames above it, which are answered without result; the frame is analyzed again,
-        // so they are outdated. (Pushing the frame again only invalidates its own entry if it has one.)
-        deps.foreach(invalidateCache)
         restartHeight = -1
         val joined = restartIn
         restartIn = null.asInstanceOf[state.In]
