@@ -613,6 +613,59 @@ So the time is the product of two factors: each instruction is evaluated hundred
     * GC: 25 s of CPU in 600 s, about 1 GB live.
     * `Profiler.addData` updates an immutable map on every push and pop (0.5%).
 
+### Changes and their effect
+
+Implemented: item 1 (ending without the confirming round; switch 13, on by default), items 5 to 7 (`eval` split into
+`evalLocal` and `evalGlobal`, both below the 8,000-byte limit; the effect list of exception states built once; cached
+hash codes of `Addr`, `Site` and `FieldIdent`), and for item 2 a new measurement of the switches. Not implemented:
+invalidation along dependencies, seeding of recursive cycles, the worklist, and interning or hash-consing.
+
+**Ending without the confirming round** (`Opts` 13, `ReadTracker.dirty`). The read tracker records every heap read of
+a round. A round is dirty if a cell grows after the round read it, or if the round reuses a cache entry of an earlier
+round that read a cell which grew in the round before the reuse. A round that is not dirty ends the rounds, with or
+without `Opts` 5. Soundness: `Rounds.roundsEarly_sound` and `Iter.run_congr` in sturdy-fixpoint-lean. A run of the
+fixpoint algorithm gives the same result in every global state that agrees on what it read. So a clean round is a
+round in the final heap that changes nothing, which is what the confirming round would compute. The class-state tables
+of `Opts` 7 do not make a round dirty. Class initialization reads an entry before it grows it, in every round (281
+times in each javacc round), so the tables are still compared at the ends of two rounds, as before.
+
+On javacc the switch saves nothing. Round 4 is dirty: 6 cells grow after the round read them (round 1: 613, round 2:
+2,524, round 3: 154). The confirming round 5 is the first clean one. The early end only helps when the last round
+that grows the heap writes every cell before reading it.
+
+**Results** (javacc with an 1,800 s limit, run two at a time on 4 cores):
+
+| | Time | Rounds | Evaluated | P | R | Edges |
+|---|---|---|---|---|---|---|
+| before (default switches) | 666–695 s | 5 | 41.2 M | 0.593 | 0.955 | 12,769 |
+| before, `-XX:-DontCompileHugeMethods` | 558–564 s | 5 | 41.2 M | | | |
+| now, default (4,5,7,8,11,13) | 551–557 s | 5 | 41.4 M | 0.593 | 0.954–0.955 | 12,761–12,769 |
+| now, without 5 (4,7,8,11,13) | 519–530 s | 5 | | 0.593 | 0.955 | 12,785 |
+| now, without 11 (4,5,7,8,13) | 911 s | 5 | 63.8 M | 0.594 | 0.954 | 12,751 |
+| now, without 7 (4,5,8,11,13) | Timeout | 2 | | 0.593 | 0.955 | 12,785 |
+
+proguard (still in round 1 at every limit):
+
+| | Limit | Evaluated | P | R | Edges |
+|---|---|---|---|---|---|
+| before (default switches) | 600 s | 19.9 M | 0.394 | 0.090 | 4,796 |
+| now, default | 600 s | 23.7 M | 0.393 | 0.091 | 4,842 |
+| now, default | 1,800 s | 87.2 M | 0.395 | 0.268 | 14,250 |
+| now, without 5 | 1,800 s | 73.3 M | 0.392 | 0.091 | 4,856 |
+
+* Items 5 to 7 make each evaluation about 17–20% faster: javacc runs in 551–557 s instead of 666–695 s, and proguard
+  evaluates 19% more instructions in 600 s. Most of this comes from compiling `eval`: the earlier run with
+  `-XX:-DontCompileHugeMethods` alone was as fast.
+* Switches (item 2): the default stays the fastest combination that uses the cache across rounds. Without 11 (restarts
+  only at method entries), javacc evaluates 55% more instructions and needs 911 s. Without 7, it does not finish
+  round 2 within 1,800 s. Without 5, javacc is 5–7% faster at the same recall, so the cache across rounds currently
+  does not pay for its read tracking on javacc. It is kept as the default until more projects are measured.
+* Precision and recall are unchanged.
+* Nondeterminism: the default runs of javacc differ in 8 true edges (`RChoice.CompressChoices` after pc 55). Some runs
+  find them, others do not, with the same code and switches. The iteration order depends on identity hash codes
+  (e.g., of OPAL's `Method`), so the result of the cache across rounds depends on the order: an order-dependent
+  unsoundness that remains to be found.
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.
