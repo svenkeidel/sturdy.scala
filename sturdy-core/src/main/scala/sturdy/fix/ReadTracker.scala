@@ -43,6 +43,9 @@ final class ReadTracker:
   /** Starts a round. */
   def startRound(): Unit =
     round += 1
+    dirtyCause = null
+    dirtyGrowths = 0
+    dirtyReuses = 0
     roundReads.clear()
     roundGrown.clear()
     _dirty = false
@@ -51,12 +54,22 @@ final class ReadTracker:
    * round. */
   def dirty: Boolean = _dirty
 
+  /** For diagnostics: what made the round dirty first, the number of keys that grew after the round read them, and
+   * the number of reused results that read a key that grew before the reuse. */
+  var dirtyCause: Any = null
+  var dirtyGrowths: Int = 0
+  var dirtyReuses: Int = 0
+
   /** The value of the key grew. `sinceRoundStart = false` for keys whose state does not carry over from the previous
    * round (the global tables of Opts.globalClassState, which every round rebuilds): reused results are not checked
    * against them. */
   def grew(key: Any, sinceRoundStart: Boolean = true): Unit = ids.get(key) match
     case Some(id) =>
-      if (roundReads.contains(id)) _dirty = true
+      if (roundReads.contains(id)) {
+        _dirty = true
+        dirtyGrowths += 1
+        if (dirtyCause == null) dirtyCause = ("grew after read", key)
+      }
       if (sinceRoundStart) roundGrown += id
     case None => ()
 
@@ -93,7 +106,11 @@ final class ReadTracker:
   def reuse(r: Collected): Unit =
     if (r.reads.nonEmpty) {
       // a result of an earlier round read the values at the start of this round
-      if (r.round < round && !_dirty && roundGrown.nonEmpty && (r.reads & roundGrown).nonEmpty) _dirty = true
+      if (r.round < round && roundGrown.nonEmpty && (r.reads & roundGrown).nonEmpty) {
+        _dirty = true
+        dirtyReuses += 1
+        if (dirtyCause == null) dirtyCause = ("reused result of round " + r.round, (r.reads & roundGrown).size)
+      }
       roundReads |= r.reads
     }
     collectors match

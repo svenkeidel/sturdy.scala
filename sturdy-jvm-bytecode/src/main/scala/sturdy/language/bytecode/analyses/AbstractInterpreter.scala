@@ -606,8 +606,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       round += 1
       if round > 1 then interp.effectStack.setAllState(initialState)
       interp.resetRound()
-      interp.startRoundTracking()
       interp.roundStarted(round)
+      interp.startRoundTracking()
       val version = storeVersion(interp)
       val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
       val grown = interp.store.getState
@@ -675,6 +675,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
     // whether a computation of the current round may have read a value that a later write of the round grew
     def roundDirty: Boolean = readTracker == null || readTracker.dirty
+
+    // for diagnostics: why the round is dirty
+    def roundDirtyCause: String =
+      if readTracker == null then "no read tracker"
+      else s"dirty=${readTracker.dirty} growths=${readTracker.dirtyGrowths} reuses=${readTracker.dirtyReuses} first=${readTracker.dirtyCause}"
 
     // called after the final round of inRounds with Opts.cacheAcrossRounds
     def roundsFinished(): Unit = ()

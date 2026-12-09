@@ -110,7 +110,7 @@ object QualitasCallGraphs:
     private var roundStart = System.nanoTime()
     def reportRound(): Unit = if profiling && round > 0 && roundStart >= 0 then
       val distinct = visited.valuesIterator.map(_.size.toLong).sum
-      System.err.println(s"PROFILE round $round: ${(System.nanoTime() - roundStart) / 1000000} ms, $roundEvaluated instructions evaluated, $distinct distinct instructions so far")
+      System.err.println(s"PROFILE round $round: ${(System.nanoTime() - roundStart) / 1000000} ms, $roundEvaluated instructions evaluated, $distinct distinct instructions so far, $roundDirtyCause")
 
     override def roundStarted(r: Int): Unit =
       reportRound()
