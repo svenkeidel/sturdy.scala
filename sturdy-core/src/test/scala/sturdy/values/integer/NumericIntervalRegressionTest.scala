@@ -23,8 +23,8 @@ abstract class NumericIntervalRegressionTest[I: Numeric: Bounded](using concrete
   def n(i: Int): I = Numeric[I].fromInt(i)
 
   def ops: NumericIntervalIntegerOps[I] =
-    given failure: Failure = new CollectedFailures[FailureKind]
     given Finite[FailureKind] with {}
+    given failure: Failure = new CollectedFailures[FailureKind]
     given EffectStack = EffectStack(failure)
     new NumericIntervalIntegerOps[I](20)
 

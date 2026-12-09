@@ -64,8 +64,8 @@ object BenchmarksgameMeasurement:
         strategies.flatMap { strategy =>
           stackConfigs.flatMap { stackConfig =>
             val isCaching = stackConfig match
-              case StackedStates(_, true, true, _) => true
-              case StackedStates(_, false, false, _) => false
+              case StackedStates(_, true, true, _, _) => true
+              case StackedStates(_, false, false, _, _) => false
               case _ => throw IllegalStateException("Unsupported configuration setup")
 
             println(s"Run: ${p.getFileName} :: ${analysisName} :: ${strategy} :: ${isCaching}")

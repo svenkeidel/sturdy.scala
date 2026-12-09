@@ -24,7 +24,7 @@ import sturdy.values.booleans.ConcreteBooleanBranching
 import sturdy.values.config
 import sturdy.values.convert.&&
 import sturdy.values.exceptions.ConcreteExceptional
-import sturdy.values.floating.given
+import sturdy.values.floating.{ConcreteDoubleOps, ConcreteFloatOps, given}
 import sturdy.values.integer.given
 import sturdy.values.objects.*
 import sturdy.values.ordering.EqOps
@@ -272,10 +272,10 @@ object ConcreteInterpreter extends Interpreter:
 
     // jvm floating point remainder is different from IEEE754 remainder, the current standard implementation of the concrete float ops
     // delegate the calculation to the jvm this code is running on
-    given ConcreteFloatOps: ConcreteFloatOps with
+    given JvmFloatOps: ConcreteFloatOps with
       override def remainder(dividend: Float, divisor: Float): Float = dividend % divisor
 
-    given ConcreteDoubleOps: ConcreteDoubleOps with
+    given JvmDoubleOps: ConcreteDoubleOps with
       override def remainder(dividend: Double, divisor: Double): Double = dividend % divisor
 
     override val bytecodeOps: BytecodeOps[Value, TypeRep] = implicitly

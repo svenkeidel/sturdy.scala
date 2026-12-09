@@ -66,7 +66,9 @@ object IntervalAnalysis extends Interpreter,
 
     var bounds: Set[Int] = Set()
     given Widen[VInt] = new NumericIntervalWiden[Int](bounds, Int.MinValue, Int.MaxValue)
-    given Lazy[Widen[Value]] = lazily(CombineValue[Widening.Yes])
+    // the value is recursive: its definition needs the given, which cannot be found in its own definition
+    private lazy val widenValue: Widen[Value] = CombineValue[Widening.Yes]
+    given Lazy[Widen[Value]] = lazily(widenValue)
 
     override def some(v: Value): JOptionA[Value] = JOptionA.some(v)
 

@@ -20,14 +20,38 @@ This file reports how precise and complete the call-site edges of the JVM byteco
   * Edges belong to the fixpoint cache entry that produced them, and they are removed together with that entry,
     so only edges of the final fixpoint remain.
   * Calls of abstract methods on views of library models are not counted (3,201 edges).
+  * A call on an unknown object (e.g., `println` on `System.out`), which the analysis does not resolve, is an edge to
+    the method that the invoke instruction resolves to (`CallGraphAnalysis.unknownReceiverCall`). These edges were
+    added together with the JCG adapter, after the results below.
 * **Budget.**
   * 600 s per project, with the rounds of the global heap run until a fixpoint or the timeout.
   * A timed-out project reports the edges of the rounds it finished, plus those of the round that was running.
   * 4 GB heap per project; commons-collections needs 11 GB.
 * **Ground truth.**
-  * `GroundTruth.java` reads the edges from the calling-context tree in `<project>-callgraph.json.gz`.
-    These edges are the same as those in the CSV.
+  * The dynamic call graph `<project>/Dynamic/<project>-callgraph.csv.gz` of JCG.
   * The jars are preprocessed so that line = pc + 1. The pcs of OPAL and of the ground truth agree.
+* **Call graph.** `QualitasCallGraphs` writes the edges in the CSV format of JCG (`callgraph.JcgCallGraph`), as JCG's
+  adapter of OPAL converts them: line = pc + 1, OPAL's lambda proxies `<class>$<method>(<desc>):<pc>$Lambda` are
+  renamed to the lambda classes of the JVM `<class>_<method>_<desc>_<pc>$$Lambda`, and the edges of OPAL's
+  `$string_concat$`, `$newInstance$` and `$object_methods$` are dropped. The same conversion is used by the JCG
+  adapter of Sturdy (`jcg_sturdy_testadapter` in JCG).
+
+### Comparison (JCG)
+
+`jcg.QualitasPrecisionRecall` computes precision and recall as JCG's command `precision-recall` does: the code of
+JCG (`PrecisionRecall.scala`, `CallSites.scala`, copied to `src/test/scala/sturdy/language/bytecode/jcg`) is used
+unchanged. It compares the reachable methods, the edges, and the edges with the line numbers of their call sites,
+with the comparison scope `package` (the methods of `compare_package`) by default, and the averages over the call
+sites per call type, which `ParseCalls` reads from the bytecode with ASM. It writes, as JCG, the true positives, false
+positives and false negatives, and the false-positive and false-negative boundaries (the edges whose caller is a
+true-positive method) with the sizes of their transitive closures (Purdom's algorithm), and in
+`precision-recall-<name>.json` a summary of all projects with the categories of the edges and the reasons for the
+false positives and false negatives (formerly `breakdown.py`).
+
+### Normalization of the results below (former Python scripts)
+
+The results in this file were computed with the former Python scripts (`evaluate.py`, `boundary.py`,
+`diagnose.py`, `breakdown.py` and `GroundTruth.java`), which normalized both sides differently from JCG:
 
 ### Normalization (both sides)
 
@@ -136,7 +160,10 @@ Summary statistics:
 
 ## Where recall is lost: the false-negative boundary
 
-`boundary.py` and `diagnose.py` rank the causes of false negatives by their impact.
+`boundary.py` and `diagnose.py` ranked the causes of false negatives by their impact. They are replaced by the
+false-negative boundary of JCG (`jcg.QualitasPrecisionRecall --false-negative-closure-size`) and its diagnosis
+(`jcg.QualitasDiagnosis`, which reads the bytecode with OPAL instead of `javap`). The description below is that of
+the former scripts.
 
 * **Graph.** The ground truth restricted to the code the analysis analyzes: `compare_package` and the default
   package. Library code is contracted with the calling-context tree. A callback from the library into the
@@ -740,7 +767,7 @@ proguard (1,800 s limit; every run is still in round 1):
 
 ## Reproducing
 
-Requirements: the LFS files of `src/test/resources/qualitas`, a JDK 25 and a JDK 8 installation, and Python 3.
+Requirements: the LFS files of `src/test/resources/qualitas`, and a JDK 25 and a JDK 8 installation.
 
 The harness and the test sources need JDK 21 (`sun.misc.Unsafe.shouldBeInitialized` was removed in JDK 22); the JDK 25 is only
 read for its jmods (`JDK25_HOME`).
@@ -751,26 +778,20 @@ sbt "project sturdy_jvm_bytecode" "export Test/fullClasspath" | tail -1 > cp.txt
 ```
 
 ```bash
-# analyze (one or more projects; output: <p>.edges.tsv, <p>.meta.tsv, and the diagnostics <p>.visited.tsv,
+# analyze (one or more projects; output: <p>-callgraph.csv.gz, <p>.meta.tsv, and the diagnostics <p>.visited.tsv,
 # <p>.receivers.tsv, <p>.entries.tsv)
 JDK8_HOME=/usr/lib/jvm/java-8-openjdk-amd64 JDK25_HOME=/usr/lib/jvm/java-25-openjdk-amd64 CG_TIMEOUT=600 \
   java -Xmx4g -Xss64m -cp "$(cat cp.txt)" sturdy.language.bytecode.QualitasCallGraphs out antlr-4.13.2
 ```
 
 ```bash
-# ground truth (per project: the edges, and the application call sites that own the callbacks from the library)
-Q=sturdy-jvm-bytecode/src/test/resources/qualitas
-for p in $(ls $Q); do
-  re=$(python3 -I -c "import json,sys;print(json.load(open(sys.argv[1]))['compare_package'])" $Q/$p/$p.conf)
-  java sturdy-jvm-bytecode/src/test/callgraphs/GroundTruth.java $Q/$p/Dynamic/$p-callgraph.json.gz gt/$p.tsv "$re" gt/$p.owners.tsv
-done
+# precision/recall as JCG computes it (<p>-package-precision-recall.json, the classifications
+# <p>-package-<scope>-<metric>.csv.gz, and the summary precision-recall-package.json in out/)
+JDK8_HOME=/usr/lib/jvm/java-8-openjdk-amd64 JDK25_HOME=/usr/lib/jvm/java-25-openjdk-amd64 \
+  java -Xmx8g -cp "$(cat cp.txt)" sturdy.language.bytecode.jcg.QualitasPrecisionRecall out --false-negative-closure-size
 ```
 
 ```bash
-# precision/recall (results.json plus <p>.tp/fp/fn.tsv in out/) and the FP/FN reasons
-python3 -I sturdy-jvm-bytecode/src/test/callgraphs/evaluate.py sturdy-jvm-bytecode/src/test/resources/qualitas gt out out/results.json
-# the FN boundary with the closures (boundary.py) and the diagnosis of its call sites (needs javap)
-python3 -I sturdy-jvm-bytecode/src/test/callgraphs/boundary.py sturdy-jvm-bytecode/src/test/resources/qualitas gt out out/boundary.json
-python3 -I sturdy-jvm-bytecode/src/test/callgraphs/diagnose.py sturdy-jvm-bytecode/src/test/resources/qualitas gt out out/diagnosis.json
-python3 -I sturdy-jvm-bytecode/src/test/callgraphs/breakdown.py out out/breakdown.json $(ls sturdy-jvm-bytecode/src/test/resources/qualitas)
+# the diagnosis of the call sites at the false-negative boundary (out/diagnosis-package.json)
+java -Xmx8g -cp "$(cat cp.txt)" sturdy.language.bytecode.jcg.QualitasDiagnosis out
 ```

@@ -60,7 +60,9 @@ object SignAnalysis extends Interpreter,
     override val print: PrintFiniteAlphabet[Value] = new PrintFiniteAlphabet
     override val input: AUserInput[Value] = new AUserInput(Value.IntValue(IntSign.TopSign))
 
-    given Lazy[Finite[Value]] = lazily(FiniteValue)
+    // the value is recursive: its definition needs the given, which cannot be found in its own definition
+    private lazy val finiteValue: Finite[Value] = FiniteValue
+    given Lazy[Finite[Value]] = lazily(finiteValue)
 
     val observedStackConfig = stackConfig.withObservers(Seq(this.triggerControlEvent))
 
