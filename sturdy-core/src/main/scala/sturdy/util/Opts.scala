@@ -29,6 +29,8 @@ package sturdy.util
 //  13  the rounds of the analysis with a global heap end without a confirming round when no computation of the round
 //      read a value of the global state that a later write of the round grew (ReadTracker.dirty; proven sound in
 //      Rounds.lean, `roundsEarly`)
+//  14  the constant analysis of JVM bytecode iterates with `topmost` instead of `innermost` (fix.iter.Topmost, with the
+//      same options 4, 5, 6, 8, 10 and 11; proven sound in Iteration.lean for every strategy)
 object Opts:
   val default: Set[Int] = Set(4, 5, 7, 8, 11, 13)
 
@@ -52,5 +54,6 @@ object Opts:
   final val restartLoopsInInvocation: Boolean = enabled(11)
   final val trimLibraryFields: Boolean = enabled(12)
   final val endWithoutConfirmingRound: Boolean = enabled(13)
+  final val topmost: Boolean = enabled(14)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")

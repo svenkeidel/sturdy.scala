@@ -662,7 +662,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // round read a value that a later write of the round grew (ReadTracker.dirty), also without Opts.cacheAcrossRounds.
     private val readTracker: fix.ReadTracker =
       if globalHeap && (Opts.cacheAcrossRounds || Opts.endWithoutConfirmingRound) then fix.ReadTracker() else null
-    private var iteration: fix.iter.Innermost[FixIn, FixOut, Unit] = null
+    // the iteration strategy (Opts.topmost: topmost, otherwise innermost) with the options of StackedStates
+    private var iteration: fix.iter.StackOptions[FixIn] = null
 
     /** For diagnostics: the active frames of the fixpoint (node and in-state), from the bottom of the stack to the top. */
     def fixpointFrames: Seq[(FixIn, Any)] = if iteration == null then Seq() else iteration.activeFrames
@@ -703,8 +704,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           fix.filter[FixIn, FixOut](_.isInstanceOf[FixIn.Jump],
             // the outputs of non-recursive fixpoint nodes (join points and method entries) are cached: otherwise the
             // analysis recomputes the rest of a method each time it reaches a join point in the same state
-            { iteration = fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true,
-                readTracker = if Opts.cacheAcrossRounds then readTracker else null))
+            { val stackConfig = StackedStates(storeNonrecursiveOutput = true,
+                readTracker = if Opts.cacheAcrossRounds then readTracker else null)
+              val combinator: fix.Combinator[FixIn, FixOut] & fix.iter.StackOptions[FixIn] =
+                if Opts.topmost then fix.iter.topmost[FixIn, FixOut, Unit](stackConfig)
+                else fix.iter.innermost[FixIn, FixOut, Unit](stackConfig)
+              iteration = combinator
               // with Opts.restartFrames, recursive calls of a method restart its active frame with the joined in-state
               if Opts.restartFrames then iteration.setRestartable:
                 case FixIn.Jump(0, _) => true
@@ -718,7 +723,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
               if Opts.joinLoops then iteration.setJoinedPush:
                 case FixIn.Jump(pc, _) => pc != 0 && !Opts.restartLoopsInInvocation
                 case _ => false
-              iteration }
+              combinator }
           )
         )
       ).fixpoint
