@@ -19,10 +19,9 @@ import scala.util.Try
  *
  * It supports the same options of [[StackedStates]] as [[Innermost]] ([[StackOptions]]):
  *  - Restarts (`Opts.restartFrames`, `Opts.restartLoopsInInvocation`): a frame that `StackedStates` restarts is
- *    analyzed again with the joined in-state, from the state before the frame. Unlike in sturdy-fixpoint-lean
- *    (Iteration.lean, `frame`, which restores `looping`), the iteration stays looping if the abandoned analysis grew
- *    a result: that result stays in the cache, and `StackedStates` (storeIntermediateOutput) answers later requests
- *    with it although it was not iterated on. Only the next iteration of the topmost call invalidates it.
+ *    analyzed again with the joined in-state, from the state before the frame. What the restarted frame and the
+ *    frames above it found to be looping is forgotten, because they are analyzed again (as `looping` in
+ *    sturdy-fixpoint-lean, Iteration.lean, `frame`).
  *  - Stability: without `Opts.perFrameStability`, only the result of the topmost call is marked stable; with it, the
  *    result of every frame that does not depend on a frame below it (`Stack.lastPopIndependent`). In both cases only
  *    if nothing has been looping since the iteration of the topmost call started, because the result of a frame may
@@ -62,10 +61,12 @@ final class Topmost[Dom, Codom, Ctx]
     def apply_(iterate: Boolean)(dom: Dom): Codom =
       val top = stack.height == 0
       val allState: state.All = state.getAllState
+      val loopingBefore = someComponentIsLooping
       val (result, restartIn) = step(f, dom, iterate)
       if (restartIn != null) {
         if (Fixpoint.DEBUG)
           println(s"## RESTART of $dom with $restartIn")
+        someComponentIsLooping = loopingBefore
         state.setAllState(allState)
         state.setInState(dom, restartIn.asInstanceOf[state.In])
         apply_(iterate = true)(dom)
