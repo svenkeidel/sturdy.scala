@@ -935,10 +935,15 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       case (_, _: ReferenceType) => Value.ReferenceValue(topRef.copy(maybeNull = false))
       case _ => topOf(ty)
 
+    // called for each call of a method on an unknown object, which the analysis does not resolve to a method (e.g., a
+    // call of println on System.out): the static method is the method of the invoke instruction (used by call graphs)
+    protected def unknownReceiverCall(site: Site, staticMethod: StaticMth): Unit = ()
+
     // the summarized library method that a call of the static method on an unknown object resolves to
     // a method of an unknown object may add anything to the collections that it gets, and write the fields that
     // library classes declare in the objects of the program and the arrays that it gets (as in libraryModel)
     private def unknownLibraryCall(site: Site, staticMethod: StaticMth, args: Seq[Value]): Value =
+      unknownReceiverCall(site, staticMethod)
       args.foreach(models.makeUnknown)
       models.writeLibraryFields(args)
       val declaringClass = staticMethod.declaringClass match

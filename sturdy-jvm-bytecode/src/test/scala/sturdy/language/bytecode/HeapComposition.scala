@@ -127,14 +127,10 @@ object HeapComposition:
           prev = s
       finally rw.close()
 
-      val ew = PrintWriter(File(out, s"$p.edges.tsv"))
-      try
-        val edges = status match
-          case Status.Completed(_) => interp.edges
-          case _ => interp.allEdges
-        for (caller, pc, callee, abs) <- edges.toSeq.map(e => (show(e._1), e._2, show(e._3), e._3.isAbstract)).distinct.sorted do
-          ew.println(s"$caller\t$pc\t$callee\t${if abs then "abstract" else ""}")
-      finally ew.close()
+      // the call graph, as QualitasCallGraphs
+      writeCallGraph(File(out, s"$p-callgraph.csv.gz"), status match
+        case Status.Completed(_) => interp.edges
+        case _ => interp.allEdges)
       // the edges of all rounds (diagnostics for the edges of the final round)
       val aw = PrintWriter(File(out, s"$p.alledges.tsv"))
       try
