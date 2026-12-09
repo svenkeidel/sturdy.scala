@@ -513,6 +513,106 @@ a write that changes no cell keeps the state object and the version. The JVM ana
 and the rounds and `untilStable` compare versions instead of heaps (the changed cells for `Opts` 5 are still computed
 from the heaps). javacc gives the same result as before (Completed (5), 12,769 edges, 695 s against 666 s).
 
+## Why the analysis is slow
+
+Measured on javacc-8.1.0 (completes) and proguard-7.9.1 (times out in round 1), default switches, run two at a time
+on 4 cores: Java Flight Recorder (JFR) execution samples, the counters of `sturdy.util.Profiler`, and the instructions
+evaluated per round (`CG_PROFILE=1` prints both). Shares are of all execution samples. A sample is attributed to the
+innermost frame of sturdy or OPAL, because the interpreter is recursive and inclusive shares say nothing.
+
+| | javacc | proguard |
+|---|---|---|
+| status | Completed (5) | Timeout (1) |
+| instructions evaluated | 41.2 M | 19.9 M |
+| distinct instructions | 89,902 | 83,856 |
+| evaluations per distinct instruction | 459 | 237 |
+| evaluations per second | 73 k | 33 k |
+| fixpoint pushes / cache reads | 3.2 M / 7.3 M | 2.0 M / 4.9 M |
+| restarts / abandoned requests | 219 k / 429 k | 87 k / 539 k |
+
+javacc per round (with `-XX:-DontCompileHugeMethods`):
+
+| Round | Time | Instructions evaluated | Distinct so far |
+|---|---|---|---|
+| 1 | 19 s | 0.95 M | 51,014 |
+| 2 | 125 s | 9.08 M | 87,693 |
+| 3 | 151 s | 11.18 M | 89,571 |
+| 4 | 136 s | 10.39 M | 89,902 |
+| 5 (heap unchanged) | 132 s | 9.64 M | 89,902 |
+
+So the time is the product of two factors: each instruction is evaluated hundreds of times, and each evaluation costs
+14 to 30 µs.
+
+### How often: causes and fixes
+
+1. **Every round analyzes almost everything again.** With `Opts` 5, a round keeps the cache entries that are stable
+   and read no changed cell. In javacc, about a third of the entries are dropped per round because they are unstable,
+   and a tenth because they read a changed cell. The dropped entries are those of the recursive cycles, which make up
+   most of the work: rounds 3 to 5 cost as much as round 2. The final round, in which the heap no longer changes,
+   only confirms the fixpoint and costs 132 s, a quarter of the run.
+   * Fix: end without the confirming round. Record, within a round, whether a cell was read before a later write of
+     the same round grew it (the reads are already tracked by the `ReadTracker`, and the store now has a version). A
+     round in which no read saw a smaller value than the final one is already sound (theorem `round_sound` holds for
+     it), so no further round is needed.
+   * Fix: invalidate along dependencies instead of dropping every unstable entry. Drop the entries that read a changed
+     cell, and the entries that depend on them through the dependency lists of `StackedStates`. Keep the rest, even if
+     they were not marked stable.
+   * Fix: seed the iteration of a recursive cycle in the next round with its result in the previous round, instead of
+     starting from no result. The heap only grows, so the old result is a lower bound and the iteration converges in
+     fewer steps.
+2. **Each cache entry is recomputed about 18 times within a round** (about 1 M pushes per round for about 54 k
+   entries). Iterating the head of a recursive cycle recomputes every frame of the cycle (javacc's `jj_3*` cycle has
+   33 methods). Restarts (`Opts` 8 and 11) abandon the frames above the restarted one (429 k abandoned requests). Since
+   the fix of the dependencies of abandoned frames, the next iteration also invalidates their entries.
+   * Fix: re-evaluate by dependency (a worklist of frames whose recurrent calls or reads changed), rather than
+     re-running the whole cycle.
+   * Fix: measure the switches again on the runtime. For example, 4, 5, 7, 8 without 11 restarts only at method
+     entries.
+
+### How slow each evaluation is: causes and fixes
+
+3. **Joins at control-flow merges** (javacc: 19% of the samples in the joiners of alternative computations, 14% in
+   joins of fixpoint states; proguard: 23% and 13%). A jump is an exception that carries the full state
+   (`JvmExcept.Jump`), and the pending exceptions of an alternative are a map from targets to states. Every fork joins
+   these maps (`JoinedExcept.ExceptJoiner`: 12.6% in javacc, through `ExceptionalByTarget.handle`), and the frame and
+   the operand stack are joined element by element (`CombineEquiArraySeq` 3%, `JoinMap` 6–8% self).
+   * Fix: make jump targets join points of the method, with one state per target that a jump joins into, instead of
+     pending-exception maps that each fork joins.
+4. **Forks for alternatives that need none.** Field reads and writes on a set of objects, calls on a set of receivers,
+   and every `mayThrow` of the JDK models go through `joinComputations`. Its `EffectListJoiner` snapshots and joins
+   about nine effects, even when the alternative only reads the global store or only throws. proguard spends 12.7%
+   in the joiners of `AbstractJDKModels.alternatives` alone (the container models: `addAll`, `get`), and 5.3% in
+   constructing `EffectListJoiner`.
+   * Fix: a fast path that joins the values without forking when the alternatives have no effect on forked state (the
+     reads in `getField`, the writes in `setField` with the global store).
+   * Fix: a non-aborting "may throw" of `Except` that adds an exception to the pending exceptions without a fork.
+5. **The interpreter loop is not compiled.** `GenericInterpreter.eval` has 9,673 bytes of bytecode, more than
+   HotSpot's limit of 8,000 for JIT compilation (`DontCompileHugeMethods`), so it runs in the bytecode interpreter
+   (11.6% self time in javacc).
+   * Fix: run with `-XX:-DontCompileHugeMethods`. javacc then completes in 558–564 s instead of 666–695 s
+     (−15%); for proguard the change was within the noise of runs that share 4 cores.
+   * Fix: split `eval` into methods per group of instructions.
+6. **The effect list of jumps is rebuilt on every jump.** `effectStack.getOutState(FixIn.Exception)` calls
+   `stateEffects(...)`, which builds a new `EffectList` each time (3–4.6%, plus `Effect[]` allocations).
+   * Fix: build it once (a `lazy val`).
+7. **Hashing and equality of structural values.** Every store read looks up its address in the `ConcurrentHashMap`
+   of `SharedMap.Interner`, and that hashes `Addr`, `Site` and `Method` from scratch (2.5% in javacc, 8.3% in
+   proguard). Generic equality (`BoxesRunTime.equals2` 9.8% self), `PowersetAddr.equals`, `FieldIdent.equals`,
+   `PlainObject.equals` and the joins of reference sets (`combineRef`, 4.5–8.1%) also show up.
+   * Fix: cache hash codes in `Addr`, `Site` and `FieldIdent`, as `AbstractReference` already does.
+   * Fix: intern addresses to integers once, when the object is allocated.
+   * Fix: hash-cons abstract objects, so that equality is reference equality.
+8. **The read tracking of `Opts` 5** (6.7% in javacc, 12.5% in proguard): every store read is recorded, and every pop
+   merges bit sets.
+   * Fix: deduplicate the reads per frame in a mutable set, or track reads per object instead of per cell.
+9. **`writeLibraryFields`** asks `Project.isLibraryType` for every field of every program object that is passed to
+   an unmodelled library method (3.4% in javacc).
+   * Fix: cache the answer per declaring class.
+10. **Smaller items:**
+    * The harness logs edges per method entry, keyed by in-state (about 2.6%, and memory).
+    * GC: 25 s of CPU in 600 s, about 1 GB live.
+    * `Profiler.addData` updates an immutable map on every push and pop (0.5%).
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.

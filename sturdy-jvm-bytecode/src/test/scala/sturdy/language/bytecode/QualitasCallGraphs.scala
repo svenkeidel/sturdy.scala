@@ -32,7 +32,8 @@ import scala.jdk.CollectionConverters.*
 // Usage: Test/runMain sturdy.language.bytecode.QualitasCallGraphs <out-dir> <project>...
 // Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME, and CG_TRACE: a part
 // of the names of methods (as in the .tsv files, e.g. "Tool: org.antlr.v4.tool.ast.GrammarRootAST parse("), whose
-// evaluated instructions are printed to stderr with the top of the operand stack.
+// evaluated instructions are printed to stderr with the top of the operand stack. CG_PROFILE (any value): print the
+// counters of sturdy.util.Profiler (fixpoint pushes, pops, cache reads, restarts, ...) after each project.
 object QualitasCallGraphs:
   val root: File = File("./sturdy-jvm-bytecode/src/test/resources/qualitas")
   val timeoutSeconds: Int = sys.env.get("CG_TIMEOUT").map(_.toInt).getOrElse(600)
@@ -102,7 +103,20 @@ object QualitasCallGraphs:
     // how the analysis of main ended (in the last round)
     var outcome = ""
 
-    override def roundStarted(r: Int): Unit = round = r
+    // with CG_PROFILE: the evaluated instructions, in all rounds and in the current one, and the start of the round
+    private val profiling = System.getenv("CG_PROFILE") != null
+    var evaluated = 0L
+    private var roundEvaluated = 0L
+    private var roundStart = System.nanoTime()
+    def reportRound(): Unit = if profiling && round > 0 && roundStart >= 0 then
+      val distinct = visited.valuesIterator.map(_.size.toLong).sum
+      System.err.println(s"PROFILE round $round: ${(System.nanoTime() - roundStart) / 1000000} ms, $roundEvaluated instructions evaluated, $distinct distinct instructions so far")
+
+    override def roundStarted(r: Int): Unit =
+      reportRound()
+      round = r
+      roundEvaluated = 0
+      roundStart = System.nanoTime()
 
     // diagnostics for timeouts: how often the analysis enters each method (over all rounds), and the stack of the
     // methods it is analyzing (sampled by analyze)
@@ -132,6 +146,8 @@ object QualitasCallGraphs:
       if logging then logs.remove((dom, in))
 
     override def roundsFinished(): Unit =
+      reportRound()
+      roundStart = -1
       logs.valuesIterator.foreach(edges ++= _)
 
     // diagnostics for the false negatives (all rounds): the instructions the analysis evaluated, and at invoke
@@ -142,6 +158,7 @@ object QualitasCallGraphs:
 
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       if mth != null then
+        if profiling then { evaluated += 1; roundEvaluated += 1 }
         visited.getOrElseUpdate(mth, mutable.BitSet()) += pc
         if traceMethod != null && show(mth).contains(traceMethod) then
           inst match
@@ -296,8 +313,11 @@ object QualitasCallGraphs:
           ew.println("# stack samples")
           stackSamples.foreach(ew.println)
         finally ew.close()
+        interp.foreach { i => i.reportRound(); if System.getenv("CG_PROFILE") != null then println(s"[$p] profile evaluated\t${i.evaluated}") }
         (status, millis, interp.map(_.outcome).getOrElse(""), edges, visited, receivers)
       println(s"[$p] $status after $millis ms: $outcome")
+      if System.getenv("CG_PROFILE") != null then
+        for (k, v) <- sturdy.util.Profiler.getAllData.toSeq.sortBy(_._1) do println(s"[$p] profile $k\t$v")
       val w = PrintWriter(File(out, s"$p.edges.tsv"))
       try
         // the fourth column marks abstract callees (calls on the views of library models resolve to the method of the
