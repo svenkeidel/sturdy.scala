@@ -364,19 +364,20 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
             fire(FixpointControlEvent.Recurrent(stateFrame))
             PushResult.Skip(res, Some(previousOut))
 
-  // A restart abandons the analysis of the restarted frame and of the frames above it. The unstable entries that their
-  // computations stored and that depended on an active frame (dep, e.g., a recurrent call of the restarted frame,
-  // answered without its final result) are outdated: otherwise the restarted frame reads them instead of computing
-  // them again. Pushing the restarted frame again does not find them if the frame already has an entry (iterate only
-  // invalidates that entry). The entries that depended on no frame below their own are kept, and so are the stable
-  // entries and the entries below them.
-  private def invalidateRestarted(deps: List[OutCacheEntry]): Unit =
+  // A restart abandons the analysis of the restarted frame (at `height`) and of the frames above it. The unstable
+  // entries that their computations stored and whose lowest dependency (dep) is the restarted frame or a frame above
+  // it (e.g., a recurrent call of the restarted frame, answered without its final result) are outdated: otherwise the
+  // analysis of the restarted frame reads them instead of computing them again. Pushing the restarted frame again
+  // does not find them if the frame already has an entry (iterate only invalidates that entry). The entries that
+  // depended on no frame below their own, or on a frame below the restarted one, are kept (the latter are invalidated
+  // when that frame is iterated), and so are the stable entries and the entries below them.
+  private def invalidateRestarted(deps: List[OutCacheEntry], height: Int): Unit =
     val seen = mutable.HashSet[OutCacheEntry]()
     val todo = mutable.ArrayBuffer[OutCacheEntry]() ++= deps
     while (todo.nonEmpty) {
       val e = todo.remove(todo.size - 1)
       if ((e.stability eq Stability.Unstable) && seen.add(e)) {
-        if (e.dep != Int.MaxValue) {
+        if (e.dep != Int.MaxValue && e.dep >= height) {
           Profiler.addData("fix_restart_invalidate", 1)(_ + 1)
           e.stability = Stability.Outdated
         }
@@ -419,7 +420,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       stackHeight = newStackHeight
       fire(FixpointControlEvent.EndFixpoint())
       if (restartHeight == newStackHeight) {
-        invalidateRestarted(deps)
+        invalidateRestarted(deps, newStackHeight)
         restartHeight = -1
         val joined = restartIn
         restartIn = null.asInstanceOf[state.In]
