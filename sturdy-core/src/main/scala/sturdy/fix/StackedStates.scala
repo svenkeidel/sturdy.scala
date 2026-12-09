@@ -381,7 +381,11 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       case Some(_ :: rest) => activeByNode(dom) = rest
       case _ => ()
     if (restartHeight >= 0) {
-      // the frame is abandoned, or it is the frame to restart: nothing is stored
+      // the frame is abandoned, or it is the frame to restart: nothing is stored. The unstable entries that its
+      // computations stored become dependencies of the frame below. Otherwise no entry would list them, the iteration
+      // of the frame on whose result they depend would not invalidate them, and they could be read with results of
+      // that computation that were not final (e.g., a recurrent call without result).
+      deps.foreach(addParentDependency)
       corecurrentCalls.remove(newStackHeight)
       if (sturdy.util.Opts.perFrameStability) {
         lastPopIndep = false

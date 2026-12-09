@@ -195,6 +195,37 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         v1.unknown || v2.unknown)
       MaybeChanged(joined, v1)
 
+  // the unknown value of an element of the array. An element cell that may be unbound is read as the join of its value
+  // with this value: it must have the type of the elements (the untyped TopValue has no size category, which, e.g.,
+  // dup2 needs).
+  def elementTop(a: AbstractArray): Value = topOf(a.arrayType.componentType)
+
+  // the unknown value that the array load instruction at the site reads from an unknown array
+  def loadedTop(site: Site): Value = site match
+    case Site.Instruction(m, pc) if m != null && m.body.isDefined => m.body.get.instructions(pc) match
+      case org.opalj.br.instructions.LALOAD => topOf(LongType)
+      case org.opalj.br.instructions.DALOAD => topOf(DoubleType)
+      case org.opalj.br.instructions.FALOAD => topOf(FloatType)
+      case org.opalj.br.instructions.IALOAD | org.opalj.br.instructions.BALOAD | org.opalj.br.instructions.CALOAD |
+           org.opalj.br.instructions.SALOAD => topOf(IntegerType)
+      case org.opalj.br.instructions.AALOAD => topOf(ClassType.Object)
+      case _ => Value.TopValue
+    case _ => Value.TopValue
+
+  // whether the array load instruction at the site can read from an array of the component type
+  def loads(site: Site, componentType: FieldType): Boolean = site match
+    case Site.Instruction(m, pc) if m != null && m.body.isDefined => (m.body.get.instructions(pc), componentType) match
+      case (org.opalj.br.instructions.LALOAD, t) => t == LongType
+      case (org.opalj.br.instructions.DALOAD, t) => t == DoubleType
+      case (org.opalj.br.instructions.FALOAD, t) => t == FloatType
+      case (org.opalj.br.instructions.IALOAD, t) => t == IntegerType
+      case (org.opalj.br.instructions.BALOAD, t) => t == ByteType || t == BooleanType
+      case (org.opalj.br.instructions.CALOAD, t) => t == CharType
+      case (org.opalj.br.instructions.SALOAD, t) => t == ShortType
+      case (org.opalj.br.instructions.AALOAD, t) => t.isReferenceType
+      case _ => true
+    case _ => true
+
   // the unknown value of a type
   def topOf(ty: Type): Value = ty match
     case BooleanType | ByteType | CharType | ShortType | IntegerType => Value.Int32(topI32)
@@ -353,13 +384,21 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation at $ctx on object $ref")) ++
         Option.when(ref.mayBeNull)(() => throwClass(ctx)(ClassType.NullPointerException)))(onUnknown)
 
+    // the elements of the array, with the top of the component type in place of an untyped top
+    private def element(a: AbstractArray): Value = store.read(a.elements).getOrElse(elementTop(a)) match
+      case Value.TopValue => elementTop(a)
+      case v => v
+
     override def get(ctx: ArrayOpContext)(ref: RefValue, idx: I32): JOption[WithJoin, Value] =
-      withArrays[JOptionA[Value]](ctx, ref) { a =>
+      // the verifier guarantees that the array has the component type the load instruction reads: arrays of another
+      // component type are imprecisions of the analysis, and joining their elements would give an untyped top
+      val loaded = ref.copy(arrays = ref.arrays.filter(a => loads(ctx, a.arrayType.componentType)))
+      withArrays[JOptionA[Value]](ctx, loaded) { a =>
         inBounds(a, idx) match
-          case Some(true) => JOptionA.Some(store.read(a.elements).getOrElse(Value.TopValue))
+          case Some(true) => JOptionA.Some(element(a))
           case Some(false) => JOptionA.None()
-          case None => JOptionA.NoneSome(store.read(a.elements).getOrElse(Value.TopValue))
-      } (JOptionA.NoneSome(Value.TopValue))
+          case None => JOptionA.NoneSome(element(a))
+      } (JOptionA.NoneSome(loadedTop(ctx)))
 
     override def set(ctx: ArrayOpContext)(ref: RefValue, idx: I32, v: Value): JOption[WithJoin, Unit] =
       withArrays[JOptionA[Unit]](ctx, ref) { a =>

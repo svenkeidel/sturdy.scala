@@ -395,27 +395,43 @@ the instruction at which an error of the interpreter escapes (`CRASH-AT` on stde
 
 ### Causes of unsoundness
 
-**Array reads with an untyped top (lucene, confirmed).** `AbstractArrayOps.get` read the element cell with
-`store.read(a.elements).getOrElse(Value.TopValue)`. If the cell may be unbound, the read is the join of its value with
-the untyped `TopValue`, which has no size category. In lucene, `laload` on the `long[]` of
-`LongHashSet.allocateBuffers` (pc 33) gave `TopValue`, and the `dup2` of `LongHashSet.rehash` (pc 52) failed in
-`sizeOps` (`???`): the whole analysis aborted after 22 s. Field reads already use the top of the field type.
+**Array reads with an untyped top (lucene, confirmed).** In lucene, `laload` on the `long[]` of
+`LongHashSet.allocateBuffers` (pc 33) gave the untyped `TopValue`, which has no size category, and the `dup2` of
+`LongHashSet.rehash` (pc 52) failed in `sizeOps` (`???`): the whole analysis aborted after 22 s. There were two sources
+of the `TopValue`. `AbstractArrayOps.get` read the element cell with `store.read(a.elements).getOrElse(Value.TopValue)`,
+and the model of `System.arraycopy` wrote `TopValue` into the destination for an unknown source, and wrote the elements
+of every source array into every destination array, also between arrays of different primitive types (a copy that
+throws `ArrayStoreException` without writing); the join of a `long` and a `float` is `TopValue`. The trace showed only
+the `long[]` as the array of the `laload`, so its element cell held `TopValue`; `float[]` from
+`ArrayUtil.copyOfSubArray` are in the same frames, but which write put the `TopValue` into the cell was not traced.
+Field reads already use the top of the field type.
 
-**The class state of a round is not that of the final round (javacc, confirmed; `Opts` 7).** With `Opts` 7, the class
-initialization state and the static field table are global within a round, but every round starts with empty tables
-(`resetRound`), and the rounds end when the tables at the end of two rounds are equal. A computation early in the final
-round therefore reads tables that are smaller than the final ones (a class whose initialization has not run yet, a
-static field that is not written yet), and its cache entry is not computed again within the round. The argument of
-`round_sound` (every read in the final round sees the final state) holds for the heap, which a round starts with, but
-not for these tables. In javacc, `jj_3R_107` (the loop `while (true) { xsp = jj_scanpos; if (jj_3_8()) { ...; break; } }`)
-lies on a recursive cycle of 33 methods through `jj_3_8`, and the call `jj_3_8()` never returns in any of its
-computations, although the analysis completes:
+**Cache entries of abandoned frames are never invalidated (javacc, confirmed; `Opts` 8).** In javacc, `jj_3R_107`
+(the loop `while (true) { xsp = jj_scanpos; if (jj_3_8()) { ...; break; } }`) lies on a recursive cycle of 33 methods
+through `jj_3_8`, and the call `jj_3_8()` never returned in any of its computations, although the analysis completed:
 
 | Switches | Status | pc 9 of `jj_3R_107` visited | R |
 |---|---|---|---|
 | 4, 5, 7, 8, 11 (default) | Completed (5), 168 s | no | 0.929 |
 | 4, 7, 8, 11 (without 5) | Completed (5), 168 s | no | 0.929 |
 | 4, 5, 8, 11 (without 7) | Completed (3), 535 s | yes | 0.944 |
+
+A log of the pushes, pops, cache reads, restarts and abandoned requests of `StackedStates` for the `jj_3*` methods
+shows the mechanism. In the first iteration of `jj_3_8`, the recurrent call from `jj_3R_107` has no cache entry yet:
+it gives no result (`RecurrentCall`), and the frames on the path from `jj_3_8` to `jj_3R_107` pop with that result
+and store unstable cache entries. `jj_3_8` pops with a result and is iterated. The iteration invalidates the unstable
+entries that the entry of `jj_3_8` lists as dependencies, transitively. But on the path, a loop head (`Jump(11)` of
+`jj_3R_234`) had been restarted (`Opts` 8 and 11), and the pop of a restarted or abandoned frame discarded the
+dependencies that its computations had collected (`popDependencyStack`). The entries stored below that frame, among
+them `jj_3R_255` and `jj_3R_107` with the result of the recurrent call, were listed nowhere. They stayed unstable and
+readable, and the second iteration of `jj_3_8` read `jj_3R_255` (`READ Unstable`) instead of reaching `jj_3R_107`. The
+same happened in every iteration and round, so the result of `jj_3_8` never reached pc 9. Why the run without `Opts` 7
+avoids it was not established: without 7 the in-states of the frames contain the class tables, so the frames, and the
+places where restarts happen, differ.
+
+(An earlier hypothesis was that `Opts` 7 leaves a class initialization state `Ongoing` after a computation of the
+initialization ended without a result. Re-running the static initializer in that case did not change javacc, and the
+change was dropped.)
 
 **Reads before writes in a round that does not converge (antlr, batik, log4j).** A round reads the heap of the previous
 round plus the writes of the round so far; a computation that reads a cell before a later write of the round keeps its
