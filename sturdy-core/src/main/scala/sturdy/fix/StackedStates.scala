@@ -180,13 +180,44 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   private var restartIn: state.In = null.asInstanceOf[state.In]
   private val unitJoin: Join[Unit] = (_: Unit, _: Unit) => MaybeChanged.Unchanged(())
 
+  // With a read tracker (Opts.cacheAcrossRounds): per node and in-state, the nodes and in-states that its computations
+  // called directly (whether they computed them, read their cache entries or called them recurrently), since it was
+  // last invalidated by `invalidateReads` (all computations, not only the latest one: the cache entry of the node can
+  // stem from an earlier computation, e.g. when the latest one was abandoned by a restart); and the nodes and
+  // in-states of the active frames, by stack height.
+  // (initialized at the first push: the read tracker is set after the construction)
+  private lazy val calleeKeys: mutable.HashMap[(Dom, state.In), mutable.HashSet[(Dom, state.In)]] =
+    if (readTracker != null) mutable.HashMap() else null
+  private val frameKeys: mutable.ArrayBuffer[(Dom, state.In)] = mutable.ArrayBuffer()
+
+  // At the end of a round, removes the cache entries that are not stable or whose reads changed, and the entries whose
+  // computation called a removed entry, transitively (also through nodes without a cache entry). A kept entry is
+  // reused in the next round without its computation being repeated, so its computation must not depend on an entry
+  // that the next round recomputes: otherwise the effects logged for the removed entry (e.g. call edges, see
+  // `onRemove`) would be lost, as no computation of the next round reaches the removed node in that in-state. The
+  // dependencies of the cache entries do not cover this: a read of a stable entry is not recorded, and an entry can be
+  // replaced by a later computation of its node.
   override def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, state.In) => Unit): Int =
-    val removed = outCache.iterator.filter((_, e) => !e.isStable || (e.reads.reads & changed).nonEmpty).map(_._1).toList
-    removed.foreach { k =>
-      outCache.remove(k)
-      onRemove(k._1, k._2)
+    val callers = mutable.HashMap[(Dom, state.In), mutable.ArrayBuffer[(Dom, state.In)]]()
+    if (calleeKeys != null)
+      calleeKeys.foreach((k, cs) => cs.foreach(c => callers.getOrElseUpdate(c, mutable.ArrayBuffer()) += k))
+    val keyOf = mutable.HashMap[OutCacheEntry, (Dom, state.In)]()
+    outCache.foreach((k, e) => keyOf(e) = k)
+    outCache.foreach((k, e) => e.dependencies.foreach(d => keyOf.get(d).foreach(dk => callers.getOrElseUpdate(dk, mutable.ArrayBuffer()) += k)))
+    var todo = outCache.iterator.filter((_, e) => !e.isStable || (e.reads.reads & changed).nonEmpty).map(_._1).toList
+    val visited = mutable.HashSet[(Dom, state.In)]() ++= todo
+    var removed = 0
+    while (todo.nonEmpty) {
+      val k = todo.head
+      todo = todo.tail
+      if (outCache.remove(k).isDefined) {
+        removed += 1
+        onRemove(k._1, k._2)
+      }
+      if (calleeKeys != null) calleeKeys.remove(k)
+      callers.get(k).foreach(_.foreach(c => if (visited.add(c)) todo = c :: todo))
     }
-    removed.size
+    removed
 
   // The dependencies of the active frames and of the unstable cache entries that may be read (sturdy-fixpoint-lean,
   // Iteration.lean, `popUnstable` and `popUnstable_ok`). Per active frame (by stack height): the heights of the active
@@ -284,6 +315,8 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         case _ => widenedIn1
       else widenedIn1
     val stateFrame = (dom, widenedIn)
+    if (calleeKeys != null && stackHeight > 0)
+      calleeKeys.getOrElseUpdate(frameKeys(stackHeight - 1), mutable.HashSet()) += stateFrame
     if (storeIntermediateOutput && iterate) {
       Profiler.addData("fix_invalidate", 1)(_ + 1)
       outCache.get(stateFrame) match
@@ -356,6 +389,9 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
           println(s"${stackHeightIndent}PUSH $stateFrame:$currentOut")
         if (tracked(dom))
           activeByNode(dom) = (widenedIn, stackHeight) :: activeByNode.getOrElse(dom, Nil)
+        if (calleeKeys != null) {
+          if (frameKeys.length > stackHeight) frameKeys(stackHeight) = stateFrame else frameKeys += stateFrame
+        }
         stackHeight += 1
         fire(FixpointControlEvent.BeginFixpoint(stateFrame))
         PushResult.Continue(Some(widenedIn))

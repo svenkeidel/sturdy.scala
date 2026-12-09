@@ -781,6 +781,38 @@ pushes a new instance, so the recursion is not cut off. All instances share the 
 instance makes the others unstable, and `innermost` iterates them again. `UpdateLineColumn` was entered 31 million
 times. `topmost` does not change this: in 30 minutes it never finishes the first iteration of the bottom call.
 
+### Recall lost between rounds (`Opts` 5): removing the callers of removed cache entries
+
+With `StackedStates`, `topmost` found 175 fewer true edges on javacc than `innermost` (R 0.951 vs. 0.973), although
+both reach the same 89,902 instructions. The edges were found in an early round and missing from the final call
+graph. With `Opts` 5, the call graph logs the edges per cache entry (fixpoint node and in-state). At the end of a
+round, `invalidateReads` removes the entries that are not stable or that read a changed heap value, and their logs.
+The final graph is the union of the logs that remain. A stable entry that is kept is reused by the next round without
+being recomputed. If its computation went through an entry that was removed, no later round reaches the removed node
+in that in-state again. The logged edges of the removed node are then lost. For example, on javacc the stable entry of
+the loop head at pc 347 of `ParserCodeGenerator.buildPhase1Routine` was kept after round 3, but the entry of the loop
+head at pc 441 it calls was removed. Neither that entry nor anything below it (`phase1ExpansionGen`) was entered in
+rounds 4 and 5. `innermost` lost edges this way as well: a diagnostic that compares the final graph with the edges of
+all rounds counted 126 missing edges with `innermost`. Removing the stable entries whose `dependencies` list a removed
+entry (876 such links in the last round with `topmost`) is not enough. A read of a stable entry adds no dependency,
+and a later computation can replace an entry under the same key.
+
+Fix: `StackedStates` records, per fixpoint node and in-state, the nodes and in-states its computations called directly,
+whether they computed them, read their cache entries or called them recurrently. These sets accumulate until the key is
+invalidated. `invalidateReads` removes every entry that can reach a removed entry in this graph, transitively and
+through nodes without a cache entry. With this fix, the edges of all rounds are contained in the final call graph on
+javacc for both strategies.
+
+javacc, 1,800 s limit, two runs at a time, JCG:
+
+| Strategy (switches) | Before: outcome | P | R | TP | After: outcome | P | R | TP |
+|---|---|---|---|---|---|---|---|---|
+| innermost (4,5,7,8,11,13) | Completed(5), 66 s | 0.589 | 0.973 | 7,623 | Completed(5), 96 s | 0.589 | 0.973 | 7,625 |
+| topmost (4,5,7,8,11,13,14) | Completed(6), 114 s | 0.587 | 0.951 | 7,448 | Completed(4), 161 s | 0.589 | 0.973 | 7,625 |
+
+The fix costs time: more entries are removed and recomputed in the next round (+45% for `innermost`, +41% for
+`topmost`). With it, `topmost` and `innermost` compute the same call graph (12,935 edges).
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.
