@@ -31,6 +31,10 @@ package sturdy.util
 //      Rounds.lean, `roundsEarly`)
 //  14  the constant analysis of JVM bytecode iterates with `topmost` instead of `innermost` (fix.iter.Topmost, with the
 //      same options 4, 5, 6, 8, 10 and 11; proven sound in Iteration.lean for every strategy)
+//  15  the constant analysis of JVM bytecode uses the stack StackedFrames (StackConfig.StackedCfgNodes: one cache entry
+//      per node, shared by its calls with different in-states) instead of StackedStates, with innermost or (with 14)
+//      topmost (proven sound in StackedFrames.lean, `Frames.innermost_sound`, `Frames.topmost_sound`). The options 5, 8
+//      and 10 need StackedStates and are refused; 4, 6 and 11 have no effect on StackedFrames
 object Opts:
   val default: Set[Int] = Set(4, 5, 7, 8, 11, 13)
 
@@ -55,5 +59,6 @@ object Opts:
   final val trimLibraryFields: Boolean = enabled(12)
   final val endWithoutConfirmingRound: Boolean = enabled(13)
   final val topmost: Boolean = enabled(14)
+  final val stackedFrames: Boolean = enabled(15)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")

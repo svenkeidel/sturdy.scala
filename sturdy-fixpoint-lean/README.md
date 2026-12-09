@@ -20,7 +20,7 @@ most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Exa
 | `WideningOrder.lean` | soundness up to widening of the call (`⊑↑`), for which `φ_stackWiden` is sound |
 | `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening, restarts of frames, per-frame stability and reads of a global state (`Iter.solve_sound`, `Iter.run_sound`) |
 | `IterationExample.lean` | runs of the three strategies, with and without stack widening, with and without restarts |
-| `StackedFrames.lean` | the stack `StackedFrames` (`StackConfig.StackedCfgNodes`) with the three iteration strategies: cache entries per frame, shared by instances with different in-states (`Frames.run_sound`, `Frames.innermost_sound`) |
+| `StackedFrames.lean` | the stack `StackedFrames` (`StackConfig.StackedCfgNodes`) with the three iteration strategies: cache entries per frame, shared by instances with different in-states (`Frames.run_sound`, `Frames.innermost_sound`, `Frames.topmost_sound`) |
 | `StackedFramesExample.lean` | runs of `StackedFrames` with the three strategies |
 | `Rounds.lean` | rounds with a global state that keep the stable cache entries whose reads did not change (`Rounds.rounds_sound`); rounds that end without a confirming round (`Rounds.roundsEarly_sound`) |
 | `MonotoneState.lean`, `Algorithm.lean`, `Example.lean` | a fixpoint algorithm with a monotone global heap (below) |
@@ -50,7 +50,7 @@ on state, or on the abstract interpreter itself.
 | `contextSensitive`, `checkThreadInterrupted` | `wrap` (result-preserving) | `wrap_sound` |
 | `φ_stackWiden`, `φ_callsiteSensitive` | `stackWiden`, `callsiteSensitive` | `stackWiden_soundUp`, `callsiteSensitive_soundUp` (for `⊑↑`); `stackWiden_not_sound` (for `⊑`) |
 | `iter.innermost`, `iter.outermost`, `iter.topmost`, `StackedStates`, `ContextualInStateWidening`, `Opts.restartFrames` | `Iter.fixCall`, `Iter.solve`, `Iter.Restart` | `Iter.solve_sound`, `Iter.solve_isSome` |
-| `iter.innermost`, `iter.outermost`, `iter.topmost` with `StackedFrames` (`StackConfig.StackedCfgNodes`) | `Frames.fixCall`, `Frames.run` | `Frames.run_sound`, `Frames.innermost_sound` |
+| `iter.innermost`, `iter.outermost`, `iter.topmost` with `StackedFrames` (`StackConfig.StackedCfgNodes`) | `Frames.fixCall`, `Frames.run` | `Frames.run_sound`, `Frames.innermost_sound`, `Frames.topmost_sound` |
 
 Stateful combinators (`Unwind`, `Log`, `ContextSensitive`, the predecessor of the control-flow graph) are modelled
 as in the paper, which threads such state through the arrow computation: the state is information available at the
@@ -214,6 +214,13 @@ Before the fixes below, `StackedFrames` was unsound; the counterexamples are in
   answered them (`ver` unchanged). Stable entries are justified for the call of the in-cache (`StableOK`).
 * **`Frames.innermost_sound`**: with `innermost`, every result of the analysis is returned and sound (Scala's
   `Innermost` does not check `looping`; `Outermost` and `Topmost` check `someComponentIsLooping`).
+* **`Frames.topmost_sound`**: with `topmost`, every result of the analysis is returned and sound. `topmost` analyzes
+  the call at the bottom of the stack again whenever something in its analysis grew, so the analysis it returns used
+  no result that grew without being iterated on (`bottom_looping`, for every strategy that iterates at the empty stack
+  whenever something grew, `IteratesAtBottom`). In Scala, `Topmost` repeats the bottom call while
+  `someComponentIsLooping`; at the bottom of the stack this is the propagated `looping` of the model, since `topmost`
+  never iterates inner frames. `StackedFrames` marks its entries stable itself (the markers that `Topmost` calls are
+  empty), and has no restarts. The analysis of JVM bytecode uses `StackedFrames` with `Opts` 15.
 
 Differences to the Scala implementation: instances are identified by a counter instead of the stack height; the
 out-state of a recurrent call is not joined with the current out-state; `looping` is saved and restored per frame
