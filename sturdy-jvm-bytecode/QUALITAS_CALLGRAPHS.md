@@ -694,7 +694,14 @@ Soundness: `Iter.solve_sound` in sturdy-fixpoint-lean already covers the strateg
 | topmost, + restarts (8,11) | 158 s | 2 | 0.600 | 0.953 | 7,563 | 12,606 |
 | topmost, all (4,5,7,8,11,13,14) | 153 s | 2 | 0.600 | 0.953 | 7,563 | 12,606 |
 
-PROGUARD_RESULTS
+proguard (1,800 s limit; every run is still in round 1):
+
+| Strategy, switches | Outcome | P | R | Edges |
+|---|---|---|---|---|
+| innermost, default | Timeout, 87.2 M evaluated | 0.395 | 0.268 | 14,250 |
+| topmost, all | Timeout, 51.4 M evaluated | 0.395 | 0.094 | 4,991 |
+| topmost, plain | out of memory after 6 min (4 GB) and 11 min (8 GB) | | | |
+| topmost, + per-frame stability | out of memory after 6 min (4 GB) | | | |
 
 * `topmost` needs 2 rounds of the global heap on javacc, `innermost` needs 5. A `topmost` round ends only when the
   whole program has converged in the round's heap, so most of the heap's growth happens within the first round.
@@ -714,6 +721,9 @@ PROGUARD_RESULTS
     finish within 1,800 s with either strategy (16–23 M invalidations; `innermost` stops in round 2 with R 0.918).
 
   The Lean model does not read unstable entries, which is why `Iter.solve_sound` does not cover this case.
+* On proguard, `topmost` is worse. Without restarts it runs out of memory. With restarts it evaluates 41% fewer
+  instructions than `innermost` in the same time and reaches a third of its recall, because each iteration repeats the
+  run from the bottom call. `innermost` stays the default.
 
 ## Changes to the analysis needed for the corpus
 
