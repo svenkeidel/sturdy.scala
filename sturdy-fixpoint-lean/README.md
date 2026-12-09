@@ -183,10 +183,10 @@ cache entries that are stable and did not read a part that changed (`startNextRo
 This needs a global state that only grows and that the next round starts with. It does not hold for the global class
 initialization state and static field table of `Opts.globalClassState`, which are reset at the start of every round
 and rebuilt during it: a read early in a round may see a smaller value than later reads of the same round, also in
-the final round. `Opts.globalClassState` is therefore *not* covered by the proofs. (With
-`Opts.endWithoutConfirmingRound`, see below, such a read marks the round dirty, so a round that ends early did not
-make it. A result of an earlier round that read the tables is still only checked by comparing the tables at the ends of
-the two rounds.)
+the final round. `Opts.globalClassState` is therefore *not* covered by the proofs. (`Opts.endWithoutConfirmingRound`,
+see below, does not change this: class initialization reads an entry of the tables before it grows it in every round,
+so the tables do not make a round dirty, and a round still ends only if the tables are the same as at the end of the
+previous round.)
 
 **Ending without a confirming round** (`Rounds.roundsEarly`, `Opts.endWithoutConfirmingRound`). `rounds` ends when a
 round changes nothing, so the final round only confirms the round before it. `roundsEarly` ends as soon as the round
@@ -198,7 +198,7 @@ read no part of the global state that changed in the round, with or without a ca
   (`run_congr`) that changes nothing, provided that joining the writes of a round twice is joining them once
   (`next_idem`). So the confirming round would compute the same, and `round_sound` applies to the final round.
 
-In `sturdy.scala`, the heap grows during a round, and `ReadTracker` marks the round *dirty* when a cell grows after
+In `sturdy.scala`, the heap grows during a round, and `ReadTracker` marks the round *dirty* when a heap cell grows after
 the round read it, or when the round reuses a cache entry of an earlier round that read a cell that grew in the round
 before the reuse. A round that is not dirty read only the values at its end, which is the condition of
 `roundsEarly` (a read of a value equal to the final one is a read in the final state, as in `runsRT_unchanged`).
