@@ -46,6 +46,7 @@ final class ReadTracker:
     dirtyCause = null
     dirtyGrowths = 0
     dirtyReuses = 0
+    untrackedGrowths = 0
     roundReads.clear()
     roundGrown.clear()
     _dirty = false
@@ -59,18 +60,22 @@ final class ReadTracker:
   var dirtyCause: Any = null
   var dirtyGrowths: Int = 0
   var dirtyReuses: Int = 0
+  var untrackedGrowths: Int = 0
 
-  /** The value of the key grew. `sinceRoundStart = false` for keys whose state does not carry over from the previous
-   * round (the global tables of Opts.globalClassState, which every round rebuilds): reused results are not checked
-   * against them. */
-  def grew(key: Any, sinceRoundStart: Boolean = true): Unit = ids.get(key) match
+  /** The value of the key grew. `tracked = false` for keys whose state does not carry over from the previous round
+   * (the global tables of Opts.globalClassState, which every round rebuilds, and whose class initializations read a
+   * table entry before they grow it in every round): they do not make the round dirty, and the analysis compares them
+   * at the ends of two rounds instead; such growths after a read are only counted (`untrackedGrowths`). */
+  def grew(key: Any, tracked: Boolean = true): Unit = ids.get(key) match
     case Some(id) =>
       if (roundReads.contains(id)) {
-        _dirty = true
-        dirtyGrowths += 1
-        if (dirtyCause == null) dirtyCause = ("grew after read", key)
+        if (tracked) {
+          _dirty = true
+          dirtyGrowths += 1
+          if (dirtyCause == null) dirtyCause = ("grew after read", key)
+        } else untrackedGrowths += 1
       }
-      if (sinceRoundStart) roundGrown += id
+      if (tracked) roundGrown += id
     case None => ()
 
   /** The current computation reads the key. */

@@ -679,7 +679,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // for diagnostics: why the round is dirty
     def roundDirtyCause: String =
       if readTracker == null then "no read tracker"
-      else s"dirty=${readTracker.dirty} growths=${readTracker.dirtyGrowths} reuses=${readTracker.dirtyReuses} first=${readTracker.dirtyCause}"
+      else s"dirty=${readTracker.dirty} growths=${readTracker.dirtyGrowths} reuses=${readTracker.dirtyReuses} first=${readTracker.dirtyCause} tables=${readTracker.untrackedGrowths}"
 
     // called after the final round of inRounds with Opts.cacheAcrossRounds
     def roundsFinished(): Unit = ()
@@ -794,8 +794,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
             case None => newEntry
           if readTracker != null then
             readTracker.write((prefix, symbol), joined)
-            // the tables are rebuilt in every round: results of earlier rounds are not checked against them
-            if !old.contains(joined) then readTracker.grew((prefix, symbol), sinceRoundStart = false)
+            // the tables are rebuilt in every round (they are compared at the ends of two rounds instead)
+            if !old.contains(joined) then readTracker.grew((prefix, symbol), tracked = false)
           super.set(key, symbol, joined)
       def replay(symbol: Any, value: Any): Unit = set((), symbol.asInstanceOf[S], value.asInstanceOf[E])
       def reset(): Unit = tables = Map()
