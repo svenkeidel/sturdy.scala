@@ -720,7 +720,11 @@ proguard (1,800 s limit; every run is still in round 1):
   * also outdating every unstable entry that contains an outdated one: the 15 edges are found, but javacc does not
     finish within 1,800 s with either strategy (16–23 M invalidations; `innermost` stops in round 2 with R 0.918).
 
-  The Lean model does not read unstable entries, which is why `Iter.solve_sound` does not cover this case.
+  The Lean model (sturdy-fixpoint-lean, `Config.readUnstable`) now reads unstable entries, and `Iter.solve_sound`
+  covers it. The model stays sound because it records the set of calls on which each entry depends, and removes the
+  entries that depend on a frame that is restarted or abandoned (`popUnstable`, `popUnstable_ok`).
+  `StackedStates` only records the lowest height, so it does not meet this condition. A variant of the model that keeps
+  these entries returns a result below the least fixpoint on the same pattern (`IterationExample.lean`, `pprog`).
 * On proguard, `topmost` is worse. Without restarts it runs out of memory. With restarts it evaluates 41% fewer
   instructions than `innermost` in the same time and reaches a third of its recall, because each iteration repeats the
   run from the bottom call. `innermost` stays the default.

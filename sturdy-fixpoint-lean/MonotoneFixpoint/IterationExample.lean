@@ -149,6 +149,94 @@ theorem capChain_sound {C : Type} [CompleteLattice C] (S : Semantics Lvl Lvl C) 
   Iter.solve_sound (fun a => (RComp.ofComp (capChain a) : RComp Lvl Lvl Unit Unit Lvl)) (fun _ => ())
     (restartConfig st restartTop) S (fun a => by rw [hS]; exact RComp.resolve_ofComp _ _) 100 () (.n 0) b h
 
+/-! ## Unstable entries and restarts (`storeIntermediateOutput`, `Opts.restartFrames`)
+
+The pattern of `TemplateBuilder.process` in javacc: `process k` calls `processIf`, and then itself with a larger
+in-state (the back edge of a loop whose head is the method entry); `processIf` calls `process 0`. The first analysis
+of `processIf` answers its recurrent call of `process 0` with `⊥`, so its unstable entry depends on the frame of
+`process 0`. The back edge restarts that frame with `process 1`. The entry of `processIf` is then removed
+(`popUnstable`). A variant of `popUnstable` that keeps the entries of the restarted frame (only removing it from
+their dependencies) returns `n 1` with `readUnstable` for all three strategies, below the least fixpoint `n 3`. -/
+
+inductive PCall where
+  | process (k : Lvl)
+  | processIf
+  deriving DecidableEq, Repr
+
+def PCall.le : PCall → PCall → Prop
+  | .process k, .process k' => k ≤ k'
+  | .processIf, .processIf => True
+  | _, _ => False
+
+instance : Poset PCall where
+  le := PCall.le
+  le_refl a := by cases a <;> simp [PCall.le, le_refl]
+  le_trans a b c h₁ h₂ := by
+    cases a <;> cases b <;> cases c <;> simp_all [PCall.le] <;> exact le_trans h₁ h₂
+  le_antisymm a b h₁ h₂ := by
+    cases a <;> cases b <;> simp_all [PCall.le] <;> exact le_antisymm h₁ h₂
+
+def isProcess : PCall → Bool
+  | .process _ => true
+  | .processIf => false
+
+/-- A call of `process` that the frame of `process` on the stack does not cover restarts that frame. -/
+def restartProcess : Restart PCall where
+  target S a := match a, S.find? isProcess with
+    | .process k, some (.process t) => if k ≤ t then none else some (.process t)
+    | _, _ => none
+  join t a := match t, a with
+    | .process t, .process k => .process (t ⊔ k)
+    | t, _ => t
+  le t a := by
+    cases t with
+    | processIf => cases a <;> exact True.intro
+    | process t =>
+      cases a with
+      | process k => exact (le_join_left t k : t ≤ t ⊔ k)
+      | processIf => exact (le_refl t : t ≤ t)
+  target_mem S a t h := by
+    cases a with
+    | processIf => exact nomatch h
+    | process k =>
+      split at h
+      · rename_i t' hf
+        split at h
+        · exact nomatch h
+        · cases h; exact List.mem_of_find?_eq_some hf
+      · exact nomatch h
+
+def pprog : PCall → Comp PCall Lvl Lvl
+  | .process k => .call .processIf fun b => .call (.process (k ⊔ .n 1)) fun b' => .ret (b ⊔ b')
+  | .processIf => .call (.process (.n 0)) fun b => .ret (inc b ⊔ .n 1)
+
+def pconfig (st : Strategy) (ru : Bool) : Iter.Config PCall Lvl Unit :=
+  { strategy := st, stackWiden := StackWidening.none, widenB := UpperBound.join Lvl, stability := Stability.perFrame,
+    restart := restartProcess, readUnstable := ru }
+
+def solveP (c : Iter.Config PCall Lvl Unit) (a : PCall) : Option Lvl :=
+  Iter.solve c (fun a => (RComp.ofComp (pprog a) : RComp PCall Lvl Unit Unit Lvl)) (fun _ => ()) 200 () a
+
+-- The same results with and without reading unstable entries, for the three strategies.
+/--
+info: [some (MF.Example.Lvl.n 3),
+ some (MF.Example.Lvl.n 3),
+ some (MF.Example.Lvl.n 3),
+ some (MF.Example.Lvl.n 3),
+ some (MF.Example.Lvl.n 3),
+ some (MF.Example.Lvl.n 3)]
+-/
+#guard_msgs in
+#eval [innermost, outermost, topmost].flatMap fun st =>
+  [solveP (pconfig st false) (.process (.n 0)), solveP (pconfig st true) (.process (.n 0))]
+
+/-- Reading unstable entries is sound (`solve_sound`). -/
+theorem pprog_sound {C : Type} [CompleteLattice C] (S : Semantics PCall Lvl C) (hS : S.prog = pprog)
+    (st : Strategy) (ru : Bool) (b : Lvl) (h : solveP (pconfig st ru) (.process (.n 0)) = some b) :
+    lfp S.eval (.process (.n 0)) ≤ S.γ b :=
+  Iter.solve_sound (fun a => (RComp.ofComp (pprog a) : RComp PCall Lvl Unit Unit Lvl)) (fun _ => ())
+    (pconfig st ru) S (fun a => by rw [hS]; exact RComp.resolve_ofComp _ _) 200 () _ b h
+
 end MF.IterationExample
 
 /-- info: 'MF.Iter.solve_sound' depends on axioms: [propext, Quot.sound] -/

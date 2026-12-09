@@ -141,8 +141,21 @@ frame of that loop head (`a ≤ join t a`): a covered request is a recurrent cal
 with the joined in-state is pushed, keeping the frames above the active one. Both are instances of the rules above,
 so `Iter.solve_sound` covers them.
 
+**Unstable entries** (`Config.readUnstable`, `storeIntermediateOutput`). A request without a stable entry may be
+answered with an unstable entry of an earlier frame (`ucache`); the dependencies and reads of the entry become
+dependencies and reads of the current frame. A popped frame stores its result as an unstable entry, with the
+dependencies of the frame, if nothing grew in it without being iterated on (`popUnstable`). Such an entry is justified
+relative to the hypotheses that its dependencies are answered by their current cache entries (`UnstableOK`, part of
+the invariant). When the frame of a dependency `a` is popped, the entries that depend on `a` either have the
+hypothesis about `a` discharged (if `a`'s result is below its cache entry and justified), and then depend on the
+dependencies of `a`'s frame and read its reads, or are removed (if `a`'s entry grew, or its frame was abandoned or
+restarted) (`popUnstable_ok`). So a restart removes the unstable entries computed from a recurrent call of the
+restarted frame. `IterationExample.lean` (`pprog`) has the pattern of `TemplateBuilder.process` in javacc. If the
+variant of `popUnstable` keeps these entries (`StackedStates`, whose dependency tracking loses them), the result for
+all three strategies is `n 1`, below the least fixpoint `n 3`.
+
 * **`Iter.solve_sound`**, **`Iter.run_sound`**: for *every* iteration strategy, stack widening operator, restart
-  rule, widening operator for the cache and stability rule that only marks frames stable that do not depend on recurrent calls
+  rule, widening operator for the cache, choice of reading unstable entries and stability rule that only marks frames stable that do not depend on recurrent calls
   below them (`Stability.ok`), if the algorithm returns a result, it over-approximates the collecting semantics of the initial call. The proof
   follows the argument of Theorems 5.7 and 5.8: every result carries a justified set relative to the hypotheses that
   the recurrent calls on the stack are answered correctly by their cache entries; a hypothesis is discharged when the
@@ -157,9 +170,12 @@ so `Iter.solve_sound` covers them.
 * **`Iter.solve_isSome`**: for `innermost`, `outermost` and `topmost`, the algorithm never returns a result that grew
   without being iterated on, so `solve` returns a result whenever the algorithm terminates within its fuel.
 
-Differences to the Scala implementation: the cache only answers requests with stable entries (`StackedStates` with
-`storeIntermediateOutput = true`, the default, also reads unstable entries of earlier frames and invalidates them by
-dependency tracking, which is not modelled); entries are also marked stable below the topmost call for `topmost`; the
+Differences to the Scala implementation: unstable entries record the set of calls on which they depend, while
+`StackedStates` only records the lowest stack height (`OutCacheEntry.dep`, resolved for one level of popped frames,
+unknown otherwise) and invalidates along `dependencies` when a frame iterates. After a restart, this keeps entries
+readable that the model removes, which is unsound (the false negatives of `topmost` with restarts in javacc). The model
+does not store results that grew without being iterated on as unstable entries; `StackedStates` does, and reads them
+only in iterations whose results are not used (argued informally); the
 `looping` flag is saved and restored per frame instead of being global; the frames that a restart abandons still
 store unstable cache entries (`StackedStates` does not store entries while a restart is pending); termination is not formalized (the algorithm
 takes fuel). See the header of `Iteration.lean` for details.
