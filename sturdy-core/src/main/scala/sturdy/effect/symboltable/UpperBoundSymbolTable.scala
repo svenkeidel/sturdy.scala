@@ -13,17 +13,17 @@ import scala.util.boundary
 import boundary.break
 
 class SizedUpperBoundSymbolTable[Key, Symbol, Entry](using Join[Entry], Widen[Entry], Finite[Key]) extends UpperBoundSymbolTable[Key, Symbol, Entry], SizedSymbolTable[Key, Symbol, Entry, BaseType[Int], WithJoin] {
-  override def size(key: Key): BaseType[Int] = new BaseType[Int]()
+  override def size(key: Key): BaseType[Int] = new BaseType[Int]
 
-  override def grow(key: Key, newSize: BaseType[Int], initEntry: Entry): JOption[WithJoin, BaseType[Int]] = JOptionA.noneSome(BaseType[Int]())
+  override def grow(key: Key, newSize: BaseType[Int], initEntry: Entry): JOption[WithJoin, BaseType[Int]] = JOptionA.noneSome(BaseType[Int])
 
   override def putNew(key: Key, limit: SizedSymbolTable.Limit[BaseType[Int]]): Unit = super.putNew(key)
 
-  override def init(key: Key, entries: Seq[Entry], entryOffset: Symbol, tableOffset: Symbol, amount: BaseType[Int]): JOption[WithJoin, Unit] = JOptionA.noneSome(BaseType[Int]())
+  override def init(key: Key, entries: Seq[Entry], entryOffset: Symbol, tableOffset: Symbol, amount: BaseType[Int]): JOption[WithJoin, Unit] = JOptionA.noneSome(BaseType[Int])
 
-  override def fill(key: Key, entry: Entry, tableOffset: Symbol, amount: BaseType[Int]): JOption[WithJoin, Unit] = JOptionA.noneSome(BaseType[Int]())
+  override def fill(key: Key, entry: Entry, tableOffset: Symbol, amount: BaseType[Int]): JOption[WithJoin, Unit] = JOptionA.noneSome(BaseType[Int])
 
-  override def copy(dstKey: Key, srcKey: Key, dstOffset: Symbol, srcOffset: Symbol, amount: BaseType[Int]): JOption[WithJoin, Unit] = JOptionA.noneSome(BaseType[Int]())
+  override def copy(dstKey: Key, srcKey: Key, dstOffset: Symbol, srcOffset: Symbol, amount: BaseType[Int]): JOption[WithJoin, Unit] = JOptionA.noneSome(BaseType[Int])
 }
 
 class UpperBoundSymbolTable[Key, Symbol, Entry](using Join[Entry], Widen[Entry], Finite[Key]) extends SymbolTable[Key, Symbol, Entry, WithJoin], Effect:

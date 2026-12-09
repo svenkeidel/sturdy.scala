@@ -109,7 +109,7 @@ given ConcreteConvertShortInt(using failure: Failure): ConvertShortInt[Short, In
     case _ =>
       unsupportedConfiguration(conf, this)
 
-given ConcreteConvertCharInt(): ConvertCharInt[Char, Int] with
+given ConcreteConvertCharInt: ConvertCharInt[Char, Int] with
   override def apply(from: Char, conf: NilCC.type): Int = from.toInt
 
 given ConcreteConvertIntByte(using failure: Failure): ConvertIntByte[Int, Byte] with

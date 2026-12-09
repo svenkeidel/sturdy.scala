@@ -21,8 +21,8 @@ given IntegerOps[Long, Long] = ConcreteLongOps(using new ConcreteFailure())
 class NumericIntervalIntIntegerOpsTest extends IntegerOpsTest[Int,NumericInterval[Int]](
   specials = List(Int.MinValue, -1, 0, 1, Int.MaxValue),
   makeIntegerOps = () => {
-    given failure: Failure = new CollectedFailures[FailureKind]
     given Finite[FailureKind] with {}
+    given failure: Failure = new CollectedFailures[FailureKind]
     given effectState: EffectStack = EffectStack(failure)
     (NumericIntervalIsInterval[Int], new NumericIntervalIntegerOps[Int](20), SoundnessNumericInterval)
   }
@@ -31,8 +31,8 @@ class NumericIntervalIntIntegerOpsTest extends IntegerOpsTest[Int,NumericInterva
 class NumericIntervalLongIntegerOpsTest extends IntegerOpsTest[Long,NumericInterval[Long]](
   specials = List(Long.MinValue, -1, 0, 1, Long.MaxValue),
   makeIntegerOps = () => {
-    given failure: Failure = new CollectedFailures[FailureKind]
     given Finite[FailureKind] with {}
+    given failure: Failure = new CollectedFailures[FailureKind]
     given effectState: EffectStack = EffectStack(failure)
     (NumericIntervalIsInterval[Long], new NumericIntervalIntegerOps[Long](20), SoundnessNumericInterval)
   }

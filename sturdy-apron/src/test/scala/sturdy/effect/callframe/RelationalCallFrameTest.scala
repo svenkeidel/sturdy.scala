@@ -28,9 +28,9 @@ class RelationalCallFrameTest extends AnyFunSuite:
   type ValIntern = ApronExpr[PhysicalAddress[Ctx], Type]
   val intType: Type = Type.IntType
 
+  given Finite[FailureKind] with {}
   given failure: Failure = new CollectedFailures[FailureKind]
   given effectState: EffectStack = EffectStack(failure)
-  given Finite[FailureKind] with {}
   given defaultResolveState: ResolveState = ResolveState.Internal
   given WithWideningThresholds = WithWideningThresholds.No
   given Manager = new apron.Polka(true)

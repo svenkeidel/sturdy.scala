@@ -26,8 +26,6 @@ import scala.collection.mutable
 class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKModels[Value](interp.project):
   import interp.{*, given}
 
-  private given sturdy.effect.failure.Failure = interp.failure
-
   // System.out and System.err
   private var sysOut: Option[Value] = None
   private var sysErr: Option[Value] = None

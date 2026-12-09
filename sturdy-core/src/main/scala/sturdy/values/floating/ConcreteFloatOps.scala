@@ -16,7 +16,11 @@ import java.nio.ByteOrder
 
 given Structural[Float] with {}
 
-given ConcreteFloatOps(): FloatOps[Float, Float] with
+// a class, because ConcreteInterpreter of the JVM extends it
+object ConcreteFloatOps extends ConcreteFloatOps
+given FloatOps[Float, Float] = ConcreteFloatOps
+
+class ConcreteFloatOps extends FloatOps[Float, Float]:
   def floatingLit(f: Float): Float = f
   def NaN: Float = Float.NaN
   def posInfinity: Float = Float.PositiveInfinity

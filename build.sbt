@@ -3,12 +3,16 @@ ThisBuild / organization := "de.uni-mainz.informatik.pl"
 ThisBuild / licenses += ("MIT", url("https://opensource.org/licenses/MIT"))
 ThisBuild / version := "0.1"
 
-ThisBuild / scalaVersion := "3.3.5"
+// the same Scala version as OPAL (TASTy of newer compilers cannot be read by older ones)
+ThisBuild / scalaVersion := "3.7.3"
 
 ThisBuild / Test / fork := false
 ThisBuild / Test / parallelExecution := false
 ThisBuild / Test / testForkedParallel := false
 ThisBuild / Test / logBuffered := false
+// JCG loads Sturdy from the local maven repository (sbt sturdy_jvm_bytecode/publishM2): a new build replaces the
+// published one of the same version
+val publishM2Overwrite = publishM2Configuration := publishM2Configuration.value.withOverwrite(true)
 
 ThisBuild / assemblyMergeStrategy := {
   // Discard empty/directory entries that cause ZipFileSystem issues
@@ -51,7 +55,8 @@ lazy val sturdy_core = (project in file("sturdy-core"))
       "org.scalatest" %% "scalatest" % "3.2.9" % "test",
       "org.scalatestplus" %% "scalacheck-1-17" % "3.2.17.0" % "test"
     ),
-    assembly / assemblyJarName := "sturdy-core.jar"
+    assembly / assemblyJarName := "sturdy-core.jar",
+    publishM2Overwrite
   )
 
 // Native Apron libraries (see project/Apron.scala). They are built with nix before sturdy_apron is compiled.
@@ -186,8 +191,9 @@ lazy val sturdy_tutorial = (project in file("sturdy-tutorial"))
     )
   )
 
-val opalCommit = "1cdb64f98d166f8bc3c08e501aeffa2bf2ef659d"
-val opal = uri(s"https://github.com/opalj/opal.git#$opalCommit")
+// The same version of OPAL as in JCG (https://github.com/opalj/JCG). Snapshots of OPAL are not published: clone
+// https://github.com/opalj/opal, check out the develop branch and run `sbt publishLocal`.
+val opalVersion = "7.0.1-SNAPSHOT"
 
 // OpenJDK regression tests for sturdy-jvm-bytecode (see project/OpenJdkTests.scala). They are licensed under GPLv2
 // and therefore not part of the repository.
@@ -205,17 +211,17 @@ val AsmTools = config("asmtools").hide
 
 lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
   .dependsOn(sturdy_core % "compile->compile")
-  // https://github.com/opalj/opal/pull/143 introduced support for class file version 65 (java 21)
-  // however, using commit e4bd7f58a9c0698285e325e3c80d339af951dc8d causes issues, so we just use the latest commit on the default branch as of writing
-  // TODO this is most likely unneeded now .dependsOn(ProjectRef(opal, "BytecodeRepresentation") % "compile->compile")
   .settings(
     name := "sturdy_jvm_bytecode",
+    publishM2Overwrite,
     libraryDependencies ++= Seq(
-      // there has been no release that supports class file version 65 as of 7.7.25, so we depend on the commit that introduced support for it.
-      "de.opal-project" % "framework_2.13" % "6.0.0",
+      "de.opal-project" %% "bytecode-representation" % opalVersion,
       // testing
       "org.scalatest" %% "scalatest" % "3.2.19" % "test",
-      "org.scalatestplus" %% "scalacheck-1-17" % "3.2.17.0" % "test"
+      "org.scalatestplus" %% "scalacheck-1-17" % "3.2.17.0" % "test",
+      // the precision and recall of call graphs, computed by the code of JCG (src/test/scala/sturdy/language/bytecode/jcg)
+      "org.playframework" %% "play-json" % "3.0.6" % "test",
+      "org.ow2.asm" % "asm-tree" % "9.11.1" % "test"
     ),
     // resolve conflicts between scala-xml_2.13 and scala-xml_3 by excluding one of them
     excludeDependencies ++= Seq(

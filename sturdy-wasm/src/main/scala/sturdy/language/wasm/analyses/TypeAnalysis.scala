@@ -58,7 +58,7 @@ object TypeAnalysis extends Interpreter, TypeValues, ExceptionByTarget, ControlF
         Powerset[FunctionInstance | ExternReference](funcs*) ++ Powerset[FunctionInstance | ExternReference](ExternReference.ExternReference, ExternReference.Null)
       case _ => f.fail(TypeError, s"Expected reference, but got $v")
     override def refToVal(r: RefV): TypeAnalysis.Value = Value.Ref(r)
-    override def liftBytes(b: Seq[Byte]): BaseType[Seq[Byte]] = BaseType[Seq[Byte]]()
+    override def liftBytes(b: Seq[Byte]): BaseType[Seq[Byte]] = BaseType[Seq[Byte]]
     override def funcInstToRefV(f: FunctionInstance): RefV = Powerset[FunctionInstance | ExternReference](f)
     override def isNullRef(r: Value): TypeAnalysis.Value = makeI32(BaseType[Int])
 

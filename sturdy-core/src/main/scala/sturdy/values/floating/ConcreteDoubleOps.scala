@@ -16,7 +16,11 @@ import java.nio.ByteOrder
 
 given Structural[Double] with {}
 
-given ConcreteDoubleOps(): FloatOps[Double, Double] with
+// a class, because ConcreteInterpreter of the JVM extends it
+object ConcreteDoubleOps extends ConcreteDoubleOps
+given FloatOps[Double, Double] = ConcreteDoubleOps
+
+class ConcreteDoubleOps extends FloatOps[Double, Double]:
   def floatingLit(f: Double): Double = f
   def NaN: Double = Double.NaN
   def posInfinity: Double = Double.PositiveInfinity

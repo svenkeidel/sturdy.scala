@@ -236,8 +236,12 @@ object RelationalAnalysis extends Interpreter,
         case EffectList(effects) => new EffectList(effects.filter(eff => eff != store))
         case _ => throw IllegalArgumentException(s"Expected EffectList, but got $effect")
 
-    given Lazy[Join[Value]] = lazily(CombineValue[Widening.No])
-    given Lazy[Widen[Value]] = lazily(CombineValue[Widening.Yes])
+    // the value is recursive: its definition needs the given, which cannot be found in its own definition
+    private lazy val joinValue: Join[Value] = CombineValue[Widening.No]
+    given Lazy[Join[Value]] = lazily(joinValue)
+    // the value is recursive: its definition needs the given, which cannot be found in its own definition
+    private lazy val widenValue: Widen[Value] = CombineValue[Widening.Yes]
+    given Lazy[Widen[Value]] = lazily(widenValue)
 
     override val failure: CollectedFailures[TipFailure] = new CollectedFailures
     given Failure = failure

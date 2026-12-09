@@ -27,9 +27,9 @@ class RecencyRelationalStoreTest extends RecencyAbstractionTest({
   given man: apron.Manager = new apron.Polka(true)
   given initialState: Abstract1 = new Abstract1(man, new Environment())
 
+  given Finite[FailureKind] with {}
   given failure: Failure = new CollectedFailures[FailureKind]
   given effectState: EffectStack = EffectStack(failure)
-  given Finite[FailureKind] with {}
   given WithWideningThresholds = WithWideningThresholds.No
 
   var exprConverter: ApronExprConverter[Ctx, Type, Value] = null

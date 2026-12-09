@@ -28,9 +28,9 @@ class RelationalStoreTest extends AnyFunSuite:
   val intType: Type = BaseType[Int]
 
   given Finite[Context] with {}
+  given Finite[FailureKind] with {}
   given failure: Failure = new CollectedFailures[FailureKind]
   given effectState: EffectStack = EffectStack(failure)
-  given Finite[FailureKind] with {}
 
   given WithWideningThresholds = WithWideningThresholds.No
 
