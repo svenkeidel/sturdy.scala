@@ -366,24 +366,32 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
 
   // A restart abandons the analysis of the restarted frame (at `height`) and of the frames above it. The unstable
   // entries that their computations stored and whose lowest dependency (dep) is the restarted frame or a frame above
-  // it (e.g., a recurrent call of the restarted frame, answered without its final result) are outdated: otherwise the
+  // it (e.g., a recurrent call of the restarted frame, answered without its final result) are outdated, and so are the
+  // unstable entries that contain an outdated entry (their dependency can be lower when they also read entries whose
+  // dependency is unknown, the dependency is the lowest of all their computations): otherwise the
   // analysis of the restarted frame reads them instead of computing them again. Pushing the restarted frame again
   // does not find them if the frame already has an entry (iterate only invalidates that entry). The entries that
   // depended on no frame below their own, or on a frame below the restarted one, are kept (the latter are invalidated
   // when that frame is iterated), and so are the stable entries and the entries below them.
   private def invalidateRestarted(deps: List[OutCacheEntry], height: Int): Unit =
-    val seen = mutable.HashSet[OutCacheEntry]()
-    val todo = mutable.ArrayBuffer[OutCacheEntry]() ++= deps
-    while (todo.nonEmpty) {
-      val e = todo.remove(todo.size - 1)
-      if ((e.stability eq Stability.Unstable) && seen.add(e)) {
-        if (e.dep != Int.MaxValue && e.dep >= height) {
-          Profiler.addData("fix_restart_invalidate", 1)(_ + 1)
-          e.stability = Stability.Outdated
-        }
-        todo ++= e.dependencies
-      }
-    }
+    // whether an entry is outdated: its own dependency is the restarted frame or above, or it contains an outdated
+    // entry (its result was computed from that entry's result)
+    val memo = mutable.HashMap[OutCacheEntry, Boolean]()
+    def outdated(e: OutCacheEntry): Boolean =
+      if (!(e.stability eq Stability.Unstable)) false
+      else memo.get(e) match
+        case Some(b) => b
+        case None =>
+          memo(e) = false
+          var b = e.dep != Int.MaxValue && e.dep >= height
+          for (d <- e.dependencies) if (outdated(d)) b = true
+          if (b) {
+            Profiler.addData("fix_restart_invalidate", 1)(_ + 1)
+            memo(e) = true
+          }
+          b
+    deps.foreach(outdated)
+    for ((e, true) <- memo) e.stability = Stability.Outdated
 
   /** Pops a frame from the stack and detects if this frame recurred recursively.
    *
