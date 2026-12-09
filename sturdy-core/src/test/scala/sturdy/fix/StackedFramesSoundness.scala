@@ -168,3 +168,46 @@ object StackedFramesCounterexample:
       println(show(p))
       println(s"collecting semantics ${expected}, analysis $r: ${if sound then "sound" else "UNSOUND"}")
     if !ok then sys.exit(1)
+
+/** A counterexample with an abstract interpreter whose calls depend on the answers of recursive calls (fifth bug): the
+ * frame of f({1}) marked its out-cache entry stable, although a nested instance f({1,2}) grew the in-cache while it was
+ * active; the request f({2}) then read the entry. */
+object StackedFramesCounterexample2:
+  import StackedFramesSoundness.{given, *}
+  // main      = f({1}) ∪ f({2})
+  // f({1})    = let a = f({1}) in {0} ∪ a ∪ (if 0 ∈ a then f({1,2}) ∩ {0} else ∅)
+  // f(S ∋ 2)  = {0, 9}
+  // The collecting semantics is f(1) = {0}, f(2) = {9}, main = {0, 9}.
+  def run(config: StackConfig, strategy: String): Set[Int] =
+    given st: ArgState = new ArgState
+    val phi = notContextSensitive[Int, Set[Int], Combinator[Int, Set[Int]]] {
+      strategy match
+        case "innermost" => iter.innermost[Int, Set[Int], Unit](config)
+        case "outermost" => iter.outermost[Int, Set[Int], Unit](config)
+        case "topmost" => iter.topmost[Int, Set[Int], Unit](config)
+    }
+    def call(rec: Int => Set[Int], f: Int, in: Set[Int]): Set[Int] =
+      val saved = st.arg
+      st.arg = in
+      try rec(f) catch { case _: RecurrentCall => Set() } finally st.arg = saved
+    val fix = phi.fixpoint { (rec: Int => Set[Int]) ?=> (f: Int) =>
+      val s = st.arg
+      if f == 0 then call(rec, 1, Set(1)) ++ call(rec, 1, Set(2))
+      else if s.isEmpty then Set()
+      else if s == Set(1) then
+        val a = call(rec, 1, Set(1))
+        Set(0) ++ a ++ (if a.contains(0) then call(rec, 1, Set(1, 2)).intersect(Set(0)) else Set())
+      else Set(0, 9)
+    }
+    fix(0)
+
+  def main(args: Array[String]): Unit =
+    var ok = true
+    for (cname, c) <- List("StackedCfgNodes()" -> StackConfig.StackedCfgNodes(),
+                           "StackedCfgNodes(onlyWriteInCacheWhenRecurrent = false)" -> StackConfig.StackedCfgNodes(onlyWriteInCacheWhenRecurrent = false),
+                           "StackedStates()" -> StackConfig.StackedStates());
+        s <- List("innermost", "outermost", "topmost") do
+      val r = run(c, s)
+      ok &&= Set(0, 9).subsetOf(r)
+      println(s"$s with $cname: $r ${if Set(0, 9).subsetOf(r) then "sound" else "UNSOUND"}")
+    if !ok then sys.exit(1)

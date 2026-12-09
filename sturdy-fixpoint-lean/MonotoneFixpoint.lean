@@ -10,3 +10,5 @@ import MonotoneFixpoint.WideningOrder
 import MonotoneFixpoint.Iteration
 import MonotoneFixpoint.IterationExample
 import MonotoneFixpoint.Rounds
+import MonotoneFixpoint.StackedFrames
+import MonotoneFixpoint.StackedFramesExample

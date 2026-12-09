@@ -36,6 +36,8 @@ import scala.util.Try
  *   - Semi-recurrent calls: A call `f(dom,in)` is semi-recurrent if `fr = Frame(dom,context(in))` is on the stack but
  *     `fr.in < in`, that is, the current input `in` is larger than the previous `fr.in`.
  *
+ *   The soundness of this stack with the iteration strategies is proven in
+ *   `sturdy-fixpoint-lean/MonotoneFixpoint/StackedFrames.lean` (`MF.Frames.run_sound`).
  */
 final class StackedFrames[Dom, Codom, Ctx, In, Out]
     (val state: StateT[In, Out])
@@ -75,13 +77,35 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
   private val outVersion: mutable.Map[Frame[Dom, Ctx], Int] = mutable.Map.empty
   /** The version of the out-cache entry of its frame when an active frame instance (identified by its stack height) was pushed. */
   private val instanceVersion: mutable.Map[Int, Int] = mutable.Map.empty
-  /** For each active frame instance (by stack height), the frames called from it whose last pop was unstable or depended
-   *  on such a pop. Their results were not justified (their recurrent calls were answered with too small results), hence
-   *  the result of the instance may not be marked stable until these frames were analyzed again with a stable result. */
-  private val unresolved: mutable.Map[Int, Set[Frame[Dom, Ctx]]] = mutable.Map.empty
+  /** Number of times the in-cache entry of a frame changed. A frame instance runs with the in-state of the in-cache when
+   *  it is pushed; if the in-cache grows while the instance is active (by a nested instance of the same frame), the
+   *  result of the instance does not justify the out-cache entry for the grown in-state, so it may not mark it stable. */
+  private val inVersion: mutable.Map[Frame[Dom, Ctx], Int] = mutable.Map.empty
+  /** The version of the in-cache entry of its frame when an active frame instance (by stack height) was pushed. */
+  private val instanceInVersion: mutable.Map[Int, Int] = mutable.Map.empty
+
+  /** The heights of the active frame instances whose result is tainted: a frame called from them popped unstable (or
+   *  tainted), and was not analyzed again right away. Their results were not justified (recurrent calls were answered
+   *  with too small results), so they may not mark their out-cache entry stable (`looping` in the Lean formalization). */
+  private val tainted: mutable.Set[Int] = mutable.BitSet()
+  /** For an active frame instance (by stack height), the frame called from it that popped last if it popped unstable or
+   *  tainted. If the next push above the instance analyzes the same frame again (`iterate`), the earlier result is
+   *  discarded and does not taint the instance; any other push taints it. */
+  private val pendingTaint: mutable.Map[Int, Frame[Dom, Ctx]] = mutable.Map.empty
 
   inline private def currentVersion(frame: Frame[Dom, Ctx]): Int = outVersion.getOrElse(frame, 0)
   inline private def bumpVersion(frame: Frame[Dom, Ctx]): Unit = outVersion(frame) = currentVersion(frame) + 1
+  inline private def currentInVersion(frame: Frame[Dom, Ctx]): Int = inVersion.getOrElse(frame, 0)
+  inline private def putInCache(frame: Frame[Dom, Ctx], in: state.In): Unit =
+    inCache.put(frame, in)
+    inVersion(frame) = currentInVersion(frame) + 1
+
+  /** Registers the frame instance pushed at the current stack height. */
+  inline private def startInstance(frame: Frame[Dom, Ctx]): Unit =
+    instanceVersion(stackHeight) = currentVersion(frame)
+    instanceInVersion(stackHeight) = currentInVersion(frame)
+    tainted -= stackHeight
+    pendingTaint.remove(stackHeight)
 
   /** Set of _active_ stack frames that have recurred.
    *  When a stack frame becomes inactive, it is also removed from this set.
@@ -117,6 +141,12 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
 
     val ctx = contextual.getCurrentContext
     val frame = Frame(dom, ctx)
+    if (stackHeight > 0)
+      pendingTaint.remove(stackHeight - 1).foreach { previous =>
+        // the call that popped unstable is analyzed again, or the enclosing frame continues with its result
+        if (!(iterate && previous == frame))
+          tainted += stackHeight - 1
+      }
     stack.get(frame) match
       case None =>
         // call is not recurrent
@@ -143,8 +173,7 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
         // push call to stack
         val info = new FrameInstanceInfo(stackHeight)
         stack.put(frame, info)
-        instanceVersion(stackHeight) = currentVersion(frame)
-        unresolved.remove(stackHeight)
+        startInstance(frame)
         if (Fixpoint.DEBUG)
           println(s"${stackHeightIndent}PUSH $frame:$in")
         stackHeight += 1
@@ -162,10 +191,9 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
               throw new IllegalStateException("inCache(frame) should have been created when frame was pushed to stack")
             if (Fixpoint.DEBUG)
               println(s"${stackHeightIndent}PUSH SEMI-RECURRENT (new) $frame:$in")
-            inCache.put(frame, in)
+            putInCache(frame, in)
             info.push(stackHeight)
-            instanceVersion(stackHeight) = currentVersion(frame)
-            unresolved.remove(stackHeight)
+            startInstance(frame)
             stackHeight += 1
             PushResult.Continue(None)
           case Some(cachedIn) =>
@@ -178,10 +206,10 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
                 println(s"${stackHeightIndent}PUSH SEMI-RECURRENT $frame:$newIn")
 
               info.push(stackHeight)
-              instanceVersion(stackHeight) = currentVersion(frame)
-              unresolved.remove(stackHeight)
+              if (inWidenedWithCache.hasChanged)
+                putInCache(frame, newIn)
+              startInstance(frame)
               stackHeight += 1
-              inCache.put(frame, newIn)
               outCache.get(frame).foreach(_.stability = Stability.Unstable)
               PushResult.Continue(Some(newIn))
             } else {
@@ -202,18 +230,20 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
     val frame = Frame(dom, ctx)
     val newStackHeight = stackHeight - 1
     val startVersion = instanceVersion.remove(newStackHeight).getOrElse(0)
-    val tainted = unresolved.remove(newStackHeight).exists(_.nonEmpty)
+    val startInVersion = instanceInVersion.remove(newStackHeight).getOrElse(0)
+    val isTainted = tainted.remove(newStackHeight) | pendingTaint.remove(newStackHeight).isDefined
     val updatedResult = if (corecurrentCalls.remove(newStackHeight)) {
-      storeCorecurrentOutput(frame, codom, out, changedByOthers = currentVersion(frame) != startVersion, tainted)
+      storeCorecurrentOutput(frame, codom, out, changedByOthers = currentVersion(frame) != startVersion,
+        mayBecomeStable = !isTainted && currentInVersion(frame) == startInVersion)
     } else {
       if (Fixpoint.DEBUG)
         println(s"${stackHeightMinusOneIndent}POP  $frame:$in <- $codom:$out")
       PopResult.Stable(StableMaker.empty)
     }
-    if (newStackHeight > 0) {
-      val siblings = unresolved.getOrElse(newStackHeight - 1, Set.empty)
-      val isUnresolved = tainted || updatedResult.isInstanceOf[PopResult.Unstable]
-      unresolved(newStackHeight - 1) = if (isUnresolved) siblings + frame else siblings - frame
+    if (newStackHeight > 0 && (isTainted || updatedResult.isInstanceOf[PopResult.Unstable])) {
+      if (pendingTaint.contains(newStackHeight - 1))
+        tainted += newStackHeight - 1
+      pendingTaint(newStackHeight - 1) = frame
     }
     if (dropFrame(frame, newStackHeight) && false) {
       inCache.remove(frame)
@@ -226,13 +256,13 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
   inline private def loadStateFromInCache(frame: Frame[Dom, Ctx], in: state.In): MaybeChanged[state.In] = inCache.get(frame) match
     case None =>
       if (!onlyWriteInCacheWhenRecurrent)
-        inCache.put(frame, in)
+        putInCache(frame, in)
       Unchanged(in)
     case Some(recurrentIn) =>
       LinearStateOperationCounter.wideningCounter += 1
       val newIn = Profiler.addTime("widen"){state.widenIn[Unit](frame.dom)(((),recurrentIn), ((),in))}.map(_._2)
       if (newIn.hasChanged)
-        inCache.put(frame, newIn.get)
+        putInCache(frame, newIn.get)
       newIn
 
   inline private def loadRecurrentOutput(frame: Frame[Dom, Ctx], currentOut: state.Out): PushResult = outCache.get(frame) match
@@ -247,7 +277,7 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
         println(s"${stackHeightIndent}POP RECURRENT  $frame <- $result:$joinedOut")
       PushResult.Skip(result, Some(joinedOut))
 
-  inline private def storeCorecurrentOutput(frame: Frame[Dom, Ctx], result: TrySturdy[Codom], out: state.Out, changedByOthers: Boolean, tainted: Boolean): PopResult = outCache.get(frame) match
+  inline private def storeCorecurrentOutput(frame: Frame[Dom, Ctx], result: TrySturdy[Codom], out: state.Out, changedByOthers: Boolean, mayBecomeStable: Boolean): PopResult = outCache.get(frame) match
     case None =>
       outCache.put(frame, OutCacheEntry(result, out, Stability.Unstable))
       bumpVersion(frame)
@@ -274,8 +304,9 @@ final class StackedFrames[Dom, Codom, Ctx, In, Out]
       } else {
         // The result of this frame is below the answers of its recurrent calls. The entry is only stable if the result
         // does not depend on recurrent calls of frames below this one, which may still grow (as `Stability.global`
-        // in the Lean formalization), and if no frame called from it was left unstable (`tainted`).
-        if (corecurrentCalls.isEmpty && !tainted)
+        // in the Lean formalization), if no frame called from it was left unstable (`tainted`), and if the in-cache did
+        // not grow while the frame was active (otherwise, the entry is not justified for the in-state of the in-cache).
+        if (corecurrentCalls.isEmpty && mayBecomeStable)
           outCacheEntry.stability = Stability.Stable
         PopResult.Stable(StableMaker.empty)
       }

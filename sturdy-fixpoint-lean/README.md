@@ -8,7 +8,7 @@ a fixpoint algorithm with a monotone global heap, and proves them sound with the
 
 Build and check all proofs with `lake build` (Lean 4.19.0, no dependencies). There is no `sorry`; the theorems use at
 most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Example.lean`, `Library.lean`,
-`IterationExample.lean` and `Rounds.lean`).
+`IterationExample.lean`, `Rounds.lean` and `StackedFramesExample.lean`).
 
 | file | content |
 |---|---|
@@ -20,6 +20,8 @@ most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Exa
 | `WideningOrder.lean` | soundness up to widening of the call (`⊑↑`), for which `φ_stackWiden` is sound |
 | `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening, restarts of frames, per-frame stability and reads of a global state (`Iter.solve_sound`, `Iter.run_sound`) |
 | `IterationExample.lean` | runs of the three strategies, with and without stack widening, with and without restarts |
+| `StackedFrames.lean` | the stack `StackedFrames` (`StackConfig.StackedCfgNodes`) with the three iteration strategies: cache entries per frame, shared by instances with different in-states (`Frames.run_sound`, `Frames.innermost_sound`) |
+| `StackedFramesExample.lean` | runs of `StackedFrames` with the three strategies |
 | `Rounds.lean` | rounds with a global state that keep the stable cache entries whose reads did not change (`Rounds.rounds_sound`) |
 | `MonotoneState.lean`, `Algorithm.lean`, `Example.lean` | a fixpoint algorithm with a monotone global heap (below) |
 
@@ -48,6 +50,7 @@ on state, or on the abstract interpreter itself.
 | `contextSensitive`, `checkThreadInterrupted` | `wrap` (result-preserving) | `wrap_sound` |
 | `φ_stackWiden`, `φ_callsiteSensitive` | `stackWiden`, `callsiteSensitive` | `stackWiden_soundUp`, `callsiteSensitive_soundUp` (for `⊑↑`); `stackWiden_not_sound` (for `⊑`) |
 | `iter.innermost`, `iter.outermost`, `iter.topmost`, `StackedStates`, `ContextualInStateWidening`, `Opts.restartFrames` | `Iter.fixCall`, `Iter.solve`, `Iter.Restart` | `Iter.solve_sound`, `Iter.solve_isSome` |
+| `iter.innermost`, `iter.outermost`, `iter.topmost` with `StackedFrames` (`StackConfig.StackedCfgNodes`) | `Frames.fixCall`, `Frames.run` | `Frames.run_sound`, `Frames.innermost_sound` |
 
 Stateful combinators (`Unwind`, `Log`, `ContextSensitive`, the predecessor of the control-flow graph) are modelled
 as in the paper, which threads such state through the arrow computation: the state is information available at the
@@ -158,6 +161,43 @@ dependency tracking, which is not modelled); entries are also marked stable belo
 `looping` flag is saved and restored per frame instead of being global; the frames that a restart abandons still
 store unstable cache entries (`StackedStates` does not store entries while a restart is pending); termination is not formalized (the algorithm
 takes fuel). See the header of `Iteration.lean` for details.
+
+### The stack `StackedFrames` (`StackedFrames.lean`)
+
+`StackedFrames` (`StackConfig.StackedCfgNodes`) keeps one in-cache and one out-cache entry per *frame* (the node and the
+context of a call, `Config.key`), not per call: the calls of a frame with different in-states share the entries, the
+in-cache is widened with the in-state of every call of the frame, and a frame can be active several times on the stack
+(*instances*). A call is recurrent if an instance of its frame is active, the in-cache covers its in-state and the
+in-cache belongs to an active instance (`topId`, `frameIdWithInStateOfCache`); it is answered with the out-cache entry.
+Otherwise a new instance analyzes the call with the in-state of the in-cache, unless no instance is active, the
+in-cache did not grow and the out-cache entry is stable (`readPriorOutput`).
+
+Before the fixes below, `StackedFrames` was unsound; the counterexamples are in
+`sturdy-core/src/test/scala/sturdy/fix/StackedFramesSoundness.scala`. The model is of the fixed implementation:
+
+1. an out-cache entry only becomes stable if no recurrent call is left on the stack (`Stability.global`);
+2. nor if the instance used a result that grew and was not iterated on (`looping`; `tainted` and `pendingTaint` in
+   Scala, where a frame that popped unstable taints the enclosing frame unless the next push above it analyzes the
+   same frame again);
+3. an instance whose out-cache entry was grown by another instance while it was active is unstable (version numbers
+   `ver`), since its recurrent calls were answered with an older entry;
+4. a new instance runs with the in-state of the in-cache, since recurrent calls are detected with the in-cache;
+5. an instance only marks the out-cache entry stable if the in-cache did not grow while it was active (`inVer`), since
+   otherwise the entry is only justified for the smaller in-state of the instance.
+
+* **`Frames.run_sound`**: for every iteration strategy, frame abstraction, widening operators for in-states and
+  results, and both settings of `readPriorOutput` and `onlyWriteInCacheWhenRecurrent`, if the algorithm returns a
+  result, it over-approximates the collecting semantics of the initial call. The proof follows `Iteration.lean`; the
+  hypotheses are recorded per instance (`hyps`, a ghost variable), because one out-cache entry answers the recurrent
+  calls of several instances, and they are discharged when the instance pops with a result below the entry that
+  answered them (`ver` unchanged). Stable entries are justified for the call of the in-cache (`StableOK`).
+* **`Frames.innermost_sound`**: with `innermost`, every result of the analysis is returned and sound (Scala's
+  `Innermost` does not check `looping`; `Outermost` and `Topmost` check `someComponentIsLooping`).
+
+Differences to the Scala implementation: instances are identified by a counter instead of the stack height; the
+out-state of a recurrent call is not joined with the current out-state; `looping` is saved and restored per frame
+(in Scala, `Outermost` and `Topmost` decide whether to iterate with the global flag `someComponentIsLooping`);
+termination is not formalized. See the header of `StackedFrames.lean` for details.
 
 ### Rounds with a cache that is kept across rounds (`Rounds.lean`)
 
