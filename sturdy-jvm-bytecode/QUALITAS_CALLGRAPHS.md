@@ -756,6 +756,31 @@ proguard (1,800 s limit; every run is still in round 1):
   instructions than `innermost` in the same time and reaches a third of its recall, because each iteration repeats the
   run from the bottom call. `innermost` stays the default.
 
+### `StackedFrames` with `innermost` and `topmost`
+
+`Opts` 15 makes the analysis use the stack `StackedFrames` (`StackConfig.StackedCfgNodes`) instead of `StackedStates`.
+It works with `innermost`, or with `topmost` when 14 is also set. `StackedFrames` keeps one in-cache and one
+out-cache entry per fixpoint node, shared by all calls of the node, and supports none of the switches 5, 8 and 10.
+Soundness: `Frames.innermost_sound` and `Frames.topmost_sound` in sturdy-fixpoint-lean.
+
+javacc, 1,800 s limit, two runs at a time, precision and recall computed with JCG
+(`jcg.QualitasPrecisionRecall`; the ground truth has 7,834 edges):
+
+| Stack, strategy, switches | Outcome | P | R | TP | Edges |
+|---|---|---|---|---|---|
+| StackedFrames, innermost (7,13,15) | Timeout in round 1 | 0.454 | 0.051 | 399 | 878 |
+| StackedFrames, topmost (7,13,14,15) | Timeout in round 1 | 0.454 | 0.051 | 399 | 878 |
+| StackedStates, innermost (default 4,5,7,8,11,13) | Completed(5), 66 s | 0.589 | 0.973 | 7,623 | 12,932 |
+| StackedStates, topmost (4,5,7,8,11,13,14) | Completed(6), 114 s | 0.587 | 0.951 | 7,448 | 12,692 |
+
+With `StackedFrames`, the analysis reaches 16,151 distinct instructions in 30 minutes; with `StackedStates` it
+reaches 89,902. The stack samples show the cause: methods with loops and recursion, such as
+`JavaCharStream.UpdateLineColumn`, `FillBuff` and `JavaCCParserTokenManager.jjMoveNfa_0`, appear as 60 to 128 nested
+instances of the same frame. A call whose in-state the in-cache of its frame does not cover widens the in-cache and
+pushes a new instance, so the recursion is not cut off. All instances share the out-cache entry, so growth from one
+instance makes the others unstable, and `innermost` iterates them again. `UpdateLineColumn` was entered 31 million
+times. `topmost` does not change this: in 30 minutes it never finishes the first iteration of the bottom call.
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.
