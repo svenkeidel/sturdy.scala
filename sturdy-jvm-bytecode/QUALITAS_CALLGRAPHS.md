@@ -450,6 +450,52 @@ result until the next round. A timed-out project reports such a round. The trace
 Whether a later round of these projects recovers is open: without `Opts` 7 or without `Opts` 5, antlr and batik do
 not finish round 1 within 600 s (antlr R 0.231 and 0.136, batik 0.134 and 0.144).
 
+### Fixes and their effect
+
+* Array loads read the top of the component type in place of the untyped `TopValue` (also for an unknown array,
+  from the load instruction), and ignore arrays whose component type the load instruction cannot read (the verifier
+  excludes them, they are imprecisions). `System.arraycopy` writes only the elements of source arrays of a compatible
+  component type, and the top of the destination's component type for an unknown source. The reflection and `clone`
+  models read element cells the same way.
+* `StackedStates.pop`: a restarted or abandoned frame hands the dependencies that its computations collected to the
+  frame below (`addParentDependency`) instead of dropping them, so the iteration of the frame on which they depend
+  invalidates them. (Invalidating them right away also fixes javacc, but round 1 of javacc then does not finish in
+  600 s.)
+
+The JVM unit tests (`JDKModelsTest`, `AbstractInterpreterTest`, `InstructionSoundnessTest`: 1,115) and the tests of
+`sturdy-core` (371) pass. The 12 projects again, same setup (600 s, default switches, two at a time):
+
+| Project | Status (rounds) | P | R | \|A\| | TP | R before the fixes |
+|---|---|---|---|---|---|---|
+| antlr-4.13.2 | Timeout (2) | 0.690 | 0.159 | 3,814 | 2,633 | 0.284 |
+| batik-1.19 | Timeout (2) | 0.699 | 0.149 | 4,458 | 3,114 | 0.149 |
+| checkstyle-14.3.0 | Timeout (1) | 0.658 | 0.083 | 2,106 | 1,386 | 0.089 |
+| commons-collections-4.6.0 | Timeout (2) | 0.813 | 0.889 | 96,666 | 78,614 | 0.889 |
+| hsqldb-2.7.4 | Timeout (1) | 0.817 | 0.205 | 5,920 | 4,836 | 0.556 |
+| htmlunit-5.5.0 | Timeout (1) | 0.952 | 0.111 | 4,553 | 4,333 | 0.111 |
+| javacc-8.1.0 | Timeout (5) | 0.593 | 0.955 | 12,785 | 7,578 | 0.929 |
+| jgrapht-1.5.3 | Timeout (1) | 0.572 | 0.643 | 19,477 | 11,138 | 0.664 |
+| log4j-2.26.1 | Timeout (2) | 0.509 | 0.478 | 9,686 | 4,932 | 0.474 |
+| lucene-10.4.0 | Timeout (1) | 0.063 | 0.262 | 36,719 | 2,327 | 0.169 (crashed) |
+| proguard-7.9.1 | Timeout (1) | 0.394 | 0.090 | 4,796 | 1,892 | 0.849 |
+| xerces-2.12.2 | Timeout (1) | 0.263 | 0.522 | 10,132 | 2,662 | 0.843 |
+
+Pooled: TP 125,445 of |A| 211,112 and |G| 275,661, precision 0.594, recall 0.455 (macro: P 0.585, R 0.379); before
+the fixes 0.592 and 0.554.
+
+* javacc: pc 9 of `jj_3R_107` is visited, and the analysis completes with recall 0.955 (5 rounds in 666 s with a
+  timeout of 1,800 s; it was 158 s before), above the 0.944 of the run without `Opts` 7. With 600 s it times out in
+  round 5 with the same edges.
+* lucene no longer crashes. Most of its false positives come from the bootstrap methods of records
+  (`$object_methods$equals`, `hashCode`, `toString`), whose calls on unknown field values resolve to every
+  implementation; this is a precision problem of that model, not addressed here.
+* The fixpoint fix costs time: entries that the restarted computations reused are now recomputed after the iteration
+  of the frame below. hsqldb, proguard, xerces, jgrapht and antlr report an earlier round than before (proguard round 1
+  instead of 3), and their recall drops with it. The earlier numbers of these projects came from later rounds that read
+  stale entries, so they are not sound results either, but they reached more code within 600 s. Recovering the time
+  needs a cheaper invalidation (e.g., invalidating only the entries whose dependency lies at or above the restarted
+  frame, or recording a reader's dependency on the unstable entries that it reads).
+
 ## Changes to the analysis needed for the corpus
 
 * `GenericInterpreter.createStringObj` builds JDK 8 strings (`char[] value`) when `String` has no `coder` field.
