@@ -20,6 +20,9 @@ round and records the reads of every cache entry, and proves:
   for the abstract interpreter in the final global state, and the final global state is a fixpoint of the rounds (the
   final round changes nothing). Each round may start with the entries kept from the previous rounds, and the strategy,
   stack widening, widening operator and stability rule (`Stability.perFrame`) are arbitrary.
+* **`roundsEarly_sound`**: the rounds may end without a confirming round, as soon as a round read no part of the global
+  state that changed in the round (`Opts.endWithoutConfirmingRound`): the final round is then a round in the final
+  global state (`run_congr`) that changes nothing.
 
 The soundness of the abstract interpreter in the final global state with respect to the program is the subject of
 `MonotoneState.lean` (`round_sound`): the final round is a fixpoint computation for the abstract interpreter
@@ -34,7 +37,9 @@ sees the heap at the time of the read, which lies between the heap at the start 
 suffices: a computation whose reads see any values between the start and the end of the round (`RunsRT`) is a
 computation in the global state at the end of the round, if the parts it read are the same at the start and at the end.
 So every entry that `invalidateReads` keeps is an entry of a computation in the global state at the end of the round,
-as the model assumes.
+as the model assumes. The same argument covers `roundsEarly`, which needs that every read of the final round saw the value at the
+end of the round: the read case of `runsRT_unchanged` only uses that the value read is the value at the end
+(`ReadTracker.dirty` records whether some read saw a value that a later write of the round grew).
 
 This needs that the global state at the start of a round is the global state at the end of the previous round, and
 that it only grows. It holds for the global heap. It does not hold for the global class initialization state and
@@ -172,6 +177,86 @@ theorem solve_sound {C : Type} [CompleteLattice C] (rc : Config A B K V W) (P : 
     lfp (S gf).eval a₀ ≤ (S gf).γ b ∧ ∃ s : Iter.State A B K W, ∀ x, rc.next gf s x = gf x :=
   rounds_sound rc P S hprog n w a₀ m g₀ _ b gf (fun _ _ _ h => by simp at h) h
 
+/-! ## Ending the rounds without a confirming round
+
+`rounds` ends when a round changes nothing: the final round only confirms the global state of the round before it.
+`roundsEarly` (`AbstractInterpreter.inRoundsWithCache` with `Opts.endWithoutConfirmingRound`) ends as soon as no part
+of the global state that the round read changed in the round: the round read no value that a write of the same round
+grew (in `sturdy.scala`, where the global state grows during the round, `ReadTracker` marks the round *dirty* when a
+write grows a part that the round already read). Then the round is a round in the global state at its end
+(`run_congr`), and that round changes nothing if joining the writes of a round twice is joining them once
+(`next_idem`): it is the confirming round, which therefore need not run. -/
+
+/-- The cache at the start of the next round: with `cache` (`Opts.cacheAcrossRounds`) the entries that
+`startNextRound` keeps, otherwise none (`AbstractInterpreter.inRounds` without the option, which analyzes every round
+in a new instance). -/
+def nextCache (cache : Bool) (changed : List K) (q : A → Option (Bool × B × List K)) : A → Option (Bool × B × List K) :=
+  if cache then startNextRound changed q else fun _ => none
+
+theorem stableOK_nextCache (P : A → RComp A B K V B) {g g' : K → V} {changed : List K}
+    (hch : ∀ x, x ∉ changed → g x = g' x) (cache : Bool) {q : A → Option (Bool × B × List K)} (hq : StableOK P g q) :
+    StableOK P g' (nextCache cache changed q) := by
+  cases cache
+  · intro a b rd h; simp [nextCache] at h
+  · exact stableOK_startNextRound P hch hq
+
+/-- Analyzes call `a₀` in rounds, as `rounds`, but ends with the global state after the round as soon as the round
+read no part of the global state that changed in the round. With `cache`, the rounds share the cache as in `rounds`;
+without, every round starts with an empty cache. -/
+def roundsEarly (rc : Config A B K V W) (P : A → RComp A B K V B) (cache : Bool) (n : Nat) (w : W) (a₀ : A) :
+    Nat → (K → V) → (A → Option (Bool × B × List K)) → Option (B × (K → V))
+  | 0, _, _ => none
+  | m + 1, g, q =>
+    match run rc.iter P g n w q a₀ with
+    | none => none
+    | some (b, s) =>
+      let ch := rc.changed g (rc.next g s)
+      if s.reads.any (fun x => decide (x ∈ ch)) then roundsEarly rc P cache n w a₀ m (rc.next g s) (nextCache cache ch s.cache)
+      else some (b, rc.next g s)
+
+/-- **Soundness of ending without a confirming round.** If `roundsEarly` returns a result, it over-approximates the
+collecting semantics of the initial call for the abstract interpreter in the final global state `gf`, and the final
+round is a round of the algorithm in `gf` (it starts with a cache whose kept entries are justified in its global state
+and returns the same result) that changes nothing, provided that joining the writes of a round into the global state
+twice is joining them once. -/
+theorem roundsEarly_sound {C : Type} [CompleteLattice C] (rc : Config A B K V W) (P : A → RComp A B K V B)
+    (S : (K → V) → Semantics A B C) (hprog : ∀ g a, (P a).resolve g = (S g).prog a)
+    (next_idem : ∀ g s x, rc.next (rc.next g s) s x = rc.next g s x) (cache : Bool) (n : Nat) (w : W) (a₀ : A) :
+    ∀ m g q b gf, StableOK P g q → roundsEarly rc P cache n w a₀ m g q = some (b, gf) →
+      lfp (S gf).eval a₀ ≤ (S gf).γ b ∧
+      ∃ g q s, StableOK P g q ∧ run rc.iter P gf n w q a₀ = some (b, s) ∧ (∀ x, x ∈ s.reads → g x = gf x) ∧
+        ∀ x, rc.next gf s x = gf x
+  | 0, _, _, _, _, _, h => by simp [roundsEarly] at h
+  | m + 1, g, q, b, gf, hq, h => by
+    simp only [roundsEarly] at h
+    split at h
+    · contradiction
+    · rename_i b' s hrun
+      split at h
+      · have hs := (run_ok P g rc.iter hq hrun).2
+        exact roundsEarly_sound rc P S hprog next_idem cache n w a₀ m _ _ b gf
+          (stableOK_nextCache P (rc.changed_ok g (rc.next g s)) cache hs) h
+      · rename_i hnone
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        simp only [List.any_eq_true, decide_eq_true_eq, not_exists, not_and] at hnone
+        have hag : ∀ x, x ∈ s.reads → g x = rc.next g s x := fun x hx => rc.changed_ok _ _ x (hnone x hx)
+        obtain ⟨⟨J, hJ, hcov⟩, _⟩ := run_ok P g rc.iter hq hrun
+        refine ⟨justified_sound (S _) (justified_of_justifiedRelR (S _) (hprog _) (justifiedRelR_transfer hag hJ)) hcov,
+          g, q, s, hq, run_congr rc.iter P g _ hrun hag, hag, next_idem g s⟩
+
+/-- `roundsEarly`, starting with an empty cache. -/
+def solveEarly (rc : Config A B K V W) (P : A → RComp A B K V B) (cache : Bool) (n m : Nat) (w : W) (a₀ : A)
+    (g₀ : K → V) : Option (B × (K → V)) :=
+  roundsEarly rc P cache n w a₀ m g₀ (fun _ => none)
+
+theorem solveEarly_sound {C : Type} [CompleteLattice C] (rc : Config A B K V W) (P : A → RComp A B K V B)
+    (S : (K → V) → Semantics A B C) (hprog : ∀ g a, (P a).resolve g = (S g).prog a)
+    (next_idem : ∀ g s x, rc.next (rc.next g s) s x = rc.next g s x) {cache : Bool} {n m : Nat} {w : W} {a₀ : A}
+    {g₀ : K → V} {b : B} {gf : K → V} (h : solveEarly rc P cache n m w a₀ g₀ = some (b, gf)) :
+    lfp (S gf).eval a₀ ≤ (S gf).γ b :=
+  (roundsEarly_sound rc P S hprog next_idem cache n w a₀ m g₀ _ b gf (fun _ _ _ h => by simp at h) h).1
+
 end Rounds
 
 /-- info: 'MF.Rounds.rounds_sound' depends on axioms: [propext, Quot.sound] -/
@@ -181,5 +266,13 @@ end Rounds
 /-- info: 'MF.Rounds.solve_sound' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms MF.Rounds.solve_sound
+
+/-- info: 'MF.Rounds.roundsEarly_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms MF.Rounds.roundsEarly_sound
+
+/-- info: 'MF.Rounds.solveEarly_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms MF.Rounds.solveEarly_sound
 
 end MF

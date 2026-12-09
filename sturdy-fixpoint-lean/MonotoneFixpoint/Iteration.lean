@@ -841,11 +841,11 @@ theorem ok : ∀ n, CallOK P g c n ∧ FrameOK P g c n
   | n + 1 => ⟨call_succ P g c (ok n).2, frame_succ P g c (ok n).1 (ok n).2⟩
 
 /-- **Soundness of a run.** Starting with a cache whose stable entries are justified, if the algorithm returns a
-result, the result is covered by a justified set, and the stable entries of the final cache are justified, reading
+result, the result is covered by a justified set that reads only the reads of the run, and the stable entries of the final cache are justified, reading
 only the parts of the global state that they recorded. -/
 theorem run_ok {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ : A} {b : B} {s' : State A B K W}
     (hq : StableOK P g q) (h : run c P g n w q a₀ = some (b, s')) :
-    (∃ J rd, JustifiedRelR P g rd J REmpty ∧ Covered J a₀ b) ∧ StableOK P g s'.cache := by
+    (∃ J, JustifiedRelR P g s'.reads J REmpty ∧ Covered J a₀ b) ∧ StableOK P g s'.cache := by
   unfold run at h
   split at h
   · rename_i b' s₁ hrun
@@ -863,7 +863,7 @@ theorem run_ok {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ 
         have := hi'.scg x (hi'.deps x hx)
         rw [hf'.stack] at this
         exact nomatch this
-      refine ⟨⟨J, s₁.reads, justifiedRelR_mono (fun _ h => h) (fun x y h => (hnone x y h).elim) hJ, ?_⟩, hi'.stable⟩
+      refine ⟨⟨J, justifiedRelR_mono (fun _ h => h) (fun x y h => (hnone x y h).elim) hJ, ?_⟩, hi'.stable⟩
       exact covered_mono (fun x y h => h.elim id (fun h => (hnone x y h).elim)) hcov
   · contradiction
 
@@ -875,7 +875,7 @@ start with a cache whose stable entries are justified (`StableOK`). -/
 theorem run_sound {C : Type} [CompleteLattice C] (S : Semantics A B C) (hprog : ∀ a, (P a).resolve g = S.prog a)
     {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ : A} {b : B} {s' : State A B K W}
     (hq : StableOK P g q) (h : run c P g n w q a₀ = some (b, s')) : lfp S.eval a₀ ≤ S.γ b := by
-  obtain ⟨⟨J, rd, hJ, hcov⟩, _⟩ := run_ok P g c hq h
+  obtain ⟨⟨J, hJ, hcov⟩, _⟩ := run_ok P g c hq h
   exact justified_sound S (justified_of_justifiedRelR S hprog hJ) hcov
 
 theorem solve_sound {C : Type} [CompleteLattice C] (S : Semantics A B C) (hprog : ∀ a, (P a).resolve g = S.prog a)
@@ -1214,6 +1214,180 @@ theorem solve_isSome (hst : c.strategy = innermost ∨ c.strategy = outermost �
   simp [solve, run_isSome P g c hst (fun _ _ _ h => by simp at h) h]
 
 end Soundness
+
+/-! ## A run depends only on the parts of the global state that it read
+
+`run_congr`: if the algorithm returns a result in the global state `g`, it returns the same result and final state in
+every global state that agrees with `g` on the reads of the run. `Rounds.lean` uses this to end the rounds without a
+confirming round (`Rounds.roundsEarly`). -/
+
+section Congr
+variable (c : Config A B W) (P : A → RComp A B K V B) (g g' : K → V)
+
+/-- `f` (in the global state `g`) and `f'` (in `g'`) answer a request alike if `g` and `g'` agree on the reads of the
+answer, and answering a request only adds reads. -/
+def ReadsOK (f f' : A → State A B K W → Option (B × State A B K W)) : Prop :=
+  ∀ a s b s', f a s = some (b, s') → (∀ x, x ∈ s.reads → x ∈ s'.reads) ∧
+    ((∀ x, x ∈ s'.reads → g x = g' x) → f' a s = some (b, s'))
+
+theorem runBody_congr {ans ans' : A → State A B K W → Option (B × State A B K W)} (hans : ReadsOK g g' ans ans') :
+    ∀ (Q : RComp A B K V B) (s : State A B K W) (b : B) (s' : State A B K W), runBody g ans Q s = some (b, s') →
+      (∀ x, x ∈ s.reads → x ∈ s'.reads) ∧ ((∀ x, x ∈ s'.reads → g x = g' x) → runBody g' ans' Q s = some (b, s')) := by
+  intro Q
+  induction Q with
+  | ret r =>
+    intro s b s' h
+    simp only [runBody, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨fun _ h => h, fun _ => rfl⟩
+  | call a k ih =>
+    intro s b s' h
+    simp only [runBody] at h
+    split at h
+    · contradiction
+    · rename_i b₁ s₁ hans₁
+      obtain ⟨hm₁, hc₁⟩ := hans a s b₁ s₁ hans₁
+      obtain ⟨hm₂, hc₂⟩ := ih b₁ s₁ b s' h
+      refine ⟨fun x hx => hm₂ x (hm₁ x hx), fun hag => ?_⟩
+      simp only [runBody, hc₁ (fun x hx => hag x (hm₂ x hx))]
+      exact hc₂ hag
+  | read x k ih =>
+    intro s b s' h
+    simp only [runBody] at h
+    obtain ⟨hm, hc⟩ := ih (g x) _ b s' h
+    refine ⟨fun y hy => hm y (List.mem_cons_of_mem _ hy), fun hag => ?_⟩
+    simp only [runBody]
+    rw [← hag x (hm x (by simp))]
+    exact hc hag
+
+theorem popFrame_reads (a : A) (r : B) (s : State A B K W) : (popFrame c a r s).2.2.reads = s.reads := by
+  unfold popFrame
+  split
+  · split
+    · split <;> (try split) <;> rfl
+    · rfl
+  · split <;> rfl
+
+theorem call_congr {n : Nat} (hfr : ReadsOK g g' (frame c P g n) (frame c P g' n)) :
+    ReadsOK g g' (fixCall c P g (n + 1)) (fixCall c P g' (n + 1)) := by
+  intro a₀ s b s' h
+  cases hgs : s.grow with
+  | some x =>
+    simp only [fixCall, hgs, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨fun _ h => h, fun _ => by simp [fixCall, hgs]⟩
+  | none =>
+  simp only [fixCall, hgs] at h ⊢
+  generalize c.stackWiden.widen s.wst s.stack a₀ = aw at h ⊢
+  obtain ⟨a, w'⟩ := aw
+  simp only at h ⊢
+  by_cases hs : a ∈ s.stack
+  · rw [if_pos hs] at h ⊢
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨fun _ h => h, fun _ => rfl⟩
+  · rw [if_neg hs] at h ⊢
+    cases hcb : s.cache a with
+    | some e =>
+      obtain ⟨st, b', rd⟩ := e
+      cases st with
+      | true =>
+        simp only [hcb, Option.some.injEq, Prod.mk.injEq] at h ⊢
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨fun _ h => List.mem_append_right _ h, fun _ => ⟨rfl, rfl⟩⟩
+      | false =>
+        simp only [hcb] at h ⊢
+        cases ht : c.restart.target s.stack a with
+        | some t =>
+          simp only [ht, Option.some.injEq, Prod.mk.injEq] at h ⊢
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨fun _ h => h, fun _ => ⟨rfl, rfl⟩⟩
+        | none =>
+          simp only [ht] at h ⊢
+          exact hfr a _ b s' h
+    | none =>
+      simp only [hcb] at h ⊢
+      cases ht : c.restart.target s.stack a with
+      | some t =>
+        simp only [ht, Option.some.injEq, Prod.mk.injEq] at h ⊢
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨fun _ h => h, fun _ => ⟨rfl, rfl⟩⟩
+      | none =>
+        simp only [ht] at h ⊢
+        exact hfr a _ b s' h
+
+theorem frame_congr {n : Nat} (hc : ReadsOK g g' (fixCall c P g n) (fixCall c P g' n))
+    (hfr : ReadsOK g g' (frame c P g n) (frame c P g' n)) :
+    ReadsOK g g' (frame c P g (n + 1)) (frame c P g' (n + 1)) := by
+  intro a s b s' h
+  simp only [frame] at h
+  split at h
+  · contradiction
+  · rename_i r s₁ hbody
+    obtain ⟨-, hcb⟩ := runBody_congr g g' hc (P a) _ r s₁ hbody
+    have hpr := popFrame_reads c a r s₁
+    generalize hp : popFrame c a r s₁ = p at h hpr
+    obtain ⟨v, grown, s₂⟩ := p
+    simp only at h hpr
+    cases hg : s₂.grow with
+    | some ta =>
+      obtain ⟨t, a'⟩ := ta
+      simp only [hg] at h
+      by_cases hta : t = a
+      · rw [if_pos hta] at h
+        obtain ⟨hm, hcc⟩ := hc a' _ b s' h
+        refine ⟨fun x hx => hm x (by simp [hx]), fun hag => ?_⟩
+        simp only [frame, hcb (fun x hx => hag x (hm x (by simp [hpr, hx])))]
+        rw [hp]
+        simp only [hg, if_pos hta]
+        exact hcc hag
+      · rw [if_neg hta] at h
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        refine ⟨fun x hx => by simp [hx], fun hag => ?_⟩
+        simp only [frame, hcb (fun x hx => hag x (by simp [hpr, hx]))]
+        rw [hp]
+        simp only [hg, if_neg hta]
+    | none =>
+      simp only [hg] at h
+      split at h
+      · rename_i hag'
+        obtain ⟨hm, hcc⟩ := hfr a _ b s' h
+        refine ⟨fun x hx => hm x (by simp [hx]), fun hag => ?_⟩
+        simp only [frame, hcb (fun x hx => hag x (hm x (by simp [hpr, hx])))]
+        rw [hp]
+        simp only [hg, if_pos hag']
+        exact hcc hag
+      · rename_i hag'
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        refine ⟨fun x hx => by simp [hx], fun hag => ?_⟩
+        simp only [frame, hcb (fun x hx => hag x (by simp [hpr, hx]))]
+        rw [hp]
+        simp only [hg, if_neg hag']
+
+theorem congr : ∀ n, ReadsOK g g' (fixCall c P g n) (fixCall c P g' n) ∧ ReadsOK g g' (frame c P g n) (frame c P g' n)
+  | 0 => ⟨fun _ _ _ _ h => by simp [fixCall] at h, fun _ _ _ _ h => by simp [frame] at h⟩
+  | n + 1 => ⟨call_congr c P g g' (congr n).2, frame_congr c P g g' (congr n).1 (congr n).2⟩
+
+/-- **A run depends only on what it read.** If the algorithm returns a result in the global state `g`, it returns the
+same result and final state in every global state `g'` that agrees with `g` on the reads of the run. -/
+theorem run_congr {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ : A} {b : B} {s : State A B K W}
+    (h : run c P g n w q a₀ = some (b, s)) (hag : ∀ x, x ∈ s.reads → g x = g' x) :
+    run c P g' n w q a₀ = some (b, s) := by
+  unfold run at h ⊢
+  split at h
+  · rename_i b' s₁ hrun
+    rw [(congr c P g g' n).1 a₀ _ b' s₁ hrun |>.2 (by
+      split at h
+      · contradiction
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact hag)]
+    exact h
+  · contradiction
+
+end Congr
 
 end Iter
 end MF

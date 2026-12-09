@@ -20,7 +20,7 @@ most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Exa
 | `WideningOrder.lean` | soundness up to widening of the call (`⊑↑`), for which `φ_stackWiden` is sound |
 | `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening, restarts of frames, per-frame stability and reads of a global state (`Iter.solve_sound`, `Iter.run_sound`) |
 | `IterationExample.lean` | runs of the three strategies, with and without stack widening, with and without restarts |
-| `Rounds.lean` | rounds with a global state that keep the stable cache entries whose reads did not change (`Rounds.rounds_sound`) |
+| `Rounds.lean` | rounds with a global state that keep the stable cache entries whose reads did not change (`Rounds.rounds_sound`); rounds that end without a confirming round (`Rounds.roundsEarly_sound`) |
 | `MonotoneState.lean`, `Algorithm.lean`, `Example.lean` | a fixpoint algorithm with a monotone global heap (below) |
 
 ## The fixpoint combinators of `sturdy.fix`
@@ -148,7 +148,12 @@ so `Iter.solve_sound` covers them.
   the recurrent calls on the stack are answered correctly by their cache entries; a hypothesis is discharged when the
   call is popped with a result below its cache entry, and none remain when the stack is empty. Moreover, every stable
   cache entry carries a justified set whose computations only read the parts of the global state recorded with the
-  entry (`StableOK`, `Iter.run_ok`), which is what `Rounds.lean` needs.
+  entry (`StableOK`, `Iter.run_ok`), and the result carries a justified set that only reads the reads of the run,
+  which is what `Rounds.lean` needs.
+* **`Iter.run_congr`**: a run depends only on what it read. If the algorithm returns a result in the global state
+  `g`, it returns the same result and final state in every global state that agrees with `g` on the reads of the run
+  (proven by induction on the fuel, mirroring `fixCall`, `frame` and `runBody`: every read is recorded in the reads of
+  the state, reads only grow, and nothing else of a run depends on the global state).
 * **`Iter.solve_isSome`**: for `innermost`, `outermost` and `topmost`, the algorithm never returns a result that grew
   without being iterated on, so `solve` returns a result whenever the algorithm terminates within its fuel.
 
@@ -178,7 +183,25 @@ cache entries that are stable and did not read a part that changed (`startNextRo
 This needs a global state that only grows and that the next round starts with. It does not hold for the global class
 initialization state and static field table of `Opts.globalClassState`, which are reset at the start of every round
 and rebuilt during it: a read early in a round may see a smaller value than later reads of the same round, also in
-the final round. `Opts.globalClassState` is therefore *not* covered by the proofs.
+the final round. `Opts.globalClassState` is therefore *not* covered by the proofs. (With
+`Opts.endWithoutConfirmingRound`, see below, such a read marks the round dirty, so a round that ends early did not
+make it. A result of an earlier round that read the tables is still only checked by comparing the tables at the ends of
+the two rounds.)
+
+**Ending without a confirming round** (`Rounds.roundsEarly`, `Opts.endWithoutConfirmingRound`). `rounds` ends when a
+round changes nothing, so the final round only confirms the round before it. `roundsEarly` ends as soon as the round
+read no part of the global state that changed in the round, with or without a cache that is kept across rounds:
+
+* **`Rounds.roundsEarly_sound`**: if `roundsEarly` returns a result, it over-approximates the collecting semantics of
+  the initial call for the abstract interpreter in the final global state `gf` (the justified set of the result only
+  reads unchanged parts, `justifiedRelR_transfer`), and the final round *is* a round of the algorithm in `gf`
+  (`run_congr`) that changes nothing, provided that joining the writes of a round twice is joining them once
+  (`next_idem`). So the confirming round would compute the same, and `round_sound` applies to the final round.
+
+In `sturdy.scala`, the heap grows during a round, and `ReadTracker` marks the round *dirty* when a cell grows after
+the round read it, or when the round reuses a cache entry of an earlier round that read a cell that grew in the round
+before the reuse. A round that is not dirty read only the values at its end, which is the condition of
+`roundsEarly` (a read of a value equal to the final one is a read in the final state, as in `runsRT_unchanged`).
 
 ## A fixpoint algorithm with a monotone global state
 
@@ -265,7 +288,8 @@ final heap must not write anything new: otherwise reads that happened earlier in
   alternatives accumulate in the store, which only grows (the global heap `Hg`).
 * `AbstractInterpreter.inRounds`: every round analyzes the program with the heap of the previous round as global heap
   (and, with `Opts.cacheAcrossRounds`, the fixpoint cache entries of the previous round that are still valid, see
-  `Rounds.lean`; otherwise fresh fixpoint caches), until a round does not grow the heap. In the final round, every read sees the final
+  `Rounds.lean`; otherwise fresh fixpoint caches), until a round does not grow the heap, or, with
+  `Opts.endWithoutConfirmingRound`, until a round read no cell that it grew later (`Rounds.roundsEarly`). In the final round, every read sees the final
   heap and nothing new is written, so the round is a fixpoint computation for the abstract interpreter specialized to
   the final heap, computed by the existing fixpoint algorithm (`φ_innermost` with stack widening); its result is sound
   by `round_sound`.
