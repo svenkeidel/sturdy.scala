@@ -300,7 +300,8 @@ class OpenJdkTestSet(val baseDir: File, jdk: => Option[File], val prepareTask: S
     for ((label, reason), rs) <- reasons do sb.append(s"| $label | ${reason.replace("|", "\\|")} | ${rs.size} |\n")
     sb.append("\n## All tests\n\n| test | outcome | reason |\n|---|---|---|\n")
     for (run, o) <- results.sortBy(_._1.id) do sb.append(s"| ${run.id} | ${o.label} | ${o.detail.replace("|", "\\|")} |\n")
-    Files.writeString(file.toPath, sb.toString)
+    // reasons can contain unpaired surrogates (the messages of tests of strings), which String.getBytes replaces
+    Files.write(file.toPath, sb.toString.getBytes(java.nio.charset.StandardCharsets.UTF_8))
     file
 
 // The suites only run if the tests have been prepared. A test fails if the interpreter fails or crashes on it;
