@@ -635,7 +635,13 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
             val selected = project.classFile(caller).flatMap(_.superclassType).iterator
               .flatMap(c => project.classHierarchy.allSuperclassesIterator(c, true)(using project))
               .flatMap(_.findMethod(m.name, m.descriptor)).find(!_.isAbstract).getOrElse(m)
-            nonNull(args.head)(recv => interp.invoke(selected, recv +: fitArgs(args.tail, m.parameterTypes)))
+            // the receiver must be a subtype of the caller (DirectMethodHandle.Special.checkReceiver)
+            val icce = ClassType("java/lang/IncompatibleClassChangeError")
+            castTo(args.head, caller) match
+              case None => throwClass(icce)
+              case Some((recv, mayFail)) =>
+                def call = nonNull(recv)(r => interp.invoke(selected, r +: fitArgs(args.tail, m.parameterTypes)))
+                if mayFail then mayThrow(call, icce) else call
       case HandleKind.GetField(f) =>
         if f.isStatic then interp.readStaticField(callerMethod, f)
         else nonNull(args.head)(recv => readInstanceField(recv, f))
@@ -1201,12 +1207,14 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
         case Some(m) if !m.isStatic => throwClass(IllegalAccess)
         case Some(m) => accessChecked(l, ct, m, m.classFile.thisType)(methodHandle(m, HandleMode.Static, None)))
 
-  // findSpecial and unreflectSpecial require private access to the special caller, which is the lookup class
+  // findSpecial and unreflectSpecial require private access to the special caller, which is the lookup class or a
+  // subtype of the referenced interface (non-abstract methods of superinterfaces, MethodHandles.Lookup.checkSpecialCaller)
   private def specialHandle(l: Option[(ClassType, Int)], ct: ClassType, m: Method, specialCaller: Value)(using Site): Value =
     nonNull(specialCaller): sc =>
       onClassOr(sc, unknownLookupResult): callerType =>
         val caller = asClass(callerType)
-        val privateAccess: Option[Boolean] = l.map((from, modes) => (modes & PRIVATE) != 0 && caller == from)
+        val superinterface = project.classFile(ct).exists(_.isInterfaceDeclaration) && isSubtype(caller, ct)
+        val privateAccess: Option[Boolean] = l.map((from, modes) => (modes & PRIVATE) != 0 && (caller == from || superinterface))
         def handle: Value =
           if m.isStatic || !isSubtype(caller, m.classFile.thisType) then throwClass(IllegalAccess)
           else accessChecked(l, ct, m, m.classFile.thisType)(

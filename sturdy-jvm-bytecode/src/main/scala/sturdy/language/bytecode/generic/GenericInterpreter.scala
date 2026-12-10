@@ -895,9 +895,16 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     val numArgs = methodDescriptor.parametersCount
     val args = stack.popNOrAbort(numArgs)
     val obj = stack.popOrAbort()
+    invType match
+      case InvokeType.Special(_) if mth.classFile.isInterfaceDeclaration && name != "<init>" => checkInterfaceSpecialReceiver(obj, mth.classFile)
+      case _ => ()
     val ret = objectOps.invokeMethod(site, invType, mth.classFile)(StaticMethodDeclaration(declaringClass.mostPreciseClassType, name, methodDescriptor), obj, args)(invokeWrapper)
     if !methodDescriptor.returnType.isVoidType then
       stack.push(ret)
+
+  // invokespecial in an interface: the receiver must be a subtype of the interface (checked by the linking of the
+  // object operations, selectMethodForInvocation); the concrete interpreter checks it before with the message of the VM
+  protected def checkInterfaceSpecialReceiver(obj: V, callingInterface: ClassFile)(using Site): Unit = ()
 
   private def handleNewArray(componentType: FieldType)(using Site): Unit =
     val count = stack.popOrAbort()

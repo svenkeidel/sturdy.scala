@@ -666,14 +666,20 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def previewFeaturesIsPreviewEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
   override def continuationSupportIsSupported0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
   override def bootLoaderSetBootLoaderUnnamedModule0(module: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
-  // the boot loader defines the packages of the library (the JDK classes of the project, which are those of java.base)
-  private lazy val systemPackages: Set[String] =
-    project.allLibraryClassFiles.iterator.map(_.thisType.packageName).filter(_.nonEmpty).toSet
+  // the interpreter defines all classes with the boot loader (their class loader is null), so the boot loader defines
+  // the packages of the library (the JDK classes of the project, which are those of java.base, at jrt:/java.base) and
+  // of the program (at the root of the class path of their class files)
+  private lazy val systemPackages: Map[String, String] =
+    val program = for cf <- project.allProjectClassFiles.iterator; url <- project.source(cf).iterator
+        if url.toString.endsWith(cf.thisType.fqn + ".class")
+      yield cf.thisType.packageName -> url.toString.dropRight(cf.thisType.fqn.length + ".class".length)
+    val library = project.allLibraryClassFiles.iterator.map(_.thisType.packageName -> "jrt:/java.base")
+    (program ++ library).toMap
   override def bootLoaderGetSystemPackageNames()(using site: Site, fixed: Fixed): Option[Value] =
-    Some(newArray(ClassType.String, systemPackages.toSeq.sorted.map(newString(_))))
+    Some(newArray(ClassType.String, systemPackages.keys.toSeq.sorted.map(newString(_))))
   override def bootLoaderGetSystemPackageLocation(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
     if isNull(name) then throwNPE
-    Some(if systemPackages.contains(hostString(name)) then newString("jrt:/java.base") else nullValue)
+    Some(systemPackages.get(hostString(name)).map(newString(_)).getOrElse(nullValue))
   // the stack traces of other threads are not recorded (as for Thread.dumpThreads)
   override def threadGetStackTrace0(thread: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
   override def finalizerIsFinalizationEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(true))
