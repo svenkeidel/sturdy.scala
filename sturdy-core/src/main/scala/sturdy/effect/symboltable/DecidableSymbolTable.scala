@@ -171,9 +171,38 @@ class JoinableDecidableSymbolTable[Key, Symbol, Entry](using Join[Entry], Widen[
         case other: JoinableDecidableSymbolTableState => MapEquals(this.tables, other.tables, (table1, table2) => MapEquals(table1, table2))
         case _ => false
 
-  given CombineJoinableDecidableSymbolTableState[W <: Widening](using combineMaps: Combine[Map[Key, Map[Symbol, Entry]],W]): Combine[JoinableDecidableSymbolTableState, W] with
+  /** The entry of a symbol in the join of two states, if the symbol is bound to `entry` in one state and unbound in the
+   * other. By default the entry of the bound side, which is sound if an unbound symbol behaves like any bound entry.
+   * A table in which an unbound symbol means something else (e.g., a class that is not initialized) must join it to
+   * an entry that also describes the unbound symbol. */
+  protected def joinUnbound(entry: Entry): Entry = entry
+
+  given CombineJoinableDecidableSymbolTableState[W <: Widening](using combineEntry: Combine[Entry, W]): Combine[JoinableDecidableSymbolTableState, W] with
     override def apply(v1: JoinableDecidableSymbolTableState, v2: JoinableDecidableSymbolTableState): MaybeChanged[JoinableDecidableSymbolTableState] =
-      combineMaps(v1.tables, v2.tables).map(JoinableDecidableSymbolTableState.apply)
+      if (v1.tables eq v2.tables) return MaybeChanged.Unchanged(v1)
+      var changed = false
+      var joined = v1.tables
+      for (key <- v1.tables.keySet ++ v2.tables.keySet) {
+        val t1 = v1.tables.getOrElse(key, Map())
+        val t2 = v2.tables.getOrElse(key, Map())
+        var t = t1
+        if (!(t1 eq t2)) {
+          for ((s, e2) <- t2) t1.get(s) match
+            case Some(e1) =>
+              val e = combineEntry(e1, e2)
+              if (e.hasChanged) { t += s -> e.get; changed = true }
+            case None =>
+              t += s -> joinUnbound(e2)
+              changed = true
+          for ((s, e1) <- t1 if !t2.contains(s)) {
+            val e = joinUnbound(e1)
+            if (e != e1) { t += s -> e; changed = true }
+          }
+        }
+        if (!v1.tables.contains(key)) changed = true
+        if (!(t eq t1) || !v1.tables.contains(key)) joined += key -> t
+      }
+      if (changed) MaybeChanged.Changed(JoinableDecidableSymbolTableState(joined)) else MaybeChanged.Unchanged(v1)
 
 
   override def addressIterator[Addr: ClassTag](valueIterator: Any => Iterator[Addr]): Iterator[Addr] =

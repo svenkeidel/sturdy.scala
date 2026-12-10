@@ -769,7 +769,21 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       case InitializationResult.Success => AbstractInitState.Success
       case InitializationResult.Failure => AbstractInitState.Failure
     override def ifInitializationFailed(state: InitState)(failed: => Unit)(using Site): Unit = AbstractInitState.ifFailed(state)(failed)
-    override val classInitializationState: GlobalTable[ClassType, InitState] = GlobalTable[ClassType, InitState]("init")
+    // A class that is not in the table is not initialized: joined with a state in which it is, it may or may not be
+    // initialized (AbstractInitState.MaybeUninitialized). Taking the initialized side would skip its static
+    // initializer on the paths on which it is not initialized (unsound, e.g., with the joined in-states of Opts 6).
+    override val classInitializationState: GlobalTable[ClassType, InitState] = new GlobalTable[ClassType, InitState]("init"):
+      override protected def joinUnbound(entry: InitState): InitState = entry match
+        case m: AbstractInitState.MaybeUninitialized => m
+        case s => AbstractInitState.MaybeUninitialized(s)
+    override protected def ifMaybeUninitialized(classType: ClassType, state: InitState)(uninitialized: => Unit)(initialized: InitState => Unit): Unit =
+      state match
+        case AbstractInitState.MaybeUninitialized(s) =>
+          AbstractInterpreter.joinAll(Seq(() => uninitialized, () =>
+            // on the paths on which the class is initialized, its state is s
+            classInitializationState.set((), classType, s)
+            initialized(s)))
+        case s => initialized(s)
     override val staticFieldTable: GlobalTable[FieldName, AddrSet] = GlobalTable[FieldName, AddrSet]("static")
 
     // Whether the class initialization state and the static field table are global states, like a global store
