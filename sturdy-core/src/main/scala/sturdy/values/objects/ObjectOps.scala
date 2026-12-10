@@ -4,7 +4,7 @@ import sturdy.data.{JOption, MayJoin}
 import sturdy.values.Structural
 import sturdy.values.ordering.EqOps
 
-trait ObjectOps[FieldIdentifier, ObjectIdentifier, Value, Class, ObjectValue, Site, Method, StaticMethodDeclaration, Boolean, InvokeContext, FieldAccessContext, J[_] <: MayJoin[_]]:
+trait ObjectOps[FieldIdentifier, ObjectIdentifier, Value, Class, ObjectValue, Site, Method, StaticMethodDeclaration, Boolean, InvokeContext, FieldAccessContext, J[_] <: MayJoin[?]]:
   def makeObject(oid: ObjectIdentifier, c: Class, fields: Seq[(Value, Site, FieldIdentifier)]): ObjectValue
 
   def getField(context: FieldAccessContext)(obj: ObjectValue, identifier: FieldIdentifier): Value

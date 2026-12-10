@@ -7,7 +7,7 @@ import sturdy.effect.Effect
  * [[Store]] is a mapping from addresses to values.
  * The value of an address can be mutated or freed.
  */
-trait Store[Addr, V, J[_] <: MayJoin[_]] extends Effect:
+trait Store[Addr, V, J[_] <: MayJoin[?]] extends Effect:
   def read(x: Addr): JOption[J, V]
   def write(x: Addr, v: V): Unit
   def move(from: Addr, to: Addr): Unit =
@@ -28,7 +28,7 @@ trait Store[Addr, V, J[_] <: MayJoin[_]] extends Effect:
     read(x).getOrElse(default)
 
 
-trait StoreWithPureOps[Addr, V, J[_] <: MayJoin[_]] extends Store[Addr, V, J]:
+trait StoreWithPureOps[Addr, V, J[_] <: MayJoin[?]] extends Store[Addr, V, J]:
   def readPure(x: Addr, state: State): (JOption[J, V],State)
   def writePure(x: Addr, v: V, state: State): State
   def movePure(from: Addr, to: Addr, state0: State): State =

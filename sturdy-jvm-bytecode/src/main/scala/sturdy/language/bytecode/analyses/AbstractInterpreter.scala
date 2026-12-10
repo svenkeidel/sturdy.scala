@@ -1041,9 +1041,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       unknownReceiverCall(site, staticMethod)
       args.foreach(models.makeUnknown)
       models.writeLibraryFields(args)
-      val declaringClass = staticMethod.declaringClass match
-        case c: ClassType => c.fqn
-        case t => t.toJVMTypeName
+      val declaringClass = staticMethod.declaringClass.fqn
       models.writeArrayArguments(declaringClass, staticMethod.name, args)
       // the method may throw the exceptions that its declaration declares
       val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions) ++
@@ -1063,7 +1061,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
     private def summarizedLibraryMethod(staticMethod: StaticMth): Option[Method] =
       project.classFile(staticMethod.declaringClass).filter(cf => !cf.isInterfaceDeclaration).flatMap: cf =>
-        project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)
+        project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(using project)
           .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
           // the signature polymorphic methods of MethodHandle (invokeExact, invoke) match any descriptor
           .orElse(Option.when(cf.thisType == MethodHandleType)(cf.methods.find(m => m.name == staticMethod.name && m.isNative && m.isVarargs)).flatten)

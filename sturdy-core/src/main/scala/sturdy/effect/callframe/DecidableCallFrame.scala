@@ -1,5 +1,7 @@
 package sturdy.effect.callframe
 
+import scala.compiletime.uninitialized
+
 import sturdy.data.{*, given}
 import sturdy.effect.ComputationJoiner
 import sturdy.effect.Concrete
@@ -15,8 +17,8 @@ trait DecidableCallFrame[Data, Var, V, Site] extends CallFrame[Data, Var, V, Sit
 abstract class DecidableMutableCallFrame[Data, Var, V, Site](initData: Data, initVars: Iterable[(Var, V)])(using ClassTag[V]) extends MutableCallFrame[Data, Var, V, Site, NoJoin], DecidableCallFrame[Data, Var, V, Site]:
   protected var _data: Data = initData
   protected var _callSite: Option[Site] = None
-  protected var vars: ArraySeq[V] = _
-  protected var names: Map[Var, Int] = _
+  protected var vars: ArraySeq[V] = uninitialized
+  protected var names: Map[Var, Int] = uninitialized
 
   def setVars(newVars: Iterable[(Var, V)]): Unit = {
     val namesBuilder = Map.newBuilder[Var, Int]
@@ -106,7 +108,7 @@ class JoinableDecidableCallFrame[Data, Var, V, Site](initData: Data, initVars: I
   override def makeComputationJoiner[A]: Option[ComputationJoiner[A]] = Some(CallFrameJoiner[A])
   private class CallFrameJoiner[A] extends ComputationJoiner[A] {
     private val before = vars
-    private var afterFirst: State = _
+    private var afterFirst: State = uninitialized
 
     override def inbetween(fFailed: Boolean): Unit =
       afterFirst = vars

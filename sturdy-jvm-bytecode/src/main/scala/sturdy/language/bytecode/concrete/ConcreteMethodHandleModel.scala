@@ -880,6 +880,7 @@ class ConcreteMethodHandleModel(natives: ConcreteJDKModels) extends MethodHandle
     case VoidType => "void"
     case ct: ClassType => (if classFileOf(ct).exists(_.isInterfaceDeclaration) then "interface " else "class ") + ct.toJava
     case at: ArrayType => "class " + at.toJVMTypeName.replace('/', '.')
+    case CTIntType => throw IllegalArgumentException("CTIntType is not the type of a class")
 
   // whether Class.isAssignableFrom holds for the classes of the types
   private def isAssignable(to: Type, from: Type): Boolean = (to, from) match

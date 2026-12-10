@@ -161,7 +161,7 @@ given ToppedConvertBytesVector(using conv: ConvertBytesVec[Seq[Byte], Array[Byte
       Topped.Top
     } else {
       val bytes = from.map(_.get).toArray
-      Topped.Actual(conv(bytes, conf))
+      Topped.Actual(conv(bytes.toIndexedSeq, conf))
     }
 
 given ToppedConvertVectorBytes: ConvertVecBytes[Topped[Array[Byte]], Seq[Topped[Byte]]] with
@@ -169,7 +169,7 @@ given ToppedConvertVectorBytes: ConvertVecBytes[Topped[Array[Byte]], Seq[Topped[
     if (from.isTop) {
       Seq.fill(16)(Topped.Top)
     } else {
-      val out = from.get.map(Topped.Actual(_))
+      val out = from.get.toIndexedSeq.map(Topped.Actual(_))
       if (conf.c2 != ByteOrder.LITTLE_ENDIAN) {
         out.reverse
       } else {

@@ -8,7 +8,7 @@ import sturdy.effect.Effect
  * [[Environment]] is a mapping from variables to values.
  * Variables are immutable.
  */
-trait Environment[Var, V, J[_] <: MayJoin[_]] extends Effect:
+trait Environment[Var, V, J[_] <: MayJoin[?]] extends Effect:
   def lookup(x: Var): JOption[J, V]
   def bind(x: Var, v: V): Unit
   def scoped[A](f: => A): A
@@ -20,6 +20,6 @@ trait Environment[Var, V, J[_] <: MayJoin[_]] extends Effect:
   final def freshScoped[A](f: => A): A =
     scoped({clear(); f})
 
-trait ClosableEnvironment[Var, V, Env, J[_] <: MayJoin[_]] extends Environment[Var, V, J]:
+trait ClosableEnvironment[Var, V, Env, J[_] <: MayJoin[?]] extends Environment[Var, V, J]:
   def closeEnvironment: Env
   def loadClosedEnvironment(env: Env): Unit

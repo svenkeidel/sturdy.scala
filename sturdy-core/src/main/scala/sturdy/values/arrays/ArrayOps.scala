@@ -4,7 +4,7 @@ import sturdy.data.{JOption, MayJoin}
 import sturdy.values.Structural
 import sturdy.values.ordering.EqOps
 
-trait ArrayOps[ArrayIdentifier, Index, Value, ArrayValue, ArrayType, ArrayOpContext, J[_] <: MayJoin[_]]:
+trait ArrayOps[ArrayIdentifier, Index, Value, ArrayValue, ArrayType, ArrayOpContext, J[_] <: MayJoin[?]]:
   def makeArray(ctx: ArrayOpContext)(aid: ArrayIdentifier, defaultValue: => Value, arrayType: ArrayType, arraySize: Index): ArrayValue
 
   def get(ctx: ArrayOpContext)(array: ArrayValue, idx: Index): JOption[J, Value]

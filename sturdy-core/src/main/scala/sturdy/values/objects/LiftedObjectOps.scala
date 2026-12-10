@@ -2,7 +2,7 @@ package sturdy.values.objects
 
 import sturdy.data.{JOption, MayJoin}
 
-class LiftedObjectOps[FieldIdentifier, ObjectIdentifier, Value, Class, ObjectValue, Site, Method, StaticMethodDeclaration, Boolean, InvokeContext, FieldAccessContext, J[_] <: MayJoin[_], UOV, UB]
+class LiftedObjectOps[FieldIdentifier, ObjectIdentifier, Value, Class, ObjectValue, Site, Method, StaticMethodDeclaration, Boolean, InvokeContext, FieldAccessContext, J[_] <: MayJoin[?], UOV, UB]
 (extractO: ObjectValue => UOV, injectO: UOV => ObjectValue, extractB: Boolean => UB, injectB: UB => Boolean)
 (using ops: ObjectOps[FieldIdentifier, ObjectIdentifier, Value, Class, UOV, Site, Method, StaticMethodDeclaration, UB, InvokeContext, FieldAccessContext, J])
   extends ObjectOps[FieldIdentifier, ObjectIdentifier, Value, Class, ObjectValue, Site, Method, StaticMethodDeclaration, Boolean, InvokeContext, FieldAccessContext, J]:

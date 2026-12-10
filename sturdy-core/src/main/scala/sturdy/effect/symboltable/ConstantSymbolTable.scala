@@ -1,5 +1,7 @@
 package sturdy.effect.symboltable
 
+import scala.compiletime.uninitialized
+
 import sturdy.data.{*, given}
 import sturdy.effect.Effect
 import sturdy.values.{*, given}
@@ -76,8 +78,8 @@ class ConstantSymbolTable[Key, Symbol, Entry](using Finite[Key], Join[Entry]) ex
     private val snapshot = tables
     private val snapDirtyTables = dirtyTables
     dirtyTables = Set()
-    private var fTables: Tables[Key, Symbol, Entry] = _
-    private var fDirty: Set[Key] = _
+    private var fTables: Tables[Key, Symbol, Entry] = uninitialized
+    private var fDirty: Set[Key] = uninitialized
 
     override def inbetween(fFailed: Boolean): Unit =
       fTables = tables

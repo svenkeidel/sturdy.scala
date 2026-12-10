@@ -128,18 +128,18 @@ given TaintUnsignedOrderingOps[A,B] (using ops: UnsignedOrderingOps[A,B]): Unsig
   override def ltUnsigned(v1: TaintProduct[A], v2: TaintProduct[A]): TaintProduct[B] = v1.binary(ops.ltUnsigned, v2)
   override def leUnsigned(v1: TaintProduct[A], v2: TaintProduct[A]): TaintProduct[B] = v1.binary(ops.leUnsigned, v2)
 
-given TaintConvert[From, To, VFrom, VTo, Config <: ConvertConfig[_]](using conv: Convert[From, To, VFrom, VTo, Config]):
+given TaintConvert[From, To, VFrom, VTo, Config <: ConvertConfig[?]](using conv: Convert[From, To, VFrom, VTo, Config]):
   Convert[From, To, TaintProduct[VFrom], TaintProduct[VTo], Config] with
   override def apply(from: TaintProduct[VFrom], conf: Config): TaintProduct[VTo] =
     from.unary(x => conv(x, conf))
 
-given TaintPointwiseConvert[From, To, VFrom, VToElem, Config <: ConvertConfig[_]](using conv: Convert[From, To, VFrom, Seq[VToElem], Config]):
+given TaintPointwiseConvert[From, To, VFrom, VToElem, Config <: ConvertConfig[?]](using conv: Convert[From, To, VFrom, Seq[VToElem], Config]):
   Convert[From, To, TaintProduct[VFrom], Seq[TaintProduct[VToElem]], Config] with
   override def apply(from: TaintProduct[VFrom], conf: Config): Seq[TaintProduct[VToElem]] =
     val converted = conv(from.value, conf)
     converted.map(from.copyTaint(_))
 
-given TaintCoPointwiseConvert[From, To, VFromElem, VTo, Config <: ConvertConfig[_]](using conv: Convert[From, To, Seq[VFromElem], VTo, Config]):
+given TaintCoPointwiseConvert[From, To, VFromElem, VTo, Config <: ConvertConfig[?]](using conv: Convert[From, To, Seq[VFromElem], VTo, Config]):
   Convert[From, To, Seq[TaintProduct[VFromElem]], TaintProduct[VTo], Config] with
   override def apply(from: Seq[TaintProduct[VFromElem]], conf: Config): TaintProduct[VTo] =
     var taint = if (from.isEmpty) Untainted else from.head.taint

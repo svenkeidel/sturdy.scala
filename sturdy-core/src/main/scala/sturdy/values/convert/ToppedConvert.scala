@@ -9,7 +9,7 @@ import scala.util.boundary, boundary.break
 
 import java.nio.ByteOrder
 
-given ToppedConvert[From, To, VFrom, VTo, Config <: ConvertConfig[_]]
+given ToppedConvert[From, To, VFrom, VTo, Config <: ConvertConfig[?]]
   (using c: Convert[From, To, VFrom, VTo, Config])
   (using EffectStack, Failure)
   : Convert[From, To, Topped[VFrom], Topped[VTo], Config] with
@@ -19,7 +19,7 @@ given ToppedConvert[From, To, VFrom, VTo, Config <: ConvertConfig[_]]
       case Topped.Top => safeConversion(conf, Topped.Top)
       case Topped.Actual(v) => Topped.Actual(c(v, conf))
 
-given ToppedConvertSeq[From, To, VFromElem, VTo, Conf <: ConvertConfig[_]]
+given ToppedConvertSeq[From, To, VFromElem, VTo, Conf <: ConvertConfig[?]]
   (using c: Convert[From, To, Seq[VFromElem], VTo, Conf])
   (using EffectStack, Failure)
   : Convert[From, To, Seq[Topped[VFromElem]], Topped[VTo], Conf] with
@@ -32,7 +32,7 @@ given ToppedConvertSeq[From, To, VFromElem, VTo, Conf <: ConvertConfig[_]]
     Topped.Actual(c(elems, conf))
 
 
-given ToppedConvertToBytes[From, To, VFrom, B, Conf <: ConvertConfig[_]]
+given ToppedConvertToBytes[From, To, VFrom, B, Conf <: ConvertConfig[?]]
   (using c: Convert[From, To, VFrom, Seq[B], config.BytesSize && Conf])
   (using EffectStack, Failure)
   : Convert[From, To, Topped[VFrom], Seq[Topped[B]], config.BytesSize && Conf] with

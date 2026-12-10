@@ -1,5 +1,7 @@
 package sturdy.effect.operandstack
 
+import scala.compiletime.uninitialized
+
 import sturdy.data.{CombineEquiList, JOptionC, NoJoin, unit}
 import sturdy.effect.Concrete
 import sturdy.values.*
@@ -102,7 +104,7 @@ class JoinableDecidableOperandStack[V](using Join[V], Widen[V]) extends Decidabl
   override def makeComputationJoiner[A]: Option[ComputationJoiner[A]] = Some(new OperandStackJoiner[A])
   private class OperandStackJoiner[A] extends ComputationJoiner[A] {
     private val snapshot = stack
-    private var fStack: List[V] = _
+    private var fStack: List[V] = uninitialized
 
     override def inbetween(fFailed: Boolean): Unit =
       fStack = stack

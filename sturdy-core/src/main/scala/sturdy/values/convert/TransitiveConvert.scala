@@ -1,6 +1,6 @@
 package sturdy.values.convert
 
-final class TransitiveConvert[From, Via, To, VFrom, VVia, VTo, Config1 <: ConvertConfig[_], Config2 <: ConvertConfig[_]]
+final class TransitiveConvert[From, Via, To, VFrom, VVia, VTo, Config1 <: ConvertConfig[?], Config2 <: ConvertConfig[?]]
   (using convert1: Convert[From, Via, VFrom, VVia, Config1], convert2: Convert[Via, To, VVia, VTo, Config2])
   extends Convert[From, To, VFrom, VTo, Config1 && Config2]:
 

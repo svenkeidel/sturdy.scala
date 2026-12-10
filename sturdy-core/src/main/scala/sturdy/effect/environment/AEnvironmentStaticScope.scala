@@ -17,7 +17,7 @@ trait AEnvironmentStaticScope[Var, V] extends ConcreteEnvironment[Var, V], Effec
   def environmentIsSound[VC](c: ConcreteEnvironment[Var, VC])(using vSoundness: Soundness[VC, V]): IsSound = boundary:
     if (c.getEnv.keySet != env.keySet) {
       val different = (c.getEnv.keySet -- env.keySet) ++ (env.keySet -- c.getEnv.keySet)
-      IsSound.NotSound(s"${classOf[AEnvironmentStaticScope[_, _]].getName}: Expected identical keys but environments differ for $different in $env")
+      IsSound.NotSound(s"${classOf[AEnvironmentStaticScope[?, ?]].getName}: Expected identical keys but environments differ for $different in $env")
     } else {
       c.getEnv.foreachEntry { case (x, v) =>
         val subSound = vSoundness.isSound(v, env(x))

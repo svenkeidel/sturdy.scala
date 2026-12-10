@@ -287,7 +287,7 @@ given ConcreteSIMDOps[V]
       val lane1 = extractLanes(v1, codecShort)
       val lane2 = extractLanes(v2, codecShort)
       val products = lane1.zip(lane2).map { case (a, b) => a.toInt * b.toInt }
-      val summed = products.grouped(2).map(_.sum).toArray
+      val summed = products.grouped(2).map(_.sum).toSeq
       val codecInt = summon[LaneCodec[Int]]
       encodeLanes(summed, codecInt)
     case _ => f.fail(UnsupportedConfiguration, s"SIMD operation DotS does not support shape: $shape")
@@ -374,6 +374,7 @@ given ConcreteSIMDOps[V]
     case (s: Short, sh) => (((s & 0xFFFF) << sh) & 0xFFFF).toShort
     case (i: Int, sh) => i << sh
     case (l: Long, sh) => l << sh
+    case (v, _) => throw IllegalArgumentException(s"Unsupported SIMD lane value: $v")
   }
 
   val shiftRightUnsignedOp: (Any, Int) => Any = {
@@ -381,6 +382,7 @@ given ConcreteSIMDOps[V]
     case (s: Short, sh) => ((s & 0xFFFF) >>> sh).toShort
     case (i: Int, sh) => i >>> sh
     case (l: Long, sh) => l >>> sh
+    case (v, _) => throw IllegalArgumentException(s"Unsupported SIMD lane value: $v")
   }
 
   val shiftRightSignedOp: (Any, Int) => Any = {
@@ -388,6 +390,7 @@ given ConcreteSIMDOps[V]
     case (s: Short, sh) => (s >> sh).toShort
     case (i: Int, sh) => i >> sh
     case (l: Long, sh) => l >> sh
+    case (v, _) => throw IllegalArgumentException(s"Unsupported SIMD lane value: $v")
   }
 
   // Conversion operations

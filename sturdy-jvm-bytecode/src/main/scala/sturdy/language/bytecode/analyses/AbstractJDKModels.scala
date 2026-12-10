@@ -741,7 +741,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   def xmlParserMethod(declaringClass: ClassType, name: String, descriptor: MethodDescriptor): Option[Method] =
     if !xmlParserTypes.exists(isSubtype(declaringClass, _)) || !(registrations + "setProperty" + "parse").contains(name) then None
     else project.classFile(declaringClass).flatMap: cf =>
-      (project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project).flatMap(_.findMethod(name, descriptor)) ++
+      (project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(using project).flatMap(_.findMethod(name, descriptor)) ++
         declaredMethod(cf, StaticMethodDeclaration(declaringClass, name, descriptor)).iterator).nextOption()
     .filter(isXmlParser)
 

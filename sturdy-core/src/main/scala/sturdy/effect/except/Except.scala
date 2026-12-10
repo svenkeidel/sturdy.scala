@@ -6,7 +6,7 @@ import sturdy.effect.{Effect, EffectStack, SturdyException}
 import sturdy.values.exceptions.Exceptional
 
 /** Effect [[Except]] causes and handles exceptions */
-trait Except[Exc, E, J[_] <: MayJoin[_]] extends Effect, ObservableExcept[Exc]:
+trait Except[Exc, E, J[_] <: MayJoin[?]] extends Effect, ObservableExcept[Exc]:
   val exceptional: Exceptional[Exc, E, J]
 
   @throws[SturdyException]

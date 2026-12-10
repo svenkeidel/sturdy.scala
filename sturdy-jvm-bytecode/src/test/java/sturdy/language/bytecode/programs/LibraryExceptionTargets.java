@@ -93,6 +93,8 @@ public class LibraryExceptionTargets {
     public static int translateEscapesUnknownReceiver() {
         try { ("\\" + unknownString()).translateEscapes(); return 0; } catch (IllegalArgumentException e) { return 1; }
     }
+    // tests the deprecated Runtime.exec(String) on purpose
+    @SuppressWarnings("deprecation")
     public static int execEmptyPrecise() throws Exception {
         try { Runtime.getRuntime().exec(""); return 0; } catch (IllegalArgumentException e) { return 1; }
     }

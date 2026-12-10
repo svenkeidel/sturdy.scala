@@ -153,13 +153,14 @@ case class RecencyClosure[Context: Ordering, Virt <: AbstractAddr[VirtualAddress
   override def joinClosingOver[Codom](using Join[Codom]): Join[(Codom, State)] = combine[Codom,Widening.No](recencyStore.joinClosingOver(using effect.joinClosingOver))
   override def widenClosingOver[Codom](using Widen[Codom]): Widen[(Codom, State)] = combine[Codom,Widening.Yes](recencyStore.widenClosingOver(using effect.widenClosingOver))
   override def stackWiden: StackWidening[State] = (stack: List[State], call: State) =>
-    recencyStore.widenClosingOver[List[effect.State]](using { case (es, List(call)) =>
-      effect.stackWiden(es,call).map(List(_))
-    })(
+    // the second list is always the singleton list of the effect state of `call`
+    recencyStore.widenClosingOver[List[effect.State]](using (es, calls) =>
+      effect.stackWiden(es, calls.head).map(List(_))
+    )(
       (stack.map(_.effectState), stack.head.recencyStoreState.asInstanceOf[recencyStore.State]),
       (List(call.effectState), call.recencyStoreState.asInstanceOf[recencyStore.State])
-    ).map { case (List(joinedEffectState), joinedRecencyStoreState) =>
-      RecencyClosureState(recencyStore, joinedRecencyStoreState, joinedEffectState)
+    ).map { (joinedEffectStates, joinedRecencyStoreState) =>
+      RecencyClosureState(recencyStore, joinedRecencyStoreState, joinedEffectStates.head)
     }
 
   def combine[Codom, W <: Widening](combineAll: Combine[((Codom, effect.State), recencyStore.State), W]): Combine[(Codom,State), W] =

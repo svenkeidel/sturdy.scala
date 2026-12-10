@@ -2,7 +2,7 @@ package sturdy.values.arrays
 
 import sturdy.data.{JOption, MayJoin}
 
-class LiftedArrayOps[AID, Idx, V, AV, AType, Context, J[_] <: MayJoin[_], UAV, UIdx]
+class LiftedArrayOps[AID, Idx, V, AV, AType, Context, J[_] <: MayJoin[?], UAV, UIdx]
   (extractA: AV => UAV, injectA: UAV => AV, extractIdx: Idx => UIdx, injectIdx: UIdx => Idx)
   (using ops: ArrayOps[AID, UIdx, V, UAV, AType, Context, J]) extends ArrayOps[AID, Idx, V, AV, AType, Context, J]:
   override def makeArray(ctx: Context)(aid: AID, defaultValue: => V, arrayType: AType, arraySize: Idx): AV = injectA(ops.makeArray(ctx)(aid, defaultValue, arrayType, extractIdx(arraySize)))

@@ -56,6 +56,7 @@ lazy val sturdy_core = (project in file("sturdy-core"))
       "org.scalatestplus" %% "scalacheck-1-17" % "3.2.17.0" % "test"
     ),
     assembly / assemblyJarName := "sturdy-core.jar",
+    scalacOptions ++= Seq("-deprecation", "-feature"),
     publishM2Overwrite
   )
 
@@ -229,7 +230,7 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
       // OPAL depends on the Scala 2.13 version of scalacheck, which conflicts with the one of the tests
       ExclusionRule("org.scalacheck", "scalacheck_2.13")
     ),
-    scalacOptions += "-deprecation",
+    scalacOptions ++= Seq("-deprecation", "-feature"),
     ivyConfigurations += AsmTools,
     libraryDependencies += "org.openjdk.asmtools" % "asmtools-core" % "7.0.b10-ea" % AsmTools,
     // the .jasm files in src/test/jasm (methods with instructions that javac does not emit) are assembled with asmtools

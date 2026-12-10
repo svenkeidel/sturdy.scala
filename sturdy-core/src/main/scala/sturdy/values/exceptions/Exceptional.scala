@@ -6,7 +6,7 @@ import sturdy.data.MayJoin
  * Private interface used by `Except` to convert between an exception type `Exc` known by the generic interpreter
  * and an analysis-specific exception type `ExcV`.
  */
-trait Exceptional[Exc, ExcV, J[_] <: MayJoin[_]]:
+trait Exceptional[Exc, ExcV, J[_] <: MayJoin[?]]:
 
   /**
    * Called when exception is thrown.

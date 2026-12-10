@@ -27,7 +27,7 @@ class ConvertTest
     To,
     VFrom,
     VTo,
-    Config <: ConvertConfig[_]: AllConfigs
+    Config <: ConvertConfig[?]: AllConfigs
   ]
   (
     specials: Seq[From],

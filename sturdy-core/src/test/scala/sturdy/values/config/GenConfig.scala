@@ -3,11 +3,11 @@ package sturdy.values.config
 import org.scalacheck.{Arbitrary, Gen}
 import sturdy.values.convert.{*,given}
 
-trait AllConfigs[C <: ConvertConfig[_]]:
+trait AllConfigs[C <: ConvertConfig[?]]:
   def allConfigs: Seq[C]
 
 object AllConfigs:
-  def apply[C <: ConvertConfig[_]: AllConfigs]: Seq[C] =
+  def apply[C <: ConvertConfig[?]: AllConfigs]: Seq[C] =
     summon[AllConfigs[C]].allConfigs
 
 given AllConfigsOverflow: AllConfigs[Overflow] with
@@ -24,7 +24,7 @@ given AllConfigsByteSize: AllConfigs[BytesSize] with
 given AllConfigsNilCC: AllConfigs[NilCC.type] with
   override def allConfigs: Seq[NilCC.type] = List(NilCC)
 
-given AllConfigsAnd[A <: ConvertConfig[_],B <: ConvertConfig[_]](using allConfigsA: AllConfigs[A], allConfigsB: AllConfigs[B]): AllConfigs[&&[A,B]] with
+given AllConfigsAnd[A <: ConvertConfig[?],B <: ConvertConfig[?]](using allConfigsA: AllConfigs[A], allConfigsB: AllConfigs[B]): AllConfigs[&&[A,B]] with
   override def allConfigs: Seq[&&[A,B]] =
     for((a:A) <- allConfigsA.allConfigs;
         (b:B) <- allConfigsB.allConfigs)

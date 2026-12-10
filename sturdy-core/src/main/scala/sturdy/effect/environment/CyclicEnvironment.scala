@@ -10,5 +10,5 @@ enum Box[V]:
     case Eager(v) => v
     case Lazy(v) => v()
 
-trait CyclicEnvironment[Var, V, J[_] <: MayJoin[_]] extends Environment[Var, V, J]:
+trait CyclicEnvironment[Var, V, J[_] <: MayJoin[?]] extends Environment[Var, V, J]:
   def bindLazy(x: Var, v: => V): Unit

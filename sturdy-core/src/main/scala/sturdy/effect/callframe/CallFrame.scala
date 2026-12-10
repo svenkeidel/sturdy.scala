@@ -7,7 +7,7 @@ import sturdy.effect.Effect
 /** [[CallFrame]] contains local variables valid within a function call.
  * The variables may be mutable or immutable.
  */
-trait CallFrame[Data, Var, V, Site, J[_] <: MayJoin[_]] extends Effect:
+trait CallFrame[Data, Var, V, Site, J[_] <: MayJoin[?]] extends Effect:
   def data: Data
   def getLocal(x: Int): JOption[J, V]
   def getLocalByName(x: Var): JOption[J, V]
@@ -18,7 +18,7 @@ trait CallFrame[Data, Var, V, Site, J[_] <: MayJoin[_]] extends Effect:
   final def getLocalByNameOrElse(x: Var, default:  => V)(using J[V]): V =
     getLocalByName(x).getOrElse(default)
 
-trait MutableCallFrame[Data, Var, V, Site, J[_] <: MayJoin[_]] extends CallFrame[Data, Var, V, Site, J]:
+trait MutableCallFrame[Data, Var, V, Site, J[_] <: MayJoin[?]] extends CallFrame[Data, Var, V, Site, J]:
   def setLocal(x: Int, v: V): JOption[J, Unit]
   def setLocalByName(x: Var, v: V): JOption[J, Unit]
 

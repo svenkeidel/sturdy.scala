@@ -1,5 +1,7 @@
 package sturdy.effect.callframe
 
+import scala.compiletime.uninitialized
+
 import sturdy.{IsSound, Soundness, data, seqIsSound}
 import sturdy.data.MayJoin.NoJoin
 import sturdy.data.{CombineTuple2, JOption, JOptionC, MayJoin, noJoin}
@@ -8,15 +10,15 @@ import sturdy.values.{Join, Widen}
 import scala.collection.immutable.BitSet
 
 class SplitCallFrame[Data, Var, V, Site]
-    (val base: DecidableCallFrame[Data, Var, V, Site] with MutableCallFrame[Data, Var, V, Site, NoJoin],
-     val special: DecidableCallFrame[Data, Var, V, Site] with MutableCallFrame[Data, Var, V, Site, NoJoin],
+    (val base: DecidableCallFrame[Data, Var, V, Site] & MutableCallFrame[Data, Var, V, Site, NoJoin],
+     val special: DecidableCallFrame[Data, Var, V, Site] & MutableCallFrame[Data, Var, V, Site, NoJoin],
      useSpecial : (Var, V, Site) => Boolean
     ) extends DecidableCallFrame[Data, Var, V, Site] with MutableCallFrame[Data, Var, V, Site, NoJoin]:
 
   protected var delegatedToSpecial: BitSet = BitSet.empty
   protected var names: Map[Var, Int] = Map.empty
   protected var namesRev: Vector[Var] = Vector.empty
-  protected var _callSite: Site = _
+  protected var _callSite: Site = uninitialized
 
   override def data: Data = base.data
   def getFrameNames: Map[Var, Int] = names

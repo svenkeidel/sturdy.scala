@@ -9,7 +9,7 @@ trait AbstractAddr[+Addr]:
   def reduce[A](f: Addr => A)(using Join[A]): A
   def iterator: Iterator[Addr]
 
-given abstractAddrEqOps[AA <: AbstractAddr[_]]: EqOps[AA, Topped[Boolean]] with
+given abstractAddrEqOps[AA <: AbstractAddr[?]]: EqOps[AA, Topped[Boolean]] with
   override def equ(v1: AA, v2: AA): Topped[Boolean] =
     if (v1.isEmpty && v2.isEmpty)
       Topped.Actual(true)

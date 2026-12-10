@@ -7,7 +7,7 @@ import sturdy.values.MaybeChanged
 import sturdy.values.Powerset
 import sturdy.values.Widening
 
-trait JOption[J[_] <: MayJoin[_], A]:
+trait JOption[J[_] <: MayJoin[?], A]:
   def option[B](default: => B)(f: A => B): J[B] ?=> B
   inline final def getOrElse(default: => A): J[A] ?=> A =
     option(default)(identity)
@@ -19,7 +19,7 @@ trait JOption[J[_] <: MayJoin[_], A]:
   def flatMap[B](f: A => JOption[J, B]): JOption[J, B]
   def toOption: Option[A]
 
-case class SomeJOption[J[_] <: MayJoin[_], A](a: A) extends JOption[J, A]:
+case class SomeJOption[J[_] <: MayJoin[?], A](a: A) extends JOption[J, A]:
   override def option[B](default: => B)(f: A => B): J[B] ?=> B = f(a)
   override def map[B](f: A => B): JOption[J, B] = SomeJOption(f(a))
   override def flatMap[B](f: A => JOption[J, B]): JOption[J, B] = f(a)

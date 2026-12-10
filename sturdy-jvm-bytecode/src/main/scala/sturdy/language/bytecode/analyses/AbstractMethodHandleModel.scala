@@ -629,7 +629,7 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
           case HandleMode.Special(caller) =>
             // the method of the superclass of the caller that overrides the resolved method (invokespecial)
             val selected = project.classFile(caller).flatMap(_.superclassType).iterator
-              .flatMap(c => project.classHierarchy.allSuperclassesIterator(c, true)(project))
+              .flatMap(c => project.classHierarchy.allSuperclassesIterator(c, true)(using project))
               .flatMap(_.findMethod(m.name, m.descriptor)).find(!_.isAbstract).getOrElse(m)
             nonNull(args.head)(recv => interp.invoke(selected, recv +: fitArgs(args.tail, m.parameterTypes)))
       case HandleKind.GetField(f) =>
@@ -1023,6 +1023,7 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
             val r = ref(value)
             alternatives(Seq(() => topOf(bt), () => throwClass(CCE)) ++ Option.when(r.mayBeNull)(() => npe))
           case rt: ReferenceType => convert(value, ClassType.Object, rt)
+          case VoidType | CTIntType => throw IllegalArgumentException(s"No constant of type $t")
         adapted(HandleKind.Constant, Some(descriptor(Seq(), t)))("$value" -> v))
   override def methodHandlesZero(tpe: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(typeArg(tpe)(t => adapted(HandleKind.Zero, Some(descriptor(Seq(), t)))()))

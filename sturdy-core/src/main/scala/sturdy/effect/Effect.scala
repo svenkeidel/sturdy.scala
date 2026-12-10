@@ -1,5 +1,7 @@
 package sturdy.effect
 
+import scala.compiletime.uninitialized
+
 import sturdy.data.CombineUnit
 import sturdy.values.{Changed, Join, StackWidening, Widen}
 
@@ -65,7 +67,7 @@ trait Effect:
    */
   def makeComputationJoiner[A]: Option[ComputationJoiner[A]] = Some(new ComputationJoiner[A]:
     private val original = getState
-    private var afterFirst: State = _
+    private var afterFirst: State = uninitialized
 
     override def inbetween(fFailed: Boolean): Unit =
       afterFirst = getState
