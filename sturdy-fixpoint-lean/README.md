@@ -272,7 +272,7 @@ before the reuse. A round that is not dirty read only the values at its end, whi
 ### Motivation
 
 The constant analysis of `sturdy-jvm-bytecode` spends most of its time joining and hashing stores (see
-`sturdy-jvm-bytecode/REAL_PROGRAMS.md`, "Running time of the constant analysis"): the in-state of every fixpoint
+`sturdy-jvm-bytecode/JAVA_ANALYSIS.md`, "Running time of the constant analysis"): the in-state of every fixpoint
 node, the states of all pending jumps and exceptions, and the states of all alternative computations contain the
 whole heap, and a method is analyzed again for every heap in which it is called. The heap of the analysis only grows
 (all heap updates are weak). The idea is to take the heap out of the cached state: one global heap that only grows,
@@ -362,5 +362,5 @@ final heap must not write anything new: otherwise reads that happened earlier in
 
 The heap becomes flow-insensitive: a read sees all values written anywhere in the program, also later. Since all heap
 updates of the analysis are weak and the fields of new objects are joined with their default values, the loss is
-limited to reads that precede writes (e.g., `++count` on a new object). See `sturdy-jvm-bytecode/REAL_PROGRAMS.md`
+limited to reads that precede writes (e.g., `++count` on a new object). See `sturdy-jvm-bytecode/JAVA_ANALYSIS.md`
 for the evaluation.

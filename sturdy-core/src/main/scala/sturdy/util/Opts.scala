@@ -1,12 +1,12 @@
 package sturdy.util
 
 // Switches for the performance changes of the fixpoint algorithm and the constant analysis of JVM bytecode (see
-// sturdy-jvm-bytecode/REAL_PROGRAMS.md, "Running time with the global heap"). They are read once from the environment
+// sturdy-jvm-bytecode/JAVA_ANALYSIS.md, "Running time with the global heap"). They are read once from the environment
 // variable STURDY_OPTS (or the system property sturdy.opts): a comma-separated list of numbers and ranges, e.g.
 // "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 7, 8, 11 and 13 are enabled; an empty value
 // (STURDY_OPTS=) disables all of them. Changes 4 and 5 are proven sound in sturdy-fixpoint-lean (Iteration.lean,
 // Rounds.lean); changes 6 and 7 are not covered by the proofs (see the README there). Change 6 was unsound until the
-// join of the class initialization state was fixed (see REAL_PROGRAMS.md, "Opts 6 after the fix of the class
+// join of the class initialization state was fixed (see JAVA_ANALYSIS.md, "Opts 6 after the fix of the class
 // initialization join").
 // The former changes 1-3 are always enabled and no longer switches (numbers 1-3 are ignored): joins keep the
 // identity of unchanged values, abstract objects and references cache their hash codes, and the joins of the pending

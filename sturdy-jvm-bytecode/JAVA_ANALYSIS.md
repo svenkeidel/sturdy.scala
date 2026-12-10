@@ -963,7 +963,7 @@ parallel, not on 6. The violation of the operand stack height in Tp2 is not rela
 with 4,5 and with 4,5,6). 6 is therefore no longer known to be unsound; it is not covered by the Lean proofs.
 
 1-5,7 was therefore made the default (`sturdy.util.Opts.default`); since then, change 8 (restart frames, see
-`QUALITAS_CALLGRAPHS.md`) is also enabled by default, so the default is now 1-5,7,8. Changes 1-3 are
+`QUALITAS.md`) is also enabled by default, so the default is now 1-5,7,8. Changes 1-3 are
 now always enabled and no longer switches, so the default switches are 4,5,7,8. Changes 4 and 5 are proven sound in
 `sturdy-fixpoint-lean` (`Iteration.lean`: per-frame stability and the reads recorded with the cache entries;
 `Rounds.lean`: keeping the entries whose reads did not change across rounds). Change 7 is not covered by the proofs:

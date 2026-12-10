@@ -89,7 +89,7 @@ start with a cache of such entries (`start`).
   an entry depends (`OutCacheEntry.dep`), and the height of a popped frame only for one level (`resolveDep`, `-1`
   otherwise), and invalidates entries along `dependencies` when a frame iterates (`invalidateCache`). This does not
   meet the condition after a restart: entries that depend on the restarted frame, but whose lowest dependency is
-  unknown, stay readable (the false negatives of `topmost` with restarts in javacc, see `QUALITAS_CALLGRAPHS.md`).
+  unknown, stay readable (the false negatives of `topmost` with restarts in javacc, see `QUALITAS.md`).
 * The dependencies are sets of calls; `StackedStates` only keeps the lowest stack height on which a frame depends
   (`frameDeps`), which decides the same rule: a frame depends on no call below it iff the lowest height is its own.
 * Entries are marked stable whenever the stability rule allows it; the Scala `Topmost` only marks entries of the
