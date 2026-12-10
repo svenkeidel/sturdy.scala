@@ -1,5 +1,7 @@
 package sturdy.effect.symboltable
 
+import scala.compiletime.uninitialized
+
 import sturdy.data.{*, given}
 import sturdy.effect.Effect
 import sturdy.values.*
@@ -52,8 +54,8 @@ class UpperBoundSymbolTable[Key, Symbol, Entry](using Join[Entry], Widen[Entry],
   override def makeComputationJoiner[A]: Option[ComputationJoiner[A]] = Some(new UpperBoundSymbolTableJoiner[A])
   private class UpperBoundSymbolTableJoiner[A] extends ComputationJoiner[A] {
     private val snapshot = tables
-    private var fTables: Map[Key, Option[Entry]] = _
-    private var fDirty: Set[Key] = _
+    private var fTables: Map[Key, Option[Entry]] = uninitialized
+    private var fDirty: Set[Key] = uninitialized
 
     override def inbetween(fFailed: Boolean): Unit =
       fTables = tables

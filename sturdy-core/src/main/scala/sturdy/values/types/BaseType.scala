@@ -52,7 +52,7 @@ given BaseTypeBooleanOps: BooleanOps[BaseType[Boolean]] with
   override def not(v: BaseType[Boolean]): BaseType[Boolean] = BaseType[Boolean]
   override def or(v1: BaseType[Boolean], v2: BaseType[Boolean]): BaseType[Boolean] = BaseType[Boolean]
 
-given BaseTypeConvert[B1: ClassTag, B2: ClassTag, Config <: ConvertConfig[_]](using Failure, EffectStack): Convert[B1, B2, BaseType[B1], BaseType[B2], Config] with
+given BaseTypeConvert[B1: ClassTag, B2: ClassTag, Config <: ConvertConfig[?]](using Failure, EffectStack): Convert[B1, B2, BaseType[B1], BaseType[B2], Config] with
   override def apply(from: BaseType[B1], conf: Config): BaseType[B2] =
     joinWithFailure(BaseType[B2])(Failure(ConversionFailure, s"Potential conversion failure from $from to ${BaseType[B2]}"))
 

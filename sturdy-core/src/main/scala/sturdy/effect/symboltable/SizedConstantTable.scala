@@ -1,5 +1,7 @@
 package sturdy.effect.symboltable
 
+import scala.compiletime.uninitialized
+
 import sturdy.data.{*, given}
 import sturdy.effect.{ComputationJoiner, Effect, EffectStack, TrySturdy}
 import sturdy.values.{*, given}
@@ -125,8 +127,8 @@ class SizedConstantTable[Key, Entry](using Finite[Key], Join[Entry], EffectStack
     private val snapshot = tables
     private val snapDirtyTables = dirtyTables
     dirtyTables = Set()
-    private var fTables: Tables[Key, Entry] = _
-    private var fDirty: Set[Key] = _
+    private var fTables: Tables[Key, Entry] = uninitialized
+    private var fDirty: Set[Key] = uninitialized
 
     override def inbetween(fFailed: Boolean): Unit =
       fTables = tables

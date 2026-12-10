@@ -17,7 +17,7 @@ import scala.annotation.tailrec
 // see https://docs.oracle.com/javase/specs/jvms/se24/html/jvms-5.html#jvms-5.4
 
 // 5.4.3.1 class and interface resolution
-def resolveClass[Value, ExcV, J[_] <: MayJoin[_]](c: ReferenceType, d: ClassType)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): ClassType =
+def resolveClass[Value, ExcV, J[_] <: MayJoin[?]](c: ReferenceType, d: ClassType)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): ClassType =
   val resC = c match
     case classType: ClassType =>
       classType
@@ -32,7 +32,7 @@ def resolveClass[Value, ExcV, J[_] <: MayJoin[_]](c: ReferenceType, d: ClassType
   resC
 
 @tailrec
-def resolveField[Value, ExcV, J[_] <: MayJoin[_]](d: ClassType, ident: FieldIdent)(using project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Field =
+def resolveField[Value, ExcV, J[_] <: MayJoin[?]](d: ClassType, ident: FieldIdent)(using project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Field =
   val c = project.classFile(ident.declaringClass).getOrElse:
     throwClass(ClassTypeValues.NoClassDefFoundError)
   var candidate: Option[Field] = None
@@ -50,7 +50,7 @@ def resolveField[Value, ExcV, J[_] <: MayJoin[_]](d: ClassType, ident: FieldIden
       resolveField(d, FieldIdent(c.superclassType.get, ident.name, ident.fieldType))
 
 // attempt to resolve a static method reference consisting of a static callee, a name, and a descriptor
-def resolveMethod[Value, ExcV, J[_] <: MayJoin[_]](caller: ClassType, calleeStatic: ClassType, name: String, descriptor: MethodDescriptor)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Method =
+def resolveMethod[Value, ExcV, J[_] <: MayJoin[?]](caller: ClassType, calleeStatic: ClassType, name: String, descriptor: MethodDescriptor)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Method =
   if hierarchy.isInterface(calleeStatic).isYesOrUnknown then
     throwClass(ClassTypeValues.IncompatibleClassChangeError)
   val resolved = project.resolveMethodReference(calleeStatic, name, descriptor).getOrElse:
@@ -62,7 +62,7 @@ def resolveMethod[Value, ExcV, J[_] <: MayJoin[_]](caller: ClassType, calleeStat
     throwClass(ClassTypeValues.IllegalAccessError)
 
 // attempt to resolve a static method reference consisting of a static callee, a name, and a descriptor
-def resolveInterfaceMethod[Value, ExcV, J[_] <: MayJoin[_]](caller: ClassType, calleeStatic: ClassType, name: String, descriptor: MethodDescriptor)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Method =
+def resolveInterfaceMethod[Value, ExcV, J[_] <: MayJoin[?]](caller: ClassType, calleeStatic: ClassType, name: String, descriptor: MethodDescriptor)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Method =
   if hierarchy.isInterface(calleeStatic).isNoOrUnknown then
     throwClass(ClassTypeValues.IncompatibleClassChangeError)
   val resolved = project.resolveInterfaceMethodReference(calleeStatic, name, descriptor).getOrElse:
@@ -78,7 +78,7 @@ def canOverride(mc: Method, ma: Method): Boolean =
     Method.canDirectlyOverride(mc.classFile.thisType.packageName, ma.visibilityModifier, ma.classFile.thisType.packageName)
 
 // method selection algorithm for invokeinterface and invokevirtual
-def selectMethod[Value, ExcV, J[_] <: MayJoin[_]](dynamicType: ClassType, resolvedMethod: Method)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Method =
+def selectMethod[Value, ExcV, J[_] <: MayJoin[?]](dynamicType: ClassType, resolvedMethod: Method)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Method =
   // java 6 selection algorithm
   val dynCF = project.classFile(dynamicType).get
   dynCF.methods.find(m => resolvedMethod.isAccessibleBy(dynamicType, project.nests) && m.isNotStatic && m.name == resolvedMethod.name && m.descriptor == resolvedMethod.descriptor).getOrElse:
@@ -110,7 +110,7 @@ def selectMethod[Value, ExcV, J[_] <: MayJoin[_]](dynamicType: ClassType, resolv
   */
 
 // method selection algorithm for invokespecial
-def selectSpecial[Value, ExcV, J[_] <: MayJoin[_]](c: ClassType, resolvedMethod: Method)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Method =
+def selectSpecial[Value, ExcV, J[_] <: MayJoin[?]](c: ClassType, resolvedMethod: Method)(using hierarchy: ClassHierarchy, project: Project[URL], except: Except[JvmExcept[Value], ExcV, J], throwClass: ClassType => Nothing): Method =
   val cf = project.classFile(c).get
   val candidate = cf.methods.find: mth =>
     !mth.isStatic && mth.name == resolvedMethod.name && mth.descriptor == resolvedMethod.descriptor

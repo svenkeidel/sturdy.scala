@@ -12,13 +12,13 @@ given FiniteParameters[Var, V](using Finite[V]): Finite[Parameters[Var, V]] with
 def parameters[Dom, Var, V](getParams: Dom => Option[Map[Var, V]]) =
   new ParameterSensitivity[Dom, Var, V](getParams)
 
-def parametersFromEnv[Dom, Var, V, J[_] <: MayJoin[_]](getParams: Dom => Option[Iterable[Var]])(using env: Environment[Var, V, J])(using J[V]) =
+def parametersFromEnv[Dom, Var, V, J[_] <: MayJoin[?]](getParams: Dom => Option[Iterable[Var]])(using env: Environment[Var, V, J])(using J[V]) =
   new ParametersFromLookup[Dom, Var, V](
     getParams,
     p => env.lookup(p).get
   )
 
-def parametersFromStore[Dom, Addr, V, J[_] <: MayJoin[_]](getAddrs: Dom => Option[Iterable[Addr]])(using store: Store[Addr, V, J])(using J[V]) =
+def parametersFromStore[Dom, Addr, V, J[_] <: MayJoin[?]](getAddrs: Dom => Option[Iterable[Addr]])(using store: Store[Addr, V, J])(using J[V]) =
   new ParametersFromLookup[Dom, Addr, V](
     getAddrs,
     addr => store.read(addr).get

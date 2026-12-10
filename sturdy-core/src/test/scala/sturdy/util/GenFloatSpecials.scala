@@ -19,7 +19,7 @@ object GenFloatSpecials:
     }
     yield FloatSpecials(negInfinity = negInfinity, negZero = negZero, posInfinity = posInfinity, nan = nan)
 
-  given shrinkFloatSpecials: Shrink[FloatSpecials] = Shrink(
+  given shrinkFloatSpecials: Shrink[FloatSpecials] = Shrink.withLazyList(
     specials =>
       val stream: ArrayBuffer[FloatSpecials] = ArrayBuffer.empty
       if(specials.negInfinity)
@@ -30,5 +30,5 @@ object GenFloatSpecials:
         stream += specials.setPosInfinity(false)
       if(specials.nan)
         stream += specials.setNaN(false)
-      stream.toStream
+      stream.to(LazyList)
   )

@@ -4,6 +4,9 @@ import org.opalj.bi.ACC_STATIC
 import org.opalj.br.analyses.Project
 import org.opalj.br.instructions.*
 import org.opalj.br.*
+
+import scala.language.implicitConversions
+
 import sturdy.data.{JOption, JOptionC, MayJoin, NoJoin, noJoin}
 import sturdy.effect.allocation.Allocator
 import sturdy.effect.callframe.DecidableMutableCallFrame
@@ -84,7 +87,7 @@ given Finite[FixOut] with {}
 //   - decisions of an analysis (which effects are global, where basic blocks end, how values are refined, how library
 //     methods are modeled) are operations that the analysis implements, with defaults that describe the plain JVM
 //     semantics. They must not be made in the shared code, e.g., with a test of the analysis or of its options.
-trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoin[_]]:
+trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoin[?]]:
   val fixpoint: fix.Fixpoint[FixIn, FixOut]
   type Fixed = FixIn => FixOut
 
@@ -873,7 +876,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // all instance fields (including inherited ones) are initialized to their default values.
   def createObject(classType: ClassType)(using site: Site): V =
     val cf = getClassFile(classType)
-    val instanceFields = project.classHierarchy.allSuperclassesIterator(classType, true)(project).toSeq.distinct.flatMap(_.fields.filter(_.isNotStatic))
+    val instanceFields = project.classHierarchy.allSuperclassesIterator(classType, true)(using project).toSeq.distinct.flatMap(_.fields.filter(_.isNotStatic))
     objectOps.makeObject(objAlloc(site), cf, buildFieldSeq(instanceFields))
 
   // the object of type java.lang.Class that represents the given type.
@@ -1050,7 +1053,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       evalFix(currInst, mth, pc)
       // instructions without fall-through successor (goto, return, athrow, switch) always throw,
       // so we only reach this point for instructions that continue with the next instruction
-      pc = currInst.indexOfNextInstruction(pc)(body)
+      pc = currInst.indexOfNextInstruction(pc)(using body)
     throw IllegalStateException(s"fell off the end of the code of ${mth.toJava}")
 
   def defaultValue: FieldType => V =

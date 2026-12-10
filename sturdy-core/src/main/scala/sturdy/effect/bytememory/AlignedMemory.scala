@@ -121,7 +121,7 @@ final class AlignedMemory
         addressLimits.ifAddrLeSize(addr, sizeOps.sub(sizeOps.mul(numPages, pageSize), sizeOps.fromInt(byteSize))) {
 
           var store = store0
-          for (ctx <- memLocAllocator(ByteMemoryAllocationContext.Write, key, addr)) {
+          for (ctx <- memLocAllocator(ByteMemoryAllocationContext.Write, key, addr).iterator) {
             increment(ctx)
             val (knownStartAddr,knownSize) = memOps.computeStartAddrAndSize(ctx, addr, byteSize)
             val newRegion = MemoryRegion(
@@ -176,7 +176,7 @@ final class AlignedMemory
     var store = mem.store
     for((physAddr, region,_) <- memOps.matchRegion(srcAddr, byteAmount, alignment=0, mem)) {
       val destAddr = addressOffset.moveAddress(region.startAddr, srcOffset = srcAddr, dstOffset = dstAddr)
-      for (destCtx <- memLocAllocator(ByteMemoryAllocationContext.Copy, key, destAddr)) {
+      for (destCtx <- memLocAllocator(ByteMemoryAllocationContext.Copy, key, destAddr).iterator) {
         store = writeRegion(destCtx, region.copy (startAddr = destAddr), store)
       }
     }
@@ -197,7 +197,7 @@ final class AlignedMemory
 
         addressLimits.ifAddrLeSize(startAddr, sizeOps.sub(sizeOps.mul(numPages, pageSize), byteAmount)) {
           val (joinedValue, joinedElementByteSize) = values.map((value,elementByteSize) => (value, Topped.Actual(elementByteSize))).reduce(Join(_, _).get)
-          for (ctx <- memLocAllocator(ByteMemoryAllocationContext.Fill, key, startAddr)) {
+          for (ctx <- memLocAllocator(ByteMemoryAllocationContext.Fill, key, startAddr).iterator) {
             increment(ctx)
             val newRegion = MemoryRegion(
               startAddr = startAddr,
@@ -257,7 +257,7 @@ final class AlignedMemory
     val startAddr = addressLimits.addSizeToAddr(sizeOps.mul(numPages, pageSize), zeroAddr.getOrElse(throw IllegalStateException("No zero address saved.")))
 
     val (resultPages, returnValue) = addressLimits.ifSizeLeLimit(newNumPages, sizeOps.min(maxPages, pageLimit)) {
-      for (ctx <- memLocAllocator(ByteMemoryAllocationContext.Fill, key, startAddr)) {
+      for (ctx <- memLocAllocator(ByteMemoryAllocationContext.Fill, key, startAddr).iterator) {
         increment(ctx)
         val newRegion = MemoryRegion(
           startAddr = startAddr,

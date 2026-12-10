@@ -470,6 +470,8 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         // with Opts.perFrameStability, the new entry can be marked as stable
         case PopResult.Unstable(_, _) =>
           PopResult.Stable(if (sturdy.util.Opts.perFrameStability) outCache.get(stateFrame).getOrElse(StableMaker.empty) else StableMaker.empty)
+        // storeCorecurrentOutput never restarts
+        case r@PopResult.Restart(_) => r
       }
     } else {
       if (Fixpoint.DEBUG)

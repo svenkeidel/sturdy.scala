@@ -505,7 +505,7 @@ object PowVirtualAddress:
   def from[Context](virtualAddresses: IterableOnce[VirtualAddress[Context]]): PowVirtualAddress[Context] = {
     var addressTranslation: AddressTranslation[Context] = null
     var addrs: HashMap[Context, BitSet] = HashMap.empty
-    for(virt <- virtualAddresses) {
+    for(virt <- virtualAddresses.iterator) {
       addressTranslation = virt.addressTranslation
       addrs += virt.ctx -> (addrs.getOrElse(virt.ctx, BitSet.empty) + virt.n)
     }

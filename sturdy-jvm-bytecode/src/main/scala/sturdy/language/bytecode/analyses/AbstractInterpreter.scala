@@ -846,7 +846,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     private val modelFields: Set[(String, String)] =
       Seq("Boolean", "Byte", "Character", "Short", "Integer", "Long", "Float", "Double").map(c => (s"java/lang/$c", "value")).toSet ++
         Set(("java/lang/reflect/AccessibleObject", "override"),
-          ("java/lang/invoke/CallSite", "target"), ("java/lang/Class", "simpleName"), ("java/lang/reflect/Proxy", "h"))
+          ("java/lang/invoke/CallSite", "target"), ("java/lang/Class", "simpleName"), ("java/lang/reflect/Proxy", "h"),
+          // the name and the ordinal of enum constants (AbstractJDKModels.enumInit)
+          ("java/lang/Enum", "name"), ("java/lang/Enum", "ordinal"))
 
     //
     // Independently of the option, strings and the exceptions of library classes have no fields: the models describe
@@ -970,8 +972,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         models.writeLibraryFields(args)
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
           case None =>
+            unmodeledLibraryCall(site, mth)
             models.writeArrayArguments(mth, args)
-            Some(unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name)))
+            Some(unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
+              nonNull = LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)))
           case Some(summary) => Some(applySummary(mth, args, summary))
       else None
 
@@ -1007,7 +1011,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           val obj = args(param + offset).asRef.copy(maybeNull = false)
           if obj.objects.nonEmpty || obj.arrays.nonEmpty || obj.unknown then
             objectOps.invokeMethod(site, InvokeType.Virtual, mth.classFile)(StaticMethodDeclaration(declaringClass, name, descriptor), Value.ReferenceValue(obj), Seq())(invokeWrapper)
-      val result = summary.result.map(hostValue(_, mth.returnType)).getOrElse(topOf(mth.returnType))
+      val result = summary.result.map(hostValue(_, mth.returnType))
+        .getOrElse(libraryResultOf(mth.returnType, LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)))
       joinAll(
         Option.when(summary.returns)(() => result).toSeq ++
           summary.throws.map(exc => () => throwClass(site)(exc)) ++
@@ -1034,6 +1039,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // call of println on System.out): the static method is the method of the invoke instruction (used by call graphs)
     protected def unknownReceiverCall(site: Site, staticMethod: StaticMth): Unit = ()
 
+    // called for each call of a library or native method that has no model and no summary (see libraryModel)
+    protected def unmodeledLibraryCall(site: Site, mth: Method): Unit = ()
+
     // the summarized library method that a call of the static method on an unknown object resolves to
     // a method of an unknown object may add anything to the collections that it gets, and write the fields that
     // library classes declare in the objects of the program and the arrays that it gets (as in libraryModel)
@@ -1041,36 +1049,54 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       unknownReceiverCall(site, staticMethod)
       args.foreach(models.makeUnknown)
       models.writeLibraryFields(args)
-      val declaringClass = staticMethod.declaringClass match
-        case c: ClassType => c.fqn
-        case t => t.toJVMTypeName
+      val declaringClass = staticMethod.declaringClass.fqn
       models.writeArrayArguments(declaringClass, staticMethod.name, args)
       // the method may throw the exceptions that its declaration declares
       val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions) ++
         accessExceptions(staticMethod.declaringClass, staticMethod.name)
-      unknownResult(staticMethod.descriptor.returnType, declared)(using site)
+      // the method of the receiver may be one of the program, unless the class is final
+      val nonNull = project.classFile(staticMethod.declaringClass).exists(_.isFinal) &&
+        LibraryResults.neverNull(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor)
+      unknownResult(staticMethod.descriptor.returnType, declared, nonNull = nonNull)(using site)
+
+    // the value of the return type that a library method without a model returns. Since String is a final class, a
+    // method that is declared to return a String returns a string or null, whichever method of the receiver is called:
+    // a computed string that may be any string (it describes every string, see Site.ComputedString). nonNull: the
+    // method never returns null (LibraryResults). The values of the other types are unknown.
+    def libraryResultOf(returnType: Type, nonNull: Boolean = false): Value = returnType match
+      case ClassType.String =>
+        val s = computedString(StringPattern.Top)
+        if nonNull then s else Value.ReferenceValue(s.asRef.copy(maybeNull = true))
+      case _ => topOf(returnType)
 
     // the result of a library method that the analysis does not know: an unknown value of the return type, or one of
     // the exceptions that the method declares (e.g., IOException). The method may throw any subclass of a declared
     // exception (e.g., NoSuchFileException), so an exception that has subclasses may also be an unknown exception.
-    def unknownResult(returnType: Type, declared: Seq[ClassType], others: Seq[ClassType] = Seq())(using site: Site): Value =
+    def unknownResult(returnType: Type, declared: Seq[ClassType], others: Seq[ClassType] = Seq(), nonNull: Boolean = false)(using site: Site): Value =
       val exceptions = (declared ++ others).distinct
       val subclasses = declared.exists(c => project.classHierarchy.directSubtypesOf(c).nonEmpty)
-      joinAll(((() => topOf(returnType)) +: exceptions.map(c => () => throwClass(site)(c))) ++
+      joinAll(((() => libraryResultOf(returnType, nonNull)) +: exceptions.map(c => () => throwClass(site)(c))) ++
         Option.when(subclasses)(() => throwObject(Value.ReferenceValue(topRef.copy(maybeNull = false)), currentPC)))
 
     private val MethodHandleType = ClassType("java/lang/invoke/MethodHandle")
+    private val PrintStreamType = ClassType("java/io/PrintStream")
+
+    // throws an exception that the analysis does not know (e.g., any subclass of a declared exception)
+    def throwUnknownException()(using Site): Nothing = throwObject(Value.ReferenceValue(topRef.copy(maybeNull = false)), currentPC)
 
     private def summarizedLibraryMethod(staticMethod: StaticMth): Option[Method] =
       project.classFile(staticMethod.declaringClass).filter(cf => !cf.isInterfaceDeclaration).flatMap: cf =>
-        project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(project)
+        project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(using project)
           .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
           // the signature polymorphic methods of MethodHandle (invokeExact, invoke) match any descriptor
           .orElse(Option.when(cf.thisType == MethodHandleType)(cf.methods.find(m => m.name == staticMethod.name && m.isNative && m.isVarargs)).flatten)
       .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) &&
         // a method with a model is only selected if no subclass can override it (e.g., StackWalker.walk)
         (LibrarySummaries.hasSummary(m) || ((m.isFinal || m.classFile.isFinal) && (models.modeledMethods.contains(MethodModels.key(m)) ||
-          methodHandles.modeledMethods.contains(MethodModels.key(m))))))
+          methodHandles.modeledMethods.contains(MethodModels.key(m)))) ||
+          // the print methods of PrintStream (e.g., on System.out, a static field of a library class, which is unknown).
+          // Soundiness: a subclass of the program that overrides them is not analyzed (as for any unknown object)
+          (m.classFile.thisType == PrintStreamType && models.modeledMethods.contains(MethodModels.key(m)))))
       // the parsers of the XML factories call the handlers of the program (AbstractJDKModels)
       .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 

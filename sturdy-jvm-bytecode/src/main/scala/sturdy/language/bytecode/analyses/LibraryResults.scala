@@ -1,0 +1,65 @@
+package sturdy.language.bytecode.analyses
+
+import org.opalj.br.{ClassType, MethodDescriptor}
+
+// The library methods of the JDK that are declared to return a String and never return null (from the source code of
+// the JDK 21 class library). A library method without a model that is declared to return a String returns a string or
+// null (AbstractInterpreter.Instance.libraryResultOf); for these methods, it returns a string.
+//
+// The methods are those of the named classes themselves: a call of a method of an unknown object only uses them if the
+// class is final, since a subclass of the program may override the method and return null.
+object LibraryResults:
+
+  // the classes all of whose methods that return a String never return null (except the listed ones)
+  private val allMethods: Map[String, Set[String]] = Map(
+    "java/lang/String" -> Set(),
+    "java/lang/AbstractStringBuilder" -> Set(),
+    "java/lang/StringBuilder" -> Set(),
+    "java/lang/StringBuffer" -> Set(),
+    "java/lang/Integer" -> Set(),
+    "java/lang/Long" -> Set(),
+    "java/lang/Short" -> Set(),
+    "java/lang/Byte" -> Set(),
+    "java/lang/Double" -> Set(),
+    "java/lang/Float" -> Set(),
+    "java/lang/Boolean" -> Set(),
+    // Character.getName returns null for unassigned code points
+    "java/lang/Character" -> Set("getName"),
+    "java/math/BigInteger" -> Set(),
+    "java/math/BigDecimal" -> Set(),
+    "java/util/UUID" -> Set(),
+    "java/util/StringJoiner" -> Set(),
+    "java/util/Arrays" -> Set(),
+    "java/util/Base64$Encoder" -> Set())
+
+  // the methods of the classes that never return null, by name
+  private val methods: Map[String, Set[String]] = Map(
+    "java/lang/Enum" -> Set("name", "toString"),
+    "java/lang/Class" -> Set("getName", "toString", "getTypeName", "toGenericString", "getPackageName", "getSimpleName"),
+    "java/lang/Throwable" -> Set("toString"),
+    "java/lang/StackTraceElement" -> Set("toString"),
+    "java/lang/Thread" -> Set("getName", "toString"),
+    "java/lang/System" -> Set("lineSeparator"),
+    "java/util/Objects" -> Set("toIdentityString"),
+    "java/util/AbstractCollection" -> Set("toString"),
+    "java/util/AbstractMap" -> Set("toString"),
+    "java/util/Date" -> Set("toString"),
+    "java/util/regex/Pattern" -> Set("pattern", "toString", "quote"),
+    "java/util/regex/Matcher" -> Set("replaceAll", "replaceFirst", "quoteReplacement"),
+    "java/io/File" -> Set("getName", "getPath", "getAbsolutePath", "getCanonicalPath", "toString"),
+    "java/io/StringWriter" -> Set("toString"),
+    "java/io/ByteArrayOutputStream" -> Set("toString"),
+    "java/net/URL" -> Set("toString", "toExternalForm", "getProtocol"),
+    "java/text/Format" -> Set("format"),
+    "java/text/NumberFormat" -> Set("format"),
+    "java/text/DecimalFormat" -> Set("format", "toPattern"),
+    "java/text/DateFormat" -> Set("format"),
+    "java/text/SimpleDateFormat" -> Set("format", "toPattern"),
+    "java/text/MessageFormat" -> Set("format"))
+
+  def neverNull(cls: ClassType, name: String, descriptor: MethodDescriptor): Boolean =
+    descriptor.returnType == ClassType.String && (allMethods.get(cls.fqn) match
+      case Some(except) => !except.contains(name)
+      case None => methods.get(cls.fqn).exists(_.contains(name)) ||
+        // Objects.toString(Object) returns "null" for null (toString(Object, String) returns the default)
+        (cls.fqn == "java/util/Objects" && name == "toString" && descriptor.parametersCount == 1))

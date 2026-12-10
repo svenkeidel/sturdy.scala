@@ -35,6 +35,7 @@ given cfallibleAbstractly[C, A](using abs: Abstractly[C, A]): Abstractly[CFallib
     case CFallible.Unfailing(c) => AFallible.Unfailing(abs.apply(c))
     case CFallible.Failing(kind: DivergingKind, msg) => AFallible.Diverging(null)
     case CFallible.Failing(kind, msg) => AFallible.Failing(Powerset(kind -> msg))
+    case CFallible.StackOverflow(_) => AFallible.Diverging(null)
 
 given afallibleAbstractly[C, A](using abs: Abstractly[C, A]): Abstractly[AFallible[C], AFallible[A]] with
   override def apply(a: AFallible[C]): AFallible[A] = a match

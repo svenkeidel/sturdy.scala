@@ -1,5 +1,7 @@
 package sturdy.effect.bytememory
 
+import scala.compiletime.uninitialized
+
 import sturdy.IsSound
 import sturdy.Soundness
 import sturdy.data.{*, given}
@@ -103,7 +105,7 @@ class ConstantAddressMemory[Key, B: ClassTag](emptyB: B)(using tb: Top[B])(using
   override def makeComputationJoiner[A]: Option[ComputationJoiner[A]] = Some(new ConstantAddressMemoryJoiner[A])
   private class ConstantAddressMemoryJoiner[A] extends ComputationJoiner[A] {
     val snapshot = memories
-    var fmemories: Map[Key, Mem[B]] = _
+    var fmemories: Map[Key, Mem[B]] = uninitialized
 
     override def inbetween(fFailed: Boolean): Unit =
       fmemories = memories

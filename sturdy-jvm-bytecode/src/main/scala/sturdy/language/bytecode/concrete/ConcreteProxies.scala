@@ -121,6 +121,7 @@ class ConcreteProxies(natives: ConcreteJDKModels):
       case rt: ReferenceType =>
         if !isNull(result) && !isSubtype(typeOf(result), rt) then throwClass(site)(ClassType("java/lang/ClassCastException"))
         result
+      case CTIntType => throw IllegalArgumentException("CTIntType is not the return type of a method")
 
   private def wrapper(bt: BaseType): ClassType = bt match
     case BooleanType => ClassType.Boolean

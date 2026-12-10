@@ -86,7 +86,7 @@ trait OverflowIntegers[V]:
   def wasOverflown(v: V): Topped[Boolean]
 
 /** Overflow-aware integer operations for base type B, represented as V */
-trait StrictIntegerOps[B, V, J[_] <: MayJoin[_]]:
+trait StrictIntegerOps[B, V, J[_] <: MayJoin[?]]:
   def addStrict(v1: V, v2: V): JOption[J, V]
   def subStrict(v1: V, v2: V): JOption[J, V]
   def mulStrict(v1: V, v2: V): JOption[J, V]

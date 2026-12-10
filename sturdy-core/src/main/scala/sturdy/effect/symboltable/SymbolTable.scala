@@ -16,7 +16,7 @@ import sturdy.values.{Join, MaybeChanged}
   * @tparam Entry the type of the entry in the table
   * @tparam J the join type, used to combine results from different computations
   */
-trait SymbolTable[Key, Symbol, Entry, J[_] <: MayJoin[_]] extends Effect:
+trait SymbolTable[Key, Symbol, Entry, J[_] <: MayJoin[?]] extends Effect:
   def get(key: Key, symbol: Symbol): JOption[J, Entry]
   def set(key: Key, symbol: Symbol, newEntry: Entry): JOption[J, Unit]
   def putNew(key: Key): Unit
@@ -27,7 +27,7 @@ trait SymbolTable[Key, Symbol, Entry, J[_] <: MayJoin[_]] extends Effect:
 /**
  * Note: Value is guaranteed to be a I32 type
  */
-trait SizedSymbolTable[Key, Symbol, Entry, Size, J[_] <: MayJoin[_]] extends SymbolTable[Key, Symbol, Entry, J]:
+trait SizedSymbolTable[Key, Symbol, Entry, Size, J[_] <: MayJoin[?]] extends SymbolTable[Key, Symbol, Entry, J]:
 
   def putNew(key: Key, limit: SizedSymbolTable.Limit[Size]): Unit
   def size(key: Key): Size
@@ -54,7 +54,7 @@ trait SizedSymbolTable[Key, Symbol, Entry, Size, J[_] <: MayJoin[_]] extends Sym
   def fill(key: Key, entry: Entry, tableOffset: Symbol, amount: Size): JOption[J, Unit]
   def copy(dstKey: Key, srcKey: Key, dstOffset: Symbol, srcOffset: Symbol, amount: Size): JOption[J, Unit]
 
-trait SymbolTableWithDrop[Key, Symbol, Entry, J[_] <: MayJoin[_]] extends SymbolTable[Key, Symbol, Entry, J]:
+trait SymbolTableWithDrop[Key, Symbol, Entry, J[_] <: MayJoin[?]] extends SymbolTable[Key, Symbol, Entry, J]:
   def drop(key: Key, symbol: Symbol): Unit
   
 object SizedSymbolTable:  

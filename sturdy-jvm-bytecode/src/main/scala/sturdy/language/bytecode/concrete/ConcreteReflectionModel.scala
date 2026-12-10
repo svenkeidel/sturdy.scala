@@ -399,6 +399,17 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
     Some(forName(name, int(initialize) != 0))
   override def classForName0(name: Value, initialize: Value, loader: Value, caller: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(forName(name, int(initialize) != 0))
+  // the interpreter has a single class loader (forName0 finds every class of the project, whatever the loader): the
+  // boot loader finds the classes of the library (the JDK and the libraries of the program), every loader has loaded
+  // the classes of the project. Neither initializes the class; array classes are not found by their binary names.
+  private def findClass(nameV: Value, library: Boolean)(using Site): Value =
+    ReflectionLookup.typeForName(string(nameV)) match
+      case Some(t: ClassType) if !library || project.isLibraryType(t) => interp.classObject(t)
+      case _ => nullValue
+  override def classLoaderFindBootstrapClass(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(findClass(name, true))
+  override def classLoaderFindLoadedClass0(loader: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(findClass(name, false))
+  // the classes have no protection domains (see classGetProtectionDomain0)
+  override def accessControllerGetProtectionDomain(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
   override def classGetPrimitiveClass(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(interp.classObject(primitiveType(hostString(name))))
   override def classDesiredAssertionStatus0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
   override def classInitClassName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
