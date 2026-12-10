@@ -3,7 +3,7 @@ package sturdy.util
 // Switches for the performance changes of the fixpoint algorithm and the constant analysis of JVM bytecode (see
 // sturdy-jvm-bytecode/JAVA_ANALYSIS.md, "Running time with the global heap"). They are read once from the environment
 // variable STURDY_OPTS (or the system property sturdy.opts): a comma-separated list of numbers and ranges, e.g.
-// "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 7, 8, 11 and 13 are enabled; an empty value
+// "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 6, 7, 8, 11 and 13 are enabled; an empty value
 // (STURDY_OPTS=) disables all of them. Changes 4 and 5 are proven sound in sturdy-fixpoint-lean (Iteration.lean,
 // Rounds.lean); changes 6 and 7 are not covered by the proofs (see the README there). Change 6 was unsound until the
 // join of the class initialization state was fixed (see JAVA_ANALYSIS.md, "Opts 6 after the fix of the class
@@ -34,7 +34,7 @@ package sturdy.util
 //  14  the constant analysis of JVM bytecode iterates with `topmost` instead of `innermost` (fix.iter.Topmost, with the
 //      same options 4, 5, 6, 8 and 11; proven sound in Iteration.lean for every strategy)
 object Opts:
-  val default: Set[Int] = Set(4, 5, 7, 8, 11, 13)
+  val default: Set[Int] = Set(4, 5, 6, 7, 8, 11, 13)
 
   val enabled: Set[Int] =
     sys.env.get("STURDY_OPTS").orElse(sys.props.get("sturdy.opts")).map(parse).getOrElse(default)
