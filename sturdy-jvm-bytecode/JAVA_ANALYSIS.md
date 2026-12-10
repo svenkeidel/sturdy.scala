@@ -589,17 +589,17 @@ of the concrete interpreter when it crashes.
 
 | outcome | constant analysis (first run) | constant analysis (current) | concrete interpreter (first run) | concrete interpreter (current) |
 |---|---|---|---|---|
-| pass | 747 | 755 | 350 | 396 |
-| fail | 10 | 0 | 241 | 242 |
-| unsupported | 11 | 5 | 94 | 38 |
-| error (crash of the interpreter) | 3 | 6 | 5 | 11 |
-| timeout | 14 | 19 | 95 | 98 |
+| pass | 747 | 750 | 350 | 394 |
+| fail | 10 | 0 | 241 | 240 |
+| unsupported | 11 | 5 | 94 | 37 |
+| error (crash of the interpreter) | 3 | 3 | 5 | 6 |
+| timeout | 14 | 27 | 95 | 108 |
 | jvm-fail | 138 | 138 | 138 | 138 |
 
-The *current* columns are from the last full run. It came before the fixes for the class initialization, `instanceof`
-of arrays and private interface methods. With those fixes, `ExceptionInClassInitialization` passes, `annotation/UnitTest`
-no longer crashes (it reaches `MethodHandleNatives.init`), and the five runs of `PrivateInterfaceCall` pass with a
-larger budget.
+The number of timeouts depends on the load of the machine: in the run before last, the constant analysis had 19 and
+the concrete interpreter 98 timeouts, and both passed correspondingly more runs.
+The remaining concrete *errors* are out-of-memory errors and `TestStaticIF`, whose invalid class file OPAL
+rejects.
 
 The changes that JDK 25 needed:
 
@@ -625,8 +625,8 @@ The changes that JDK 25 needed:
 
 What remains:
 
-- *Constant analysis:* all *errors* are out-of-memory errors of the exhaustive `StrictMath` tests, except
-  `TestSigParse`, whose malformed signatures OPAL rejects. Four of the *unsupported* runs are class files that the
+- *Constant analysis:* all *errors* are out-of-memory errors of the exhaustive `StrictMath` tests (in some runs also
+  `TestSigParse`, whose malformed signatures OPAL rejects). Four of the *unsupported* runs are class files that the
   verifier would reject (`Test7116786`, `NameAndTypeSig`, `LoadHandlerInTry`,
   `TestInvokeSpecialInterface#verified`); the fifth uses dynamic constants of type `double` (`TestDynamicConstant`).
 - *Concrete interpreter, failures:* most of them need parts of the VM that are not modeled:
