@@ -498,7 +498,31 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       m.name == name && m.isNative && m.isVarargs && m.parameterTypes == Seq(ArrayType(ClassType.Object))))
     if polymorphic(ClassType("java/lang/invoke/VarHandle")) then Seq(ClassType("java/lang/RuntimeException"))
     else if polymorphic(ClassType("java/lang/invoke/MethodHandle")) then Seq(ClassType.Throwable)
+    else if isAnnotationElement(declaringClass, name) then annotationElementExceptions
+    else if isStreamMethod(declaringClass) then Seq(ClassType("java/lang/IllegalStateException"))
     else Seq()
+
+  // the operations of streams throw IllegalStateException if the stream has already been operated upon or closed
+  // (e.g., a stream of StackWalker.walk that is used after the walk)
+  private val streamInterfaces = Set("BaseStream", "Stream", "IntStream", "LongStream", "DoubleStream").map(n => ClassType(s"java/util/stream/$n"))
+
+  private def isStreamMethod(declaringClass: ReferenceType)(using project: Project[URL]): Boolean = declaringClass match
+    case ct: ClassType => streamInterfaces.contains(ct) || streamInterfaces.exists(s => project.classHierarchy.isSubtypeOf(ct, s) && project.isLibraryType(ct))
+    case _ => false
+
+  // the elements of annotations (the methods of an annotation interface, which the annotation proxies of the library
+  // implement, AnnotationInvocationHandler) throw the exceptions of values that cannot be resolved: an enum constant
+  // or a class that does not exist at run time, an element of another type than the one in the class file, or an
+  // element without value (an annotation compiled against another version of the annotation interface)
+  private val annotationElementExceptions: Seq[ClassType] = Seq(
+    ClassType("java/lang/EnumConstantNotPresentException"), ClassType("java/lang/TypeNotPresentException"),
+    ClassType("java/lang/annotation/AnnotationTypeMismatchException"), ClassType("java/lang/annotation/IncompleteAnnotationException"))
+
+  private def isAnnotationElement(declaringClass: ReferenceType, name: String)(using project: Project[URL]): Boolean =
+    declaringClass match
+      case ct: ClassType => project.classFile(ct).exists(cf => cf.isAnnotationDeclaration &&
+        cf.methods.exists(m => m.name == name && m.isAbstract && m.descriptor.parametersCount == 0))
+      case _ => false
 
   // the declaration of a method in an interface, its superinterfaces or Object
   def declaredMethod(cf: ClassFile, m: StaticMethodDeclaration)(using project: Project[URL]): Option[Method] =
@@ -965,6 +989,14 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     def makeArrayOfLength(site: Site)(aid: Addr, defaultValue: => Value, arrayType: ArrayType, length: Option[Int]): Value =
       Value.ReferenceValue(abstractArrayOps.makeArrayOfLength(site)(aid, defaultValue, arrayType, length))
 
+    // the argument array of main: of unknown length with null elements if no arguments are given (which describes the
+    // empty array), otherwise of the length of the arguments with their join as elements
+    def mainArguments(args: Seq[String])(using site: Site): Value =
+      if args.isEmpty then createArray(Value.Int32(topI32), ClassType.String)
+      else
+        val strings = args.distinct.map(a => () => createStringObj(a))
+        makeArrayOfLength(site)(arrayAlloc(site), joinAll(strings)(using jvV), ArrayType(ClassType.String), Some(args.size))
+
     // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       // template methods on objects of the program are analyzed (see templateClasses), even if a model exists
@@ -1030,11 +1062,18 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       summary.effects.foreach:
         case LibrarySummaries.Effect.WriteArray(param) =>
           args(param + offset).asRef.arrays.foreach(a => store.write(a.elements, topOf(a.arrayType.componentType)))
-        case LibrarySummaries.Effect.CallBack(param, declaringClass, name, descriptor) =>
+        case LibrarySummaries.Effect.CallBack(param, declaringClass, name, descriptor, params, wrap, optional) =>
           // the method is only called if the object is not null
           val obj = args(param + offset).asRef.copy(maybeNull = false)
           if obj.objects.nonEmpty || obj.arrays.nonEmpty || obj.unknown then
-            objectOps.invokeMethod(site, InvokeType.Virtual, mth.classFile)(StaticMethodDeclaration(declaringClass, name, descriptor), Value.ReferenceValue(obj), Seq())(invokeWrapper)
+            def call(): Unit =
+              objectOps.invokeMethod(site, InvokeType.Virtual, mth.classFile)(StaticMethodDeclaration(declaringClass, name, descriptor),
+                Value.ReferenceValue(obj), params.map(k => args(k + offset)))(invokeWrapper)
+            def callWrapped(): Unit = wrap match
+              case None => call()
+              // the exception may also be one that the library method does not wrap (e.g., a RuntimeException)
+              case Some(w) => catchThrown[Unit](call())(exc => joinAll[Unit](Seq(() => { throwClass(site)(w); () }, () => throwValue(exc)))(using joinUnit))(using joinUnit)
+            if optional then joinAll(Seq(() => (), () => callWrapped()))(using joinUnit) else callWrapped()
       val result = summary.result.map(hostValue(_, mth.returnType))
         .getOrElse(libraryResultOf(mth.returnType, LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)))
       joinAll(
@@ -1200,8 +1239,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // paths are joined there (the jump exceptions of all predecessors are joined by the except effect)
     override protected def endsBlockBefore(mth: Method, pc: Int): Boolean =
       joinPoints.getOrElseUpdate(mth, {
-        var joins = mth.body.get.exceptionHandlers.map(_.handlerPC).toSet
-        mth.body.get.cfJoins.foreach(pc => joins += pc)
+        val code = mth.body.get
+        var joins = code.exceptionHandlers.map(_.handlerPC).toSet
+        // OPAL fails for code that ends with a jsr (whose return address is after the code, e.g., LastJsr of the
+        // OpenJDK tests, which the JVM accepts if the jsr is unreachable): then every instruction is a join point
+        try code.cfJoins.foreach(pc => joins += pc)
+        catch case _: ArrayIndexOutOfBoundsException => code.programCounters.foreach(pc => joins += pc)
         joins
       }).contains(pc)
 

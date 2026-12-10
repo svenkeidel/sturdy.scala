@@ -443,7 +443,8 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
   override def classGetDeclaredConstructor(cls: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ConstructorClass)(t => lookupMethod(classFile(t).toSeq.flatMap(declaredConstructors), "<init>", parameterTypes)))
   override def classGetConstructor(cls: Value, parameterTypes: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, ConstructorClass)(t => lookupMethod(classFile(t).toSeq.flatMap(publicConstructors), "<init>", parameterTypes)))
+    Some(onViews(cls, sturdy.language.bytecode.abstractions.ViewKind.ProxyClass)(() => proxyConstructor())(c =>
+      onClass(c, ConstructorClass)(t => lookupMethod(classFile(t).toSeq.flatMap(publicConstructors), "<init>", parameterTypes))))
   override def classGetDeclaredField(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, FieldClass)(t => withName(name, FieldClass, classFile(t).toSeq.flatMap(_.fields.map(_.name)), NoSuchFieldException)(n =>
       classFile(t).flatMap(_.fields.find(_.name == n)).map(memberObject).getOrElse(throwClass(NoSuchFieldException)))))
@@ -560,7 +561,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
   override def methodInvoke(method: Value, obj: Value, args: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(invokeMethod(method, obj, args))
   override def constructorNewInstance(ctor: Value, args: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(newInstance(ctor, args))
+    Some(onViews(ctor, sturdy.language.bytecode.abstractions.ViewKind.ProxyConstructor)(() => newProxy(args))(newInstance(_, args)))
   override def accessibleObjectSetAccessible(obj: Value, flag: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(setAccessible(obj, flag))
   override def accessibleObjectTrySetAccessible(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -643,10 +644,48 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
       Option.when(h.mayBeNull || ref(interfaces).mayBeNull)(() => npe)))
   override def proxyIsProxyClass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, BooleanType)(t => if t.isArrayType || t.isBaseType || t.isVoidType then bool(false) else topOf(BooleanType)))
-  // the proxy class is unknown. Limitation: its instances, created by its constructor through the reflection API, are
-  // unknown objects, whose methods are not analyzed, so the analysis does not call their invocation handlers.
+  // the class of the proxies is a view of Class (Site.LibraryView(ProxyClass), allocated at the call site), whose
+  // properties are unknown (the reflection model treats it as an unknown class). Its public constructor (the only
+  // constructor of a proxy class, with the parameter InvocationHandler) is a view of Constructor
+  // (Site.LibraryView(ProxyConstructor)), whose newInstance creates a proxy with the handler (as newProxyInstance).
   override def proxyGetProxyClass(loader: Value, interfaces: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(alternatives(Seq(() => unknownObject, () => iae) ++ Option.when(ref(interfaces).mayBeNull)(() => npe)))
+    def proxyClass(): Value = createObject(ClassType.Class)(using Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.ProxyClass, site))
+    Some(alternatives(Seq(() => proxyClass(), () => iae) ++ Option.when(ref(interfaces).mayBeNull)(() => npe)))
+
+  private def isView(o: AbstractObject, kind: sturdy.language.bytecode.abstractions.ViewKind): Boolean = objectSite(o) match
+    case Some(Site.LibraryView(k, _)) => k == kind
+    case _ => false
+
+  // the alternatives of a reflective operation on the views of the proxy model (`view` for the objects of the kind) and
+  // on the other values (`other`)
+  private def onViews(v: Value, kind: sturdy.language.bytecode.abstractions.ViewKind)(view: () => Value)(other: Value => Value): Value =
+    val r = ref(v)
+    val (views, others) = r.objects.partition(isView(_, kind))
+    if views.isEmpty then other(v)
+    else
+      val rest = r.copy(objects = others)
+      alternatives(Seq(view) ++ Option.when(others.nonEmpty || rest.arrays.nonEmpty || rest.unknown || rest.maybeNull)(
+        () => other(Value.ReferenceValue(rest))))
+
+  // getConstructor on the class of proxies: the constructor if the parameter types are (InvocationHandler)
+  private def proxyConstructor()(using site: Site): Value =
+    alternatives(Seq(() => createObject(ConstructorClass)(using Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.ProxyConstructor, site)),
+      () => throwClass(NoSuchMethodException)))
+
+  // newInstance of the constructor of proxies: the proxy with the handler of the arguments; a null handler throws a
+  // NullPointerException in the constructor (wrapped in an InvocationTargetException), other arguments than one
+  // handler an IllegalArgumentException
+  private def newProxy(argsArray: Value)(using site: Site, fixed: Fixed): Value =
+    val args = ref(argsArray)
+    val handlers = args.arrays.toSeq.map(a => store.read(a.elements).getOrElse(nullValue))
+    val handler = ref(handlers.reduceOption(join).getOrElse(Value.ReferenceValue(topRef)))
+    def proxy(): Value =
+      val p = createObject(ProxyClass)(using Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.Proxy, site))
+      ref(p).objects.foreach(writeField(_, ProxyHandler, Value.ReferenceValue(handler.copy(maybeNull = false))))
+      p
+    alternatives(Option.when(handler.objects.nonEmpty || handler.unknown)(() => proxy()).toSeq ++
+      Option.when(handler.mayBeNull)(() => throwValue(invocationTargetException(createThrowable(ClassType.NullPointerException, None)))) ++
+      Seq(() => iae))
   override def proxyGetInvocationHandler(proxy: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onRef(proxy)(o => if isProxy(o) then readField(o, ProxyHandler) else iae)(_ => iae)(unknownResult(InvocationHandlerClass))(npe))
 

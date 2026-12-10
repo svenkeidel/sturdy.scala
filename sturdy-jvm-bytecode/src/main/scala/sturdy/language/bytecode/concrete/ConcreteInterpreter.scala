@@ -418,6 +418,13 @@ object ConcreteInterpreter extends Interpreter:
       bootUnnamedModule = Some(m)
       m
 
+    override protected def checkInterfaceSpecialReceiver(obj: Value, callingInterface: ClassFile)(using site: Site): Unit =
+      obj.asRef(using failure) match
+        case RefValue.Object(_, cf, _) if !project.classHierarchy.isSubtypeOf(cf.thisType, callingInterface.thisType) =>
+          throwClassWithMessage(ClassType("java/lang/IllegalAccessError"),
+            s"Receiver class ${cf.thisType.toJava} must be the current class or a subtype of interface ${callingInterface.thisType.toJava}")
+        case _ => ()
+
     override def classObject(t: Type)(using site: Site): Value =
       classObjects.get(t) match
         case Some(obj) => obj

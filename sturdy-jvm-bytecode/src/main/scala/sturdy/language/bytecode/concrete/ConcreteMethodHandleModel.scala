@@ -336,10 +336,18 @@ class ConcreteMethodHandleModel(natives: ConcreteJDKModels) extends MethodHandle
       val receiverType = h.tpe.params.head
       if !isNull(args.head) && receiverType.isClassType && classFileOf(receiverType).exists(_.isInterfaceDeclaration) &&
           !isSubtype(typeOf(args.head), receiverType) then
-        interp.throwClass(site)(ClassType("java/lang/IncompatibleClassChangeError"))
+        // handles of private methods are special handles of the caller (DirectMethodHandle.Special.checkReceiver)
+        val message =
+          if m.isPrivate then s"Receiver class ${typeOf(args.head).toJava} is not a subclass of caller class ${receiverType.toJava}"
+          else s"Class ${typeOf(args.head).toJava} does not implement the requested interface ${receiverType.toJava}"
+        throwClassWithMessage(ClassType("java/lang/IncompatibleClassChangeError"), message)
       interp.invoke(selectFor(m, args.head), args)
     case Kind.Invoke(m, Mode.Special(caller)) =>
       if isNull(args.head) then throwNPE
+      // the receiver must be a subtype of the caller (DirectMethodHandle.Special.checkReceiver)
+      if !isSubtype(typeOf(args.head), caller) then
+        throwClassWithMessage(ClassType("java/lang/IncompatibleClassChangeError"),
+          s"Receiver class ${typeOf(args.head).toJava} is not a subclass of caller class ${caller.toJava}")
       interp.invoke(selectSpecialMethod(m, classFileOf(typeOf(args.head).mostPreciseClassType).get, classFileOf(caller).get)(using interp.throwClass(site)), args)
     case Kind.Invoke(m, Mode.Constructor) =>
       val cls = m.classFile.thisType
@@ -710,11 +718,13 @@ class ConcreteMethodHandleModel(natives: ConcreteJDKModels) extends MethodHandle
     checkAccess("invokeStatic", ct, m, m.classFile.thisType, methodDescription(n, t), info)
     Some(handleValue(Handle(Kind.Invoke(m, Mode.Static), mtypeOf(m), m.isVarargs)))
 
-  // findSpecial and unreflectSpecial require private access to the special caller, which is the lookup class
+  // findSpecial and unreflectSpecial require private access to the special caller, which is the lookup class or a
+  // subtype of the referenced interface (non-abstract methods of superinterfaces, MethodHandles.Lookup.checkSpecialCaller)
   private def specialHandle(ct: ClassType, m: Method, specialCaller: Value, info: (ClassType, Int), t: MType)(using Site): Handle =
     if isNull(specialCaller) then throwNPE
     val caller = classType(specialCaller).asClassType
-    if info._2 != TRUSTED && ((info._2 & PRIVATE) == 0 || caller != info._1) then
+    val superinterface = classFileOf(ct).exists(_.isInterfaceDeclaration) && isSubtype(caller, ct)
+    if info._2 != TRUSTED && ((info._2 & PRIVATE) == 0 || (caller != info._1 && !superinterface)) then
       throwClassWithMessage(ClassType("java/lang/IllegalAccessException"), s"no private access for invokespecial: ${caller.toJava}, from ${info._1.toJava}")
     if m.isStatic then throwClassWithMessage(ClassType("java/lang/IllegalAccessException"), s"expected a non-static method: ${ct.toJava}.${methodDescription(m.name, t)}/invokeSpecial")
     // the caller must be a subclass of the declaring class (MethodHandles.Lookup.restrictReceiver)

@@ -209,6 +209,10 @@ def selectMethodForInvocation(invokeType: InvokeType, staticMethod: StaticMethod
         throwClass(ClassTypeValues.NoSuchMethodError)
       if resolvedMethod.isStatic then
         throwClass(ClassTypeValues.IncompatibleClassChangeError)
+      // the verifier cannot check the receiver of invokespecial in interfaces, so the VM checks that it is a subtype
+      // of the calling interface (since Java 11, LinkResolver::runtime_resolve_special_method)
+      if callingClass.isInterfaceDeclaration && !resolvedMethod.isConstructor && !isSubtypeOf(receiverClass, callingClass.thisType) then
+        throwClass(ClassTypeValues.IllegalAccessError)
       val selectedMethod = selectSpecialMethod(resolvedMethod, receiverClass, callingClass)
       if selectedMethod.isAbstract then
         throwClass(ClassTypeValues.AbstractMethodError)

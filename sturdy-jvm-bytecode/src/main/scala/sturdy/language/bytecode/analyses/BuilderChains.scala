@@ -31,7 +31,10 @@ object BuilderChains:
     // the starts of the straight-line regions: join points, exception handlers, the targets of jumps and the
     // instructions after jumps (the regular successors of an instruction are not only the next instruction)
     val starts = scala.collection.mutable.Set[Int]()
-    code.cfJoins.foreach(starts += _)
+    // OPAL fails for code that ends with a jsr (see AbstractInterpreter.Instance.endsBlockBefore): every
+    // instruction starts a region
+    try code.cfJoins.foreach(starts += _)
+    catch case _: ArrayIndexOutOfBoundsException => code.programCounters.foreach(starts += _)
     code.exceptionHandlers.foreach(h => starts += h.handlerPC)
     code.iterate: (pc, inst) =>
       val next = inst.indexOfNextInstruction(pc)(using code)

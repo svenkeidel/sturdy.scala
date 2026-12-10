@@ -99,5 +99,8 @@ $RECYCLE.BIN/
 sturdy-apron/lib_extra/unix-amd64/
 # OpenJDK regression tests (GPLv2), see prepareOpenJdkTests in build.sbt
 /sturdy-jvm-bytecode/openjdk-tests/
+/sturdy-jvm-bytecode/openjdk25-tests/
 # NJR-1 corpus, see prepareNjrTests in build.sbt
 /sturdy-jvm-bytecode/njr-tests/
+# JDKs of the Qualitas projects, see prepareQualitasJdks in build.sbt
+/sturdy-jvm-bytecode/qualitas-jdks/

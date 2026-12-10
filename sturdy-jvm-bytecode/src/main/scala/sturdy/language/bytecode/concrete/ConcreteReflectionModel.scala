@@ -450,6 +450,12 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
     Some(classArray(classFile(cls).toSeq.flatMap(declaredClasses)))
   override def classGetDeclaringClass0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(classFile(cls).flatMap(declaringClass).map(interp.classObject).getOrElse(nullValue))
+  override def classGetSimpleBinaryName0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(classFile(cls).flatMap(cf => cf.innerClasses.flatMap(_.find(ic => ic.innerClassType == cf.thisType)))
+      .flatMap(_.innerName).map(interp.makeStringObj).getOrElse(nullValue))
+  override def classGetClassFileVersion0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val cf = classFile(cls).orElse(project.classFile(ClassType.Object))
+    Some(Value.Int32(cf.fold(0)(cf => (cf.minorVersion << 16) | cf.majorVersion)))
   override def classGetEnclosingMethod0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(classFile(cls).flatMap(_.enclosingMethod) match
       case None => nullValue

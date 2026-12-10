@@ -24,7 +24,7 @@ import scala.jdk.CollectionConverters.*
 // QualitasPrecisionRecall compares with the dynamic call graph of the project as JCG does.
 //
 // All classes of the jars of the class path of the project (the project and its dependencies) are analyzed. The JDK of
-// the conf file (java 8: rt.jar, otherwise the jmods of the java.* modules) is library code, which the analysis does
+// the conf file (java 8: rt.jar, jce.jar, jsse.jar and charsets.jar, java 25: rt.jar, see jdkHome) is library code, which the analysis does
 // not analyze: it uses the models of AbstractJDKModels and the summaries of LibrarySummaries. With CG_APP_ONLY=1, only the
 // classes of the application package of the project (compare_package of the conf file) and of the default package
 // (Entrypoint and the drivers of the benchmarks) are analyzed, and the other jars are library code as well. The call
@@ -50,9 +50,19 @@ object QualitasCallGraphs:
     val cp = """"path"\s*:\s*"([^"]*)"""".r.findAllMatchIn(text).map(_.group(1).stripPrefix("/repo/")).toSeq
     Conf(str("name"), str("main"), str("compare_package").r, java, cp)
 
+  // The JDKs of the Docker image of JCG that recorded the dynamic call graphs, with their line numbers set to pc + 1,
+  // as `sbt sturdy_jvm_bytecode/prepareQualitasJdks` installs them (project/QualitasJdks.scala). In the Docker image,
+  // JDK8_HOME=$JDK8 and JDK25_HOME=$JDK25 are the same JDKs.
+  val jdkDir: File = File("./sturdy-jvm-bytecode/qualitas-jdks")
+
   def jdkHome(java: Int): File =
-    if java <= 8 then File(sys.env.getOrElse("JDK8_HOME", "/usr/lib/jvm/java-8-openjdk-amd64"))
-    else File(sys.env.getOrElse("JDK25_HOME", "/usr/lib/jvm/java-25-openjdk-amd64"))
+    val (variable, default) =
+      if java <= 8 then ("JDK8_HOME", File(jdkDir, "jdk8u342-b07"))
+      else ("JDK25_HOME", File(jdkDir, "jdk-25.0.3+9"))
+    val home = sys.env.get(variable).map(File(_)).getOrElse(default)
+    if !home.isDirectory then
+      sys.error(s"no JDK $java in $home: run `sbt sturdy_jvm_bytecode/prepareQualitasJdks` or set $variable")
+    home
 
   private val jdkCache = mutable.HashMap[Int, Seq[(ClassFile, URL)]]()
 

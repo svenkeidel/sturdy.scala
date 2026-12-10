@@ -895,9 +895,16 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     val numArgs = methodDescriptor.parametersCount
     val args = stack.popNOrAbort(numArgs)
     val obj = stack.popOrAbort()
+    invType match
+      case InvokeType.Special(_) if mth.classFile.isInterfaceDeclaration && name != "<init>" => checkInterfaceSpecialReceiver(obj, mth.classFile)
+      case _ => ()
     val ret = objectOps.invokeMethod(site, invType, mth.classFile)(StaticMethodDeclaration(declaringClass.mostPreciseClassType, name, methodDescriptor), obj, args)(invokeWrapper)
     if !methodDescriptor.returnType.isVoidType then
       stack.push(ret)
+
+  // invokespecial in an interface: the receiver must be a subtype of the interface (checked by the linking of the
+  // object operations, selectMethodForInvocation); the concrete interpreter checks it before with the message of the VM
+  protected def checkInterfaceSpecialReceiver(obj: V, callingInterface: ClassFile)(using Site): Unit = ()
 
   private def handleNewArray(componentType: FieldType)(using Site): Unit =
     val count = stack.popOrAbort()
@@ -1089,8 +1096,14 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // creates a new java.lang.String object with the given content.
   // since Java 9, strings are represented by a byte array and a coder (compact strings, JEP 254):
   // LATIN1 (coder 0) stores one byte per character, UTF16 (coder 1) stores two bytes per character.
-  // the byte order of UTF16 strings is determined by StringUTF16.isBigEndian, which we model to return true.
+  // the byte order of UTF16 strings is that of the JDK (utf16BigEndian).
   // up to Java 8, strings are represented by a char array without coder.
+  // the byte order of the UTF16 strings of the JDK: StringUTF16 reads it from its native method isBigEndian (e.g., in
+  // JDK 21), which the concrete interpreter models to return true, or from Unsafe.isBigEndian (e.g., in JDK 25:
+  // UnsafeConstants.BIG_ENDIAN, which the concrete interpreter models to be false)
+  lazy val utf16BigEndian: Boolean =
+    project.classFile(ClassType("java/lang/StringUTF16")).exists(_.methods.exists(m => m.name == "isBigEndian" && m.isNative))
+
   def createStringObj(value: String)(using site: Site): V =
     val stringCF = getClassFile(ClassType.String)
     if stringCF.findField("coder").isEmpty then
@@ -1103,7 +1116,8 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     val isLatin1 = value.forall(_ <= '\u00ff')
     val bytes: Seq[Int] =
       if isLatin1 then value.map(_.toByte.toInt)
-      else value.flatMap(c => Seq((c >> 8).toByte.toInt, c.toByte.toInt))
+      else if utf16BigEndian then value.flatMap(c => Seq((c >> 8).toByte.toInt, c.toByte.toInt))
+      else value.flatMap(c => Seq(c.toByte.toInt, (c >> 8).toByte.toInt))
     val stringArray = arrayOps.makeArray(site)(arrayAlloc(site), defaultValue(ByteType), ArrayType(ByteType), i32ops.integerLit(bytes.length))
     bytes.zipWithIndex.foreach: (b, index) =>
       arrayOps.set(site)(stringArray, i32ops.integerLit(index), i32ops.integerLit(b))

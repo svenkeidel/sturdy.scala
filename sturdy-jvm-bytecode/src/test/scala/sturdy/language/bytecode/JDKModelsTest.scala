@@ -83,7 +83,10 @@ class JDKModelsTest extends AnyFunSuite:
     // the models of methods that only some versions of the JDK have (JDK 25)
     val versionSpecific = Set("jdk/internal/misc/CDS.getCDSConfigStatus()I", "jdk/xml/internal/JdkXmlConfig.loadConfig(Z)V",
       "java/lang/Class.forName0(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
-      "jdk/internal/misc/Unsafe.knownObjectFieldOffset0(Ljava/lang/Class;Ljava/lang/String;)J")
+      "jdk/internal/misc/Unsafe.knownObjectFieldOffset0(Ljava/lang/Class;Ljava/lang/String;)J",
+      "java/lang/StackStreamFactory$AbstractStackWalker.callStackWalk(IILjdk/internal/vm/ContinuationScope;Ljdk/internal/vm/Continuation;II[Ljava/lang/Object;)Ljava/lang/Object;",
+      "java/lang/StackStreamFactory$AbstractStackWalker.fetchStackFrames(IJIII[Ljava/lang/Object;)I",
+      "java/lang/StackFrameInfo.expandStackFrameInfo()V", "java/lang/Thread.sleepNanos0(J)V", "java/lang/ref/PhantomReference.clear0()V")
     // the analysis models methods of java.lang.invoke whose bytecode the concrete interpreter executes
     val analysisMethodHandles = sturdy.language.bytecode.analyses.AbstractMethodHandleModel(RecordingAnalysis(project, globalHeap = false), null, null)
     for (name, i) <- interfaces :+ ("AbstractMethodHandleModel" -> analysisMethodHandles) do

@@ -256,11 +256,27 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def previewFeaturesIsPreviewEnabled()(using Site, Fixed): Option[V] = None
   def continuationSupportIsSupported0()(using Site, Fixed): Option[V] = None
   def bootLoaderSetBootLoaderUnnamedModule0(module: V)(using Site, Fixed): Option[V] = None
+  // the packages of the boot loader (in internal form) and the location of one of them (null if it is not one)
+  def bootLoaderGetSystemPackageNames()(using Site, Fixed): Option[V] = None
+  def bootLoaderGetSystemPackageLocation(name: V)(using Site, Fixed): Option[V] = None
+  // the stack trace of another thread (null if it is not alive), whether finalization is enabled
+  def threadGetStackTrace0(thread: V)(using Site, Fixed): Option[V] = None
+  def finalizerIsFinalizationEnabled()(using Site, Fixed): Option[V] = None
+  // JDK 25: clears the interrupt event of the thread (Windows only, a no-op on the other platforms)
+  def threadClearInterruptEvent()(using Site, Fixed): Option[V] = None
   // the stack walker (java.lang.StackWalker): the natives of StackStreamFactory.AbstractStackWalker fill the buffers of
   // the walker with the frames of the stack (Class objects or StackFrameInfo objects, depending on the mode); the
   // frames of a StackFrameInfo become StackTraceElements with StackTraceElement.initStackTraceElement
   def abstractStackWalkerCallStackWalk(walker: V, mode: V, skipFrames: V, contScope: V, continuation: V, batchSize: V, startIndex: V, frames: V)(using Site, Fixed): Option[V] = None
   def abstractStackWalkerFetchStackFrames(walker: V, mode: V, anchor: V, batchSize: V, startIndex: V, frames: V)(using Site, Fixed): Option[V] = None
+  // the JDK 25 natives: the mode is an int, doStackWalk and fetchStackFrames take and return the number of frames of
+  // the batch (not its end index), and fetchStackFrames also takes the number of frames of the last batch
+  def abstractStackWalkerCallStackWalkCount(walker: V, mode: V, skipFrames: V, contScope: V, continuation: V, bufferSize: V, startIndex: V, frames: V)(using Site, Fixed): Option[V] =
+    abstractStackWalkerCallStackWalk(walker, mode, skipFrames, contScope, continuation, bufferSize, startIndex, frames)
+  def abstractStackWalkerFetchStackFramesCount(walker: V, mode: V, anchor: V, lastBatchFrameCount: V, bufferSize: V, startIndex: V, frames: V)(using Site, Fixed): Option[V] =
+    abstractStackWalkerFetchStackFrames(walker, mode, anchor, bufferSize, startIndex, frames)
+  // JDK 25: fills the name and the descriptor of a StackFrameInfo
+  def stackFrameInfoExpandStackFrameInfo(info: V)(using Site, Fixed): Option[V] = None
   def abstractStackWalkerSetContinuation(walker: V, anchor: V, frames: V, continuation: V)(using Site, Fixed): Option[V] = None
   def stackTraceElementInitStackTraceElement(element: V, frame: V)(using Site, Fixed): Option[V] = None
   // StackWalker.walk and forEach, which call the function or action of the program (the analysis does not analyze
@@ -643,6 +659,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/Thread.interrupt0()V")(a => threadInterrupt0(a(0))),
     op(s"java/lang/Thread.start0()V")(a => threadStart0(a(0))),
     op(s"java/lang/Thread.sleep0(J)V")(a => threadSleep0(a(0))),
+    op(s"java/lang/Thread.sleepNanos0(J)V")(a => threadSleep0(a(0))),
     op(s"java/lang/Thread.yield0()V")(_ => threadYield0()),
     op(s"java/lang/Thread.currentCarrierThread()Ljava/lang/Thread;")(_ => threadCurrentCarrierThread()),
     op(s"java/lang/Thread.ensureMaterializedForStackWalk($Obj)V")(a => threadEnsureMaterializedForStackWalk(a(0))),
@@ -666,6 +683,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       abstractStackWalkerCallStackWalk(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7))),
     op(s"java/lang/StackStreamFactory$$AbstractStackWalker.fetchStackFrames(JJII[$Obj)I")(a =>
       abstractStackWalkerFetchStackFrames(a(0), a(1), a(2), a(3), a(4), a(5))),
+    op(s"java/lang/StackStreamFactory$$AbstractStackWalker.callStackWalk(IILjdk/internal/vm/ContinuationScope;Ljdk/internal/vm/Continuation;II[$Obj)$Obj")(a =>
+      abstractStackWalkerCallStackWalkCount(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7))),
+    op(s"java/lang/StackStreamFactory$$AbstractStackWalker.fetchStackFrames(IJIII[$Obj)I")(a =>
+      abstractStackWalkerFetchStackFramesCount(a(0), a(1), a(2), a(3), a(4), a(5), a(6))),
+    op(s"java/lang/StackFrameInfo.expandStackFrameInfo()V")(a => stackFrameInfoExpandStackFrameInfo(a(0))),
     op(s"java/lang/StackStreamFactory$$AbstractStackWalker.setContinuation(J[${Obj}Ljdk/internal/vm/Continuation;)V")(a =>
       abstractStackWalkerSetContinuation(a(0), a(1), a(2), a(3))),
     op(s"java/lang/StackWalker.walk(Ljava/util/function/Function;)$Obj")(a => stackWalkerWalk(a(0), a(1))),
@@ -684,6 +706,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/ref/Reference.get0()$Obj")(a => referenceGet0(a(0))),
     op(s"java/lang/ref/Reference.refersTo0($Obj)Z")(a => referenceRefersTo0(a(0), a(1))),
     op(s"java/lang/ref/Reference.clear0()V")(a => referenceClear0(a(0))),
+    op(s"java/lang/ref/PhantomReference.clear0()V")(a => referenceClear0(a(0))),
     op(s"java/lang/ref/PhantomReference.refersTo0($Obj)Z")(a => phantomReferenceRefersTo0(a(0), a(1))),
 
 
@@ -801,6 +824,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"jdk/internal/misc/PreviewFeatures.isPreviewEnabled()Z")(_ => previewFeaturesIsPreviewEnabled()),
     op(s"jdk/internal/vm/ContinuationSupport.isSupported0()Z")(_ => continuationSupportIsSupported0()),
     op(s"jdk/internal/loader/BootLoader.setBootLoaderUnnamedModule0(Ljava/lang/Module;)V")(a => bootLoaderSetBootLoaderUnnamedModule0(a(0))),
+    op(s"jdk/internal/loader/BootLoader.getSystemPackageNames()[$Str")(_ => bootLoaderGetSystemPackageNames()),
+    op(s"jdk/internal/loader/BootLoader.getSystemPackageLocation($Str)$Str")(a => bootLoaderGetSystemPackageLocation(a(0))),
+    op(s"java/lang/Thread.getStackTrace0()$Obj")(a => threadGetStackTrace0(a(0))),
+    op(s"java/lang/ref/Finalizer.isFinalizationEnabled()Z")(_ => finalizerIsFinalizationEnabled()),
+    op(s"java/lang/Thread.clearInterruptEvent()V")(_ => threadClearInterruptEvent()),
 
     op(s"java/util/ServiceLoader.load($Cls)Ljava/util/ServiceLoader;")(a => serviceLoaderLoad(a(0))),
     op(s"java/util/ServiceLoader.load(${Cls}Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;")(a => serviceLoaderLoad(a(0), a(1))),

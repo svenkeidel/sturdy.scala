@@ -9,8 +9,14 @@ This file reports how precise and complete the call-site edges of the JVM byteco
 * **Program.**
   * The analysis starts at `Entrypoint.main(String[])` in `entrypoint.jar`. Its classpath is the jars listed in
     the project's `.conf` file, followed by the JDK.
-  * Java 25 projects use the class files from the jmods of JDK 25. Java 8 projects use JDK 8's `rt.jar`, `jce.jar`,
-    `jsse.jar` and `charsets.jar`.
+  * The JDKs are those of the Docker image of JCG that recorded the ground truth: Temurin 25.0.3+9 for the Java 25
+    projects and Temurin 8u342-b07 for the Java 8 projects, with the line numbers of their classes set to pc + 1 by
+    [adjust_linenumber_to_pc](https://github.com/svenkeidel/adjust_linenumber_to_pc).
+    `sbt sturdy_jvm_bytecode/prepareQualitasJdks` installs them in `qualitas-jdks/` (see Reproducing).
+  * Java 25 projects use the class files of all modules of JDK 25 (`lib/rt.jar`, made from `lib/modules`: Temurin 25
+    has no jmods). Java 8 projects use JDK 8's `rt.jar`, `jce.jar`, `jsse.jar` and `charsets.jar`.
+  * The results below were computed with the JDKs of Ubuntu (the jmods of the `java.*` modules of JDK 25), before
+    the JDKs of the Docker image were used.
   * When several jars contain the same class, the first one wins.
   * Classes that match `compare_package`, and classes in the default package, are analyzed. All other classes are
     library code: their methods are not analyzed, and only the library summaries and models apply to them.
@@ -29,7 +35,7 @@ This file reports how precise and complete the call-site edges of the JVM byteco
   * 4 GB heap per project; commons-collections needs 11 GB.
 * **Ground truth.**
   * The dynamic call graph `<project>/Dynamic/<project>-callgraph.csv.gz` of JCG.
-  * The jars are preprocessed so that line = pc + 1. The pcs of OPAL and of the ground truth agree.
+  * The jars and the JDK are preprocessed so that line = pc + 1. The pcs of OPAL and of the ground truth agree.
 * **Call graph.** `QualitasCallGraphs` writes the edges in the CSV format of JCG (`callgraph.JcgCallGraph`), as JCG's
   adapter of OPAL converts them: line = pc + 1, OPAL's lambda proxies `<class>$<method>(<desc>):<pc>$Lambda` are
   renamed to the lambda classes of the JVM `<class>_<method>_<desc>_<pc>$$Lambda`, and the edges of OPAL's
@@ -825,10 +831,17 @@ The fix costs time: more entries are removed and recomputed in the next round (+
 
 ## Reproducing
 
-Requirements: the LFS files of `src/test/resources/qualitas`, and a JDK 25 and a JDK 8 installation.
+Requirements: the LFS files of `src/test/resources/qualitas`, and the JDKs of the projects:
 
+```bash
+# download Temurin 8u342-b07 and 25.0.3+9 (the JDKs of the Docker image of JCG) into sturdy-jvm-bytecode/qualitas-jdks
+# and set their line numbers to pc + 1 with adjust_linenumber_to_pc, as the Dockerfile of the image does
+sbt sturdy_jvm_bytecode/prepareQualitasJdks
+```
+
+`JDK8_HOME` and `JDK25_HOME` default to these JDKs; in the Docker image of JCG, set them to `$JDK8` and `$JDK25`.
 The harness and the test sources need JDK 21 (`sun.misc.Unsafe.shouldBeInitialized` was removed in JDK 22); the JDK 25 is only
-read for its jmods (`JDK25_HOME`).
+read for its class files.
 
 ```bash
 # export the test classpath once (then run the projects with plain java, in parallel if you like)
@@ -838,15 +851,13 @@ sbt "project sturdy_jvm_bytecode" "export Test/fullClasspath" | tail -1 > cp.txt
 ```bash
 # analyze (one or more projects; output: <p>-callgraph.csv.gz, <p>.meta.tsv, and the diagnostics <p>.visited.tsv,
 # <p>.receivers.tsv, <p>.entries.tsv)
-JDK8_HOME=/usr/lib/jvm/java-8-openjdk-amd64 JDK25_HOME=/usr/lib/jvm/java-25-openjdk-amd64 CG_TIMEOUT=600 \
-  java -Xmx4g -Xss64m -cp "$(cat cp.txt)" sturdy.language.bytecode.QualitasCallGraphs out antlr-4.13.2
+CG_TIMEOUT=600 java -Xmx4g -Xss64m -cp "$(cat cp.txt)" sturdy.language.bytecode.QualitasCallGraphs out antlr-4.13.2
 ```
 
 ```bash
 # precision/recall as JCG computes it (<p>-package-precision-recall.json, the classifications
 # <p>-package-<scope>-<metric>.csv.gz, and the summary precision-recall-package.json in out/)
-JDK8_HOME=/usr/lib/jvm/java-8-openjdk-amd64 JDK25_HOME=/usr/lib/jvm/java-25-openjdk-amd64 \
-  java -Xmx8g -cp "$(cat cp.txt)" sturdy.language.bytecode.jcg.QualitasPrecisionRecall out --false-negative-closure-size
+java -Xmx8g -cp "$(cat cp.txt)" sturdy.language.bytecode.jcg.QualitasPrecisionRecall out --false-negative-closure-size
 ```
 
 ```bash

@@ -58,6 +58,10 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   def classGetComponentType(cls: V)(using Site, Fixed): Option[V] = None
   def classGetDeclaredClasses(cls: V)(using Site, Fixed): Option[V] = None
   def classGetDeclaringClass0(cls: V)(using Site, Fixed): Option[V] = None
+  // the simple name of a member or local class (inner name of its InnerClasses entry), null for other classes
+  def classGetSimpleBinaryName0(cls: V)(using Site, Fixed): Option[V] = None
+  // the version of the class file (minor << 16 | major), that of the JDK for primitive types
+  def classGetClassFileVersion0(cls: V)(using Site, Fixed): Option[V] = None
   def classGetEnclosingMethod0(cls: V)(using Site, Fixed): Option[V] = None
   def classGetEnumConstantsShared(cls: V)(using Site, Fixed): Option[V] = None
   def classNewInstance(cls: V)(using Site, Fixed): Option[V] = None
@@ -220,6 +224,8 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
     op(s"$Class.getComponentType()$Cls")(a => classGetComponentType(a(0))),
     op(s"$Class.getDeclaredClasses()$ClsArr")(a => classGetDeclaredClasses(a(0))),
     op(s"$Class.getDeclaringClass0()$Cls")(a => classGetDeclaringClass0(a(0))),
+    op(s"$Class.getSimpleBinaryName0()$Str")(a => classGetSimpleBinaryName0(a(0))),
+    op(s"$Class.getClassFileVersion0()I")(a => classGetClassFileVersion0(a(0))),
     op(s"$Class.getEnclosingMethod0()[$Obj")(a => classGetEnclosingMethod0(a(0))),
     op(s"$Class.getEnumConstantsShared()[$Obj")(a => classGetEnumConstantsShared(a(0))),
     op(s"$Class.newInstance()$Obj")(a => classNewInstance(a(0))),

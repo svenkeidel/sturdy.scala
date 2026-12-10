@@ -244,7 +244,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         case Slot.Elements => Seq(Source.Entries(backing(o)))
         case _ => Seq()
       // the contents of a proxy (whose methods call its invocation handler) are unknown
-      case Some(ViewKind.Proxy) => Seq(Source.Unknown)
+      case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => Seq(Source.Unknown)
       // the contents of a lambda (whose method calls its implementation) are unknown
       case Some(ViewKind.Lambda(_, _)) => Seq(Source.Unknown)
 
@@ -1762,12 +1762,16 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def previewFeaturesIsPreviewEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownBoolean)
   override def continuationSupportIsSupported0()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownBoolean)
   override def bootLoaderSetBootLoaderUnnamedModule0(module: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def finalizerIsFinalizationEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(unknownBoolean)
+  override def threadClearInterruptEvent()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   // the stack walker calls back the walker (doStackWalk), which only the JDK calls, so the models are not reached
   // from the program: the result of the walk and the frames are unknown
   override def abstractStackWalkerCallStackWalk(walker: Value, mode: Value, skipFrames: Value, contScope: Value, continuation: Value, batchSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(frames)(_ => unknownValue))
   override def abstractStackWalkerFetchStackFrames(walker: Value, mode: Value, anchor: Value, batchSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(frames)(_ => mayThrow(topInt, ClassType("java/lang/InternalError"))))
+  override def stackFrameInfoExpandStackFrameInfo(info: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(info)(_ => mayThrow(void, ClassType("java/lang/InternalError"))))
   override def abstractStackWalkerSetContinuation(walker: Value, anchor: Value, frames: Value, continuation: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   override def stackTraceElementInitStackTraceElement(element: Value, frame: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(element)(_ => nonNull(frame)(_ => mayThrow(void, ClassType("java/lang/InternalError")))))
