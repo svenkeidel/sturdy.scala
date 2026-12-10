@@ -209,6 +209,13 @@ val prepareOpenJdkTests = inputKey[Unit]("Downloads and compiles the OpenJDK reg
 val prepareNjrTests = inputKey[Unit]("Downloads and extracts the NJR-1 corpus of Java programs")
 val AsmTools = config("asmtools").hide
 
+// The JDKs of the Qualitas projects (see project/QualitasJdks.scala and QUALITAS.md): the JDKs of the Docker image of JCG
+// that recorded the dynamic call graphs (Temurin 8u342-b07 and 25.0.3+9), with their line numbers set to pc + 1 by
+// adjust_linenumber_to_pc, in sturdy-jvm-bytecode/qualitas-jdks (the defaults of JDK8_HOME and JDK25_HOME).
+//   sbt sturdy_jvm_bytecode/prepareQualitasJdks
+val prepareQualitasJdks = taskKey[Unit]("Downloads the JDKs of the Qualitas projects and adjusts their line numbers")
+val AdjustLineNumbers = config("adjustlinenumbers").hide
+
 lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
   .dependsOn(sturdy_core % "compile->compile")
   .settings(
@@ -232,6 +239,8 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
     scalacOptions += "-deprecation",
     ivyConfigurations += AsmTools,
     libraryDependencies += "org.openjdk.asmtools" % "asmtools-core" % "7.0.b10-ea" % AsmTools,
+    ivyConfigurations += AdjustLineNumbers,
+    libraryDependencies ++= QualitasJdks.adjustDependencies.map(_ % AdjustLineNumbers),
     // the .jasm files in src/test/jasm (methods with instructions that javac does not emit) are assembled with asmtools
     // into the test class path
     Test / resourceGenerators += Def.task {
@@ -263,6 +272,10 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
       import complete.DefaultParsers._
       val source = spaceDelimited("<file-or-url>").parsed.headOption.getOrElse(NjrTests.defaultSource)
       NjrTests.prepare(source, baseDirectory.value / "njr-tests", streams.value.log)
+    },
+    prepareQualitasJdks := {
+      val classpath = update.value.select(configurationFilter(AdjustLineNumbers.name))
+      QualitasJdks.prepare(baseDirectory.value / "qualitas-jdks", classpath, streams.value.log)
     },
   )
 

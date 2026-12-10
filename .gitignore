@@ -101,3 +101,5 @@ sturdy-apron/lib_extra/unix-amd64/
 /sturdy-jvm-bytecode/openjdk-tests/
 # NJR-1 corpus, see prepareNjrTests in build.sbt
 /sturdy-jvm-bytecode/njr-tests/
+# JDKs of the Qualitas projects, see prepareQualitasJdks in build.sbt
+/sturdy-jvm-bytecode/qualitas-jdks/
