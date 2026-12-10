@@ -58,6 +58,7 @@ import scala.jdk.CollectionConverters.*
 //   NJR_WORKERS   number of benchmarks that are run in parallel (default 1)
 //   NJR_GLOBAL_HEAP  false: the analysis uses the flow-sensitive heap instead of the global heap
 //   NJR_DUMP_STATES  directory to which the abstract states recorded for each benchmark are written
+//   NJR_DUMP_OUTPUT  directory to which the outputs of the JVM and of the concrete interpreter are written
 //   NJR_RESUME    true: continues an interrupted run: the benchmarks already listed in the progress file are skipped
 //                 (their results are only in the progress files, not in the reports)
 object NjrTests:
@@ -415,6 +416,10 @@ object NjrTests:
             val violations = interp.toSeq.flatMap(_.violations.values) ++ outcomeViolation
             val outcomeDetail = (outcome.returned.map(r => s"returns ${showAbstract(r)}").toSeq ++
               outcome.thrown.map(t => s"throws ${showAbstract(t)}")).mkString(", ")
+            for dir <- sys.env.get("NJR_DUMP_OUTPUT") do
+              File(dir).mkdirs()
+              Files.writeString(File(dir, s"${b.id}.concrete.txt").toPath, interp.map(_.stdout.toString).getOrElse(""))
+              jvm.foreach(j => Files.writeString(File(dir, s"${b.id}.jvm.txt").toPath, j.output))
             Result(b, jvm, "completed", outcomeDetail.take(200), Some(millis), analyzed, Some(concrete),
               interp.map(_.stdout.toString).getOrElse(""),
               interp.map(_.checkedExecutions).getOrElse(0L), interp.map(_.checkedInstructions.size).getOrElse(0),
