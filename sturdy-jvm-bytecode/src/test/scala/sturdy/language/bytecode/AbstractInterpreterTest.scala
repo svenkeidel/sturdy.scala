@@ -47,7 +47,7 @@ class AbstractInterpreterTest extends AnyFunSuite:
 
 class AbstractInterpreterProgramsTest extends AnyFunSuite:
   // time budget per program. the analysis explores paths separately until they reach a common jump target,
-  // so programs with many branches in long methods may exceed it (see REAL_PROGRAMS.md)
+  // so programs with many branches in long methods may exceed it (see JAVA_ANALYSIS.md)
   val timeoutSeconds = 60
 
   // the analysis must terminate on the main methods of the test programs without crashing

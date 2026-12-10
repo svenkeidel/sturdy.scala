@@ -122,7 +122,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // the copy of an array has the same type, length and elements
   private def cloneArray(a: AbstractArray)(using site: Site): Value =
-    val elements = store.read(a.elements).getOrElse(Value.TopValue)
+    val elements = store.read(a.elements).getOrElse(elementTop(a))
     interp.makeArrayOfLength(site)(arrayAlloc(site), elements, a.arrayType, a.knownLength)
 
   // the copy of an object has the same class and field values; objects of classes that do not implement Cloneable
@@ -317,9 +317,14 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     nonNull(src)(src => nonNull(dest): dest =>
       val srcArrays = src.asRef.arrays
       val destArrays = dest.asRef.arrays
-      val srcElements = srcArrays.toSeq.flatMap(a => store.read(a.elements).toOption) ++
-        Option.when(src.asRef.unknown || src.asRef.objects.nonEmpty)(Value.TopValue)
-      destArrays.foreach(d => srcElements.foreach(e => store.write(d.elements, e)))
+      // a copy between arrays of different primitive component types throws an ArrayStoreException without writing, and
+      // the elements of an unknown source are the unknown value of the component type of the destination
+      val unknownSrc = src.asRef.unknown || src.asRef.objects.nonEmpty
+      destArrays.foreach: d =>
+        val dt = d.arrayType.componentType
+        val compatible = srcArrays.toSeq.filter(s => s.arrayType.componentType == dt || !s.arrayType.componentType.isBaseType && !dt.isBaseType)
+        compatible.flatMap(s => store.read(s.elements).toOption).foreach(e => store.write(d.elements, e))
+        if unknownSrc then store.write(d.elements, topOf(dt))
       // the copy fails if the arrays are not arrays of compatible types or the ranges are not within the arrays
       val storeChecks = for s <- srcArrays.toSeq.map(_.arrayType.componentType); d <- destArrays.toSeq.map(_.arrayType.componentType) yield
         if s.isBaseType || d.isBaseType then (if s == d then Some(false) else Some(true))
@@ -436,11 +441,15 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private def untilStable[A](calls: => A): Seq[A] =
     val results = scala.collection.mutable.ArrayBuffer[A]()
-    var before = store.getState
+    // a global store tells by its version whether it grew; a flow-sensitive one is compared
+    def snapshot: Any = store match
+      case g: sturdy.effect.GlobalMonotone => g.version
+      case _ => store.getState
+    var before = snapshot
     var changed = true
     while changed do
       results += calls
-      val after = store.getState
+      val after = snapshot
       changed = after != before
       before = after
     results.toSeq

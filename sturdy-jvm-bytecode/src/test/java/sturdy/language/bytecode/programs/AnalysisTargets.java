@@ -74,6 +74,40 @@ public class AnalysisTargets {
     public static int branchTaken() { int x = unknownInt(); int y = 0; if (x != 3) { y = 1; } return y; }
     public static int branchNotTaken() { int x = unknownInt(); int y = 0; if (x == 3) { y = 1; } return y; }
     public static int ifElse() { int x = unknownInt(); int y; if (x == 3) { y = 10; } else { y = 20; } return y + 1; }
+    // mutually recursive methods whose in-states differ (the skip flag), as in javacc's TemplateBuilder.process and
+    // processIf: the return is reachable only through the code after the recursive call of process in processIf
+    private static String[] templateLines;
+    private static int templatePos;
+    private static boolean templateIfDone;
+    private static String peekTemplateLine() { return templatePos < templateLines.length ? templateLines[templatePos] : null; }
+    private static String getTemplateLine() { String l = peekTemplateLine(); templatePos++; return l; }
+    private static void processTemplate(boolean skip) {
+        while (peekTemplateLine() != null) {
+            String line = peekTemplateLine();
+            if (line.startsWith("#if")) processTemplateIf(skip);
+            else if (line.startsWith("#")) return;
+            else getTemplateLine();
+        }
+    }
+    private static void processTemplateIf(boolean skip) {
+        String line = getTemplateLine();
+        boolean cond = line.length() > 3;
+        processTemplate(skip || !cond);
+        if (peekTemplateLine() != null && peekTemplateLine().startsWith("#else")) {
+            getTemplateLine();
+            processTemplate(skip || cond);
+        }
+        if (peekTemplateLine() != null && peekTemplateLine().startsWith("#fi")) getTemplateLine();
+        templateIfDone = true;
+    }
+    public static int mutualRecursionTemplate() {
+        templateLines = new String[] { "a", "#if x", "b", "#if", "c", "#else", "d", "#fi", "#fi", "e" };
+        templatePos = 0;
+        templateIfDone = false;
+        processTemplate(false);
+        if (!templateIfDone) throw new IllegalStateException();
+        return templatePos;
+    }
     public static int ifElseFlipped() { int x = unknownInt(); int y; if (x != 3) { y = 10; } else { y = 20; } return y + 1; }
     public static int loopBreak() {
         int r = -1;
@@ -124,5 +158,6 @@ public class AnalysisTargets {
         System.out.println(tableSwitchUnknown());
         System.out.println(lookupSwitchUnknown());
         System.out.println(booleanLogic());
+        System.out.println(mutualRecursionTemplate());
     }
 }

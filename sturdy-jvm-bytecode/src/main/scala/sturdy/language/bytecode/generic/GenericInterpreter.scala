@@ -149,8 +149,12 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // the initialization state of the classes belongs to the state, since it determines which static fields exist
   implicit val effectStack: EffectStack = new EffectStack(
     stateEffects(stack, failure, except, objFieldAlloc, objAlloc, arrayValAlloc, arrayAlloc, store, frame, staticFieldTable, classInitializationState),
-    { case FixIn.Exception => stateEffects(stack, store, frame, staticFieldTable, classInitializationState) },
-    { case FixIn.Exception => stateEffects(stack, store, frame, staticFieldTable, classInitializationState) })
+    { case FixIn.Exception => exceptionEffects },
+    { case FixIn.Exception => exceptionEffects })
+
+  // the effects of the states of exceptions, built once (they are needed for every jump, return and exception); lazy
+  // because stateEffects may use fields of subclasses
+  private lazy val exceptionEffects: EffectList = stateEffects(stack, store, frame, staticFieldTable, classInitializationState)
 
   // the effects that are local to the current method invocation
   private lazy val frameEffects: EffectList = EffectList(stack, frame)
@@ -200,7 +204,14 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
   private lazy val num = GenericInterpreterNumerics[V, ReferenceType](bytecodeOps)
 
+  // The instructions are evaluated in two methods (opcodes below 178, and from 178 on): HotSpot does not compile
+  // methods with more than 8000 bytes of bytecode (-XX:+DontCompileHugeMethods, the default), and a single method
+  // would be interpreted.
   def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
+    if inst.opcode < 178 then evalLocal(inst, mth, pc) else evalGlobal(inst, mth, pc)
+
+  // constants, locals, arrays, the operand stack, arithmetic, branches, switches and returns (opcodes 0 - 177)
+  private def evalLocal(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
     implicit val site: Site = Site.Instruction(mth, pc)
     inst match
       // No Op opcode 0
@@ -514,6 +525,10 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         stack.clearCurrentOperandFrame()
         throwWithState(JvmExcept.Return(voidOps.value(), _))
 
+  // fields, invocations, objects, exceptions, monitors and the instructions from opcode 178 on
+  private def evalGlobal(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
+    implicit val site: Site = Site.Instruction(mth, pc)
+    inst match
       // Load and Store Statics opcode 178 - 179
       case GETSTATIC(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
@@ -782,8 +797,9 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
   // and its static fields have been added to the static address map and store
   def ensureInitialization(mth: Method)(classType: ClassType)(using Fixed, Site): Unit =
     if !requiresInitialization(classType) then return
-    try classInitializationState.get((), classType).option(initializeClass(mth)(classType)):
-      ifInitializationFailed(_)(throwClass(ClassTypeValues.NoClassDefFoundError))
+    try classInitializationState.get((), classType).option(initializeClass(mth)(classType)): state =>
+      ifMaybeUninitialized(classType, state)(initializeClass(mth)(classType)):
+        ifInitializationFailed(_)(throwClass(ClassTypeValues.NoClassDefFoundError))
     catch case _: NoSuchElementException =>
       // this should happen iff this is the first initialization of a class, initialize tables
       classInitializationState.putNew(())
@@ -829,6 +845,13 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     // if nothing was thrown, the initialization was successful
     classInitializationState.set((), classType, initState(InitializationResult.Success))
     classInitialized(classType)
+
+  // An abstract initialization state can describe a class that is not initialized on some paths (the join of a state
+  // in which the class is initialized and one in which it is not): then the analysis must both run the initialization
+  // (`uninitialized`) and continue with the class initialized (`initialized`, with the state of the initialized
+  // paths). Otherwise only `initialized`.
+  protected def ifMaybeUninitialized(classType: ClassType, state: InitState)(uninitialized: => Unit)(initialized: InitState => Unit): Unit =
+    initialized(state)
 
   // classes whose static initializer should not be executed, because the interpreter models them
   protected def requiresInitialization(classType: ClassType): Boolean = true

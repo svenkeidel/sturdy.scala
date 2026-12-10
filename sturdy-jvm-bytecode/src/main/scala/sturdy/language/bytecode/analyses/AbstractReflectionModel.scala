@@ -246,7 +246,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
   private def withArguments(m: Method, argsArray: Value)(f: Seq[Value] => Value)(using Site): Value =
     val params = m.parameterTypes
     onRef(argsArray)(_ => iae) { a =>
-      val element = store.read(a.elements).getOrElse(Value.TopValue)
+      val element = store.read(a.elements).getOrElse(elementTop(a))
       a.knownLength match
         case Some(n) if n != params.size => iae
         case Some(_) => withConverted(params.map(convertArg(_, element)), false)(f)
@@ -339,7 +339,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
   private def parameterTypes(v: Value): Seq[Option[(Option[Set[Type]], Option[Int])]] =
     val r = ref(v)
     r.arrays.toSeq.map: a =>
-      val element = ref(store.read(a.elements).getOrElse(Value.TopValue))
+      val element = ref(store.read(a.elements).getOrElse(elementTop(a)))
       val types = Option.when(!element.unknown && element.arrays.isEmpty && element.objects.forall(classObjectType(_).isDefined))(element.objects.flatMap(classObjectType))
       Some((types, a.knownLength))
     ++ Option.when(r.maybeNull)(Some((Some(Set()), Some(0)))) ++ Option.when(r.unknown)(None)

@@ -11,6 +11,13 @@ import scala.collection.{immutable, mutable}
  * can then keep the cache entries that did not read a part of the global state that changed in the round.
  *
  * The keys of reads are interned to integers, and reads are sets of integers.
+ *
+ * Opts.endWithoutConfirmingRound: the tracker also records whether a round is *dirty*, i.e., whether some computation
+ * of the round may have read a value that differs from the value at the end of the round. The global state only
+ * grows; a round is dirty if a key grows (`grew`) after the round read it, or if the round reuses a result of an
+ * earlier round that read a key that grew in the round before the reuse. A round that is not dirty read only the
+ * values at its end: it is a round in the global state at its end, and no further (confirming) round is needed
+ * (`roundsEarly_sound` in sturdy-fixpoint-lean).
  */
 final class ReadTracker:
   import ReadTracker.Collected
@@ -26,10 +33,58 @@ final class ReadTracker:
 
   private def idOf(key: Any): Int = ids.getOrElseUpdate(key, ids.size)
 
+  // the current round, the keys that it read (also outside of computations of nodes and through reused results), the
+  // keys that grew in it (only keys that were ever read have an id), and whether it is dirty
+  private var round: Int = 0
+  private val roundReads: mutable.BitSet = mutable.BitSet()
+  private val roundGrown: mutable.BitSet = mutable.BitSet()
+  private var _dirty: Boolean = false
+
+  /** Starts a round. */
+  def startRound(): Unit =
+    round += 1
+    dirtyCause = null
+    dirtyGrowths = 0
+    dirtyReuses = 0
+    untrackedGrowths = 0
+    roundReads.clear()
+    roundGrown.clear()
+    _dirty = false
+
+  /** Whether a computation of the current round may have read a value that differs from its value at the end of the
+   * round. */
+  def dirty: Boolean = _dirty
+
+  /** For diagnostics: what made the round dirty first, the number of keys that grew after the round read them, and
+   * the number of reused results that read a key that grew before the reuse. */
+  var dirtyCause: Any = null
+  var dirtyGrowths: Int = 0
+  var dirtyReuses: Int = 0
+  var untrackedGrowths: Int = 0
+
+  /** The value of the key grew. `tracked = false` for keys whose state does not carry over from the previous round
+   * (the global tables of Opts.globalClassState, which every round rebuilds, and whose class initializations read a
+   * table entry before they grow it in every round): they do not make the round dirty, and the analysis compares them
+   * at the ends of two rounds instead; such growths after a read are only counted (`untrackedGrowths`). */
+  def grew(key: Any, tracked: Boolean = true): Unit = ids.get(key) match
+    case Some(id) =>
+      if (roundReads.contains(id)) {
+        if (tracked) {
+          _dirty = true
+          dirtyGrowths += 1
+          if (dirtyCause == null) dirtyCause = ("grew after read", key)
+        } else untrackedGrowths += 1
+      }
+      if (tracked) roundGrown += id
+    case None => ()
+
   /** The current computation reads the key. */
-  def read(key: Any): Unit = collectors match
-    case c :: _ => c.reads += idOf(key)
-    case Nil => ()
+  def read(key: Any): Unit =
+    val id = idOf(key)
+    roundReads += id
+    collectors match
+      case c :: _ => c.reads += id
+      case Nil => ()
 
   /** The current computation writes the value (the value of the key after the write). */
   def write(key: Any, value: Any): Unit = collectors match
@@ -49,11 +104,20 @@ final class ReadTracker:
             p.reads |= c.reads
             if c.writes.nonEmpty then p.writes = p.writes ++ c.writes
           case Nil => ()
-        Collected(immutable.BitSet.fromBitMaskNoCopy(c.reads.toBitMask), c.writes)
+        Collected(immutable.BitSet.fromBitMaskNoCopy(c.reads.toBitMask), c.writes, round)
       case Nil => ReadTracker.empty
 
   /** The current computation reuses a result: adds its reads and writes, and replays its writes. */
   def reuse(r: Collected): Unit =
+    if (r.reads.nonEmpty) {
+      // a result of an earlier round read the values at the start of this round
+      if (r.round < round && roundGrown.nonEmpty && (r.reads & roundGrown).nonEmpty) {
+        _dirty = true
+        dirtyReuses += 1
+        if (dirtyCause == null) dirtyCause = ("reused result of round " + r.round, (r.reads & roundGrown).size)
+      }
+      roundReads |= r.reads
+    }
     collectors match
       case c :: _ =>
         if r.reads.nonEmpty then c.reads |= r.reads
@@ -66,8 +130,9 @@ final class ReadTracker:
     immutable.BitSet.fromSpecific(keys.iterator.flatMap(ids.get))
 
 object ReadTracker:
-  final case class Collected(reads: immutable.BitSet, writes: immutable.Map[Any, Any]):
+  /** The reads and writes of a computation, and the round in which it ran (the earliest one, for merged results). */
+  final case class Collected(reads: immutable.BitSet, writes: immutable.Map[Any, Any], round: Int = Int.MaxValue):
     def merge(that: Collected): Collected =
       if that.reads.isEmpty && that.writes.isEmpty then this
-      else Collected(reads | that.reads, if that.writes.isEmpty then writes else writes ++ that.writes)
+      else Collected(reads | that.reads, if that.writes.isEmpty then writes else writes ++ that.writes, math.min(round, that.round))
   val empty: Collected = Collected(immutable.BitSet.empty, immutable.Map())

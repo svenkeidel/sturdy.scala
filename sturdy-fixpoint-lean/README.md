@@ -20,9 +20,9 @@ most the axioms `propext` and `Quot.sound` (checked with `#print axioms` in `Exa
 | `WideningOrder.lean` | soundness up to widening of the call (`⊑↑`), for which `φ_stackWiden` is sound |
 | `Iteration.lean` | the iteration strategies `innermost`, `outermost`, `topmost` with stack widening, restarts of frames, per-frame stability and reads of a global state (`Iter.solve_sound`, `Iter.run_sound`) |
 | `IterationExample.lean` | runs of the three strategies, with and without stack widening, with and without restarts |
-| `StackedFrames.lean` | the stack `StackedFrames` (`StackConfig.StackedCfgNodes`) with the three iteration strategies: cache entries per frame, shared by instances with different in-states (`Frames.run_sound`, `Frames.innermost_sound`) |
+| `StackedFrames.lean` | the stack `StackedFrames` (`StackConfig.StackedCfgNodes`) with the three iteration strategies: cache entries per frame, shared by instances with different in-states (`Frames.run_sound`, `Frames.innermost_sound`, `Frames.topmost_sound`) |
 | `StackedFramesExample.lean` | runs of `StackedFrames` with the three strategies |
-| `Rounds.lean` | rounds with a global state that keep the stable cache entries whose reads did not change (`Rounds.rounds_sound`) |
+| `Rounds.lean` | rounds with a global state that keep the stable cache entries whose reads did not change (`Rounds.rounds_sound`); rounds that end without a confirming round (`Rounds.roundsEarly_sound`) |
 | `MonotoneState.lean`, `Algorithm.lean`, `Example.lean` | a fixpoint algorithm with a monotone global heap (below) |
 
 ## The fixpoint combinators of `sturdy.fix`
@@ -50,7 +50,7 @@ on state, or on the abstract interpreter itself.
 | `contextSensitive`, `checkThreadInterrupted` | `wrap` (result-preserving) | `wrap_sound` |
 | `φ_stackWiden`, `φ_callsiteSensitive` | `stackWiden`, `callsiteSensitive` | `stackWiden_soundUp`, `callsiteSensitive_soundUp` (for `⊑↑`); `stackWiden_not_sound` (for `⊑`) |
 | `iter.innermost`, `iter.outermost`, `iter.topmost`, `StackedStates`, `ContextualInStateWidening`, `Opts.restartFrames` | `Iter.fixCall`, `Iter.solve`, `Iter.Restart` | `Iter.solve_sound`, `Iter.solve_isSome` |
-| `iter.innermost`, `iter.outermost`, `iter.topmost` with `StackedFrames` (`StackConfig.StackedCfgNodes`) | `Frames.fixCall`, `Frames.run` | `Frames.run_sound`, `Frames.innermost_sound` |
+| `iter.innermost`, `iter.outermost`, `iter.topmost` with `StackedFrames` (`StackConfig.StackedCfgNodes`) | `Frames.fixCall`, `Frames.run` | `Frames.run_sound`, `Frames.innermost_sound`, `Frames.topmost_sound` |
 
 Stateful combinators (`Unwind`, `Log`, `ContextSensitive`, the predecessor of the control-flow graph) are modelled
 as in the paper, which threads such state through the arrow computation: the state is information available at the
@@ -135,29 +135,50 @@ then has at most one frame on the stack, whose in-state grows like the in-state 
 algorithm, and the number of restarts is bounded by the height of the in-states. `Iter.solve_sound` holds for every
 restart rule, and `Iter.solve_isSome` still holds since restarts only target frames on the stack (`grow_live`).
 
-**Loop heads** (`Opts.restartLoopsInInvocation`, `Opts.joinLoops`). Loop heads are fixpoint nodes keyed by their
+**Loop heads** (`Opts.restartLoopsInInvocation`; the former `Opts` 10, removed). Loop heads are fixpoint nodes keyed by their
 in-state too, so a loop whose in-state changes in an iteration unfolds as well. The restart rule may choose the active
 frame of the same loop head if it belongs to the current invocation of the method (`Opts.restartLoopsInInvocation`:
 the `Restart` rule chooses any frame on the stack, or none). Alternatively, the stack
-widening `StackWidening.joinActive` (`Opts.joinLoops`) widens a request of a loop head with the in-state of the active
+widening `StackWidening.joinActive` (the former `Opts` 10, superseded by 11) widens a request of a loop head with the in-state of the active
 frame of that loop head (`a ≤ join t a`): a covered request is a recurrent call of that frame, otherwise a new frame
 with the joined in-state is pushed, keeping the frames above the active one. Both are instances of the rules above,
 so `Iter.solve_sound` covers them.
 
+**Unstable entries** (`Config.readUnstable`, `storeIntermediateOutput`). A request without a stable entry may be
+answered with an unstable entry of an earlier frame (`ucache`); the dependencies and reads of the entry become
+dependencies and reads of the current frame. A popped frame stores its result as an unstable entry, with the
+dependencies of the frame, if nothing grew in it without being iterated on (`popUnstable`). Such an entry is justified
+relative to the hypotheses that its dependencies are answered by their current cache entries (`UnstableOK`, part of
+the invariant). When the frame of a dependency `a` is popped, the entries that depend on `a` either have the
+hypothesis about `a` discharged (if `a`'s result is below its cache entry and justified), and then depend on the
+dependencies of `a`'s frame and read its reads, or are removed (if `a`'s entry grew, or its frame was abandoned or
+restarted) (`popUnstable_ok`). So a restart removes the unstable entries computed from a recurrent call of the
+restarted frame. `IterationExample.lean` (`pprog`) has the pattern of `TemplateBuilder.process` in javacc. If the
+variant of `popUnstable` keeps these entries (`StackedStates`, whose dependency tracking loses them), the result for
+all three strategies is `n 1`, below the least fixpoint `n 3`.
+
 * **`Iter.solve_sound`**, **`Iter.run_sound`**: for *every* iteration strategy, stack widening operator, restart
-  rule, widening operator for the cache and stability rule that only marks frames stable that do not depend on recurrent calls
+  rule, widening operator for the cache, choice of reading unstable entries and stability rule that only marks frames stable that do not depend on recurrent calls
   below them (`Stability.ok`), if the algorithm returns a result, it over-approximates the collecting semantics of the initial call. The proof
   follows the argument of Theorems 5.7 and 5.8: every result carries a justified set relative to the hypotheses that
   the recurrent calls on the stack are answered correctly by their cache entries; a hypothesis is discharged when the
   call is popped with a result below its cache entry, and none remain when the stack is empty. Moreover, every stable
   cache entry carries a justified set whose computations only read the parts of the global state recorded with the
-  entry (`StableOK`, `Iter.run_ok`), which is what `Rounds.lean` needs.
+  entry (`StableOK`, `Iter.run_ok`), and the result carries a justified set that only reads the reads of the run,
+  which is what `Rounds.lean` needs.
+* **`Iter.run_congr`**: a run depends only on what it read. If the algorithm returns a result in the global state
+  `g`, it returns the same result and final state in every global state that agrees with `g` on the reads of the run
+  (proven by induction on the fuel, mirroring `fixCall`, `frame` and `runBody`: every read is recorded in the reads of
+  the state, reads only grow, and nothing else of a run depends on the global state).
 * **`Iter.solve_isSome`**: for `innermost`, `outermost` and `topmost`, the algorithm never returns a result that grew
   without being iterated on, so `solve` returns a result whenever the algorithm terminates within its fuel.
 
-Differences to the Scala implementation: the cache only answers requests with stable entries (`StackedStates` with
-`storeIntermediateOutput = true`, the default, also reads unstable entries of earlier frames and invalidates them by
-dependency tracking, which is not modelled); entries are also marked stable below the topmost call for `topmost`; the
+Differences to the Scala implementation: unstable entries record the set of calls on which they depend, while
+`StackedStates` only records the lowest stack height (`OutCacheEntry.dep`, resolved for one level of popped frames,
+unknown otherwise) and invalidates along `dependencies` when a frame iterates. After a restart, this keeps entries
+readable that the model removes, which is unsound (the false negatives of `topmost` with restarts in javacc). The model
+does not store results that grew without being iterated on as unstable entries; `StackedStates` does, and reads them
+only in iterations whose results are not used (argued informally); the
 `looping` flag is saved and restored per frame instead of being global; the frames that a restart abandons still
 store unstable cache entries (`StackedStates` does not store entries while a restart is pending); termination is not formalized (the algorithm
 takes fuel). See the header of `Iteration.lean` for details.
@@ -193,6 +214,14 @@ Before the fixes below, `StackedFrames` was unsound; the counterexamples are in
   answered them (`ver` unchanged). Stable entries are justified for the call of the in-cache (`StableOK`).
 * **`Frames.innermost_sound`**: with `innermost`, every result of the analysis is returned and sound (Scala's
   `Innermost` does not check `looping`; `Outermost` and `Topmost` check `someComponentIsLooping`).
+* **`Frames.topmost_sound`**: with `topmost`, every result of the analysis is returned and sound. `topmost` analyzes
+  the call at the bottom of the stack again whenever something in its analysis grew, so the analysis it returns used
+  no result that grew without being iterated on (`bottom_looping`, for every strategy that iterates at the empty stack
+  whenever something grew, `IteratesAtBottom`). In Scala, `Topmost` repeats the bottom call while
+  `someComponentIsLooping`; at the bottom of the stack this is the propagated `looping` of the model, since `topmost`
+  never iterates inner frames. `StackedFrames` marks its entries stable itself (the markers that `Topmost` calls are
+  empty), and has no restarts. (The analysis of JVM bytecode no longer offers `StackedFrames`: the former `Opts` 15 was removed, as it does not
+  finish the first round on javacc.)
 
 Differences to the Scala implementation: instances are identified by a counter instead of the stack height; the
 out-state of a recurrent call is not joined with the current out-state; `looping` is saved and restored per frame
@@ -218,14 +247,32 @@ cache entries that are stable and did not read a part that changed (`startNextRo
 This needs a global state that only grows and that the next round starts with. It does not hold for the global class
 initialization state and static field table of `Opts.globalClassState`, which are reset at the start of every round
 and rebuilt during it: a read early in a round may see a smaller value than later reads of the same round, also in
-the final round. `Opts.globalClassState` is therefore *not* covered by the proofs.
+the final round. `Opts.globalClassState` is therefore *not* covered by the proofs. (`Opts.endWithoutConfirmingRound`,
+see below, does not change this: class initialization reads an entry of the tables before it grows it in every round,
+so the tables do not make a round dirty, and a round still ends only if the tables are the same as at the end of the
+previous round.)
+
+**Ending without a confirming round** (`Rounds.roundsEarly`, `Opts.endWithoutConfirmingRound`). `rounds` ends when a
+round changes nothing, so the final round only confirms the round before it. `roundsEarly` ends as soon as the round
+read no part of the global state that changed in the round, with or without a cache that is kept across rounds:
+
+* **`Rounds.roundsEarly_sound`**: if `roundsEarly` returns a result, it over-approximates the collecting semantics of
+  the initial call for the abstract interpreter in the final global state `gf` (the justified set of the result only
+  reads unchanged parts, `justifiedRelR_transfer`), and the final round *is* a round of the algorithm in `gf`
+  (`run_congr`) that changes nothing, provided that joining the writes of a round twice is joining them once
+  (`next_idem`). So the confirming round would compute the same, and `round_sound` applies to the final round.
+
+In `sturdy.scala`, the heap grows during a round, and `ReadTracker` marks the round *dirty* when a heap cell grows after
+the round read it, or when the round reuses a cache entry of an earlier round that read a cell that grew in the round
+before the reuse. A round that is not dirty read only the values at its end, which is the condition of
+`roundsEarly` (a read of a value equal to the final one is a read in the final state, as in `runsRT_unchanged`).
 
 ## A fixpoint algorithm with a monotone global state
 
 ### Motivation
 
 The constant analysis of `sturdy-jvm-bytecode` spends most of its time joining and hashing stores (see
-`sturdy-jvm-bytecode/REAL_PROGRAMS.md`, "Running time of the constant analysis"): the in-state of every fixpoint
+`sturdy-jvm-bytecode/JAVA_ANALYSIS.md`, "Running time of the constant analysis"): the in-state of every fixpoint
 node, the states of all pending jumps and exceptions, and the states of all alternative computations contain the
 whole heap, and a method is analyzed again for every heap in which it is called. The heap of the analysis only grows
 (all heap updates are weak). The idea is to take the heap out of the cached state: one global heap that only grows,
@@ -305,7 +352,8 @@ final heap must not write anything new: otherwise reads that happened earlier in
   alternatives accumulate in the store, which only grows (the global heap `Hg`).
 * `AbstractInterpreter.inRounds`: every round analyzes the program with the heap of the previous round as global heap
   (and, with `Opts.cacheAcrossRounds`, the fixpoint cache entries of the previous round that are still valid, see
-  `Rounds.lean`; otherwise fresh fixpoint caches), until a round does not grow the heap. In the final round, every read sees the final
+  `Rounds.lean`; otherwise fresh fixpoint caches), until a round does not grow the heap, or, with
+  `Opts.endWithoutConfirmingRound`, until a round read no cell that it grew later (`Rounds.roundsEarly`). In the final round, every read sees the final
   heap and nothing new is written, so the round is a fixpoint computation for the abstract interpreter specialized to
   the final heap, computed by the existing fixpoint algorithm (`φ_innermost` with stack widening); its result is sound
   by `round_sound`.
@@ -314,5 +362,5 @@ final heap must not write anything new: otherwise reads that happened earlier in
 
 The heap becomes flow-insensitive: a read sees all values written anywhere in the program, also later. Since all heap
 updates of the analysis are weak and the fields of new objects are joined with their default values, the loss is
-limited to reads that precede writes (e.g., `++count` on a new object). See `sturdy-jvm-bytecode/REAL_PROGRAMS.md`
+limited to reads that precede writes (e.g., `++count` on a new object). See `sturdy-jvm-bytecode/JAVA_ANALYSIS.md`
 for the evaluation.

@@ -11,7 +11,7 @@ import sturdy.effect.callframe.JoinableDecidableCallFrame
 import sturdy.effect.except.{Except, JoinedExcept}
 import sturdy.effect.failure.{CollectedFailures, Failure}
 import sturdy.effect.operandstack.JoinableDecidableOperandStack
-import sturdy.effect.store.{AStoreThreaded, Store}
+import sturdy.effect.store.{AStoreMonotone, AStoreThreaded, Store}
 import sturdy.effect.symboltable.JoinableDecidableSymbolTable
 import sturdy.fix
 import sturdy.fix.StackConfig.StackedStates
@@ -195,6 +195,37 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         v1.unknown || v2.unknown)
       MaybeChanged(joined, v1)
 
+  // the unknown value of an element of the array. An element cell that may be unbound is read as the join of its value
+  // with this value: it must have the type of the elements (the untyped TopValue has no size category, which, e.g.,
+  // dup2 needs).
+  def elementTop(a: AbstractArray): Value = topOf(a.arrayType.componentType)
+
+  // the unknown value that the array load instruction at the site reads from an unknown array
+  def loadedTop(site: Site): Value = site match
+    case Site.Instruction(m, pc) if m != null && m.body.isDefined => m.body.get.instructions(pc) match
+      case org.opalj.br.instructions.LALOAD => topOf(LongType)
+      case org.opalj.br.instructions.DALOAD => topOf(DoubleType)
+      case org.opalj.br.instructions.FALOAD => topOf(FloatType)
+      case org.opalj.br.instructions.IALOAD | org.opalj.br.instructions.BALOAD | org.opalj.br.instructions.CALOAD |
+           org.opalj.br.instructions.SALOAD => topOf(IntegerType)
+      case org.opalj.br.instructions.AALOAD => topOf(ClassType.Object)
+      case _ => Value.TopValue
+    case _ => Value.TopValue
+
+  // whether the array load instruction at the site can read from an array of the component type
+  def loads(site: Site, componentType: FieldType): Boolean = site match
+    case Site.Instruction(m, pc) if m != null && m.body.isDefined => (m.body.get.instructions(pc), componentType) match
+      case (org.opalj.br.instructions.LALOAD, t) => t == LongType
+      case (org.opalj.br.instructions.DALOAD, t) => t == DoubleType
+      case (org.opalj.br.instructions.FALOAD, t) => t == FloatType
+      case (org.opalj.br.instructions.IALOAD, t) => t == IntegerType
+      case (org.opalj.br.instructions.BALOAD, t) => t == ByteType || t == BooleanType
+      case (org.opalj.br.instructions.CALOAD, t) => t == CharType
+      case (org.opalj.br.instructions.SALOAD, t) => t == ShortType
+      case (org.opalj.br.instructions.AALOAD, t) => t.isReferenceType
+      case _ => true
+    case _ => true
+
   // the unknown value of a type
   def topOf(ty: Type): Value = ty match
     case BooleanType | ByteType | CharType | ShortType | IntegerType => Value.Int32(topI32)
@@ -353,13 +384,21 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation at $ctx on object $ref")) ++
         Option.when(ref.mayBeNull)(() => throwClass(ctx)(ClassType.NullPointerException)))(onUnknown)
 
+    // the elements of the array, with the top of the component type in place of an untyped top
+    private def element(a: AbstractArray): Value = store.read(a.elements).getOrElse(elementTop(a)) match
+      case Value.TopValue => elementTop(a)
+      case v => v
+
     override def get(ctx: ArrayOpContext)(ref: RefValue, idx: I32): JOption[WithJoin, Value] =
-      withArrays[JOptionA[Value]](ctx, ref) { a =>
+      // the verifier guarantees that the array has the component type the load instruction reads: arrays of another
+      // component type are imprecisions of the analysis, and joining their elements would give an untyped top
+      val loaded = ref.copy(arrays = ref.arrays.filter(a => loads(ctx, a.arrayType.componentType)))
+      withArrays[JOptionA[Value]](ctx, loaded) { a =>
         inBounds(a, idx) match
-          case Some(true) => JOptionA.Some(store.read(a.elements).getOrElse(Value.TopValue))
+          case Some(true) => JOptionA.Some(element(a))
           case Some(false) => JOptionA.None()
-          case None => JOptionA.NoneSome(store.read(a.elements).getOrElse(Value.TopValue))
-      } (JOptionA.NoneSome(Value.TopValue))
+          case None => JOptionA.NoneSome(element(a))
+      } (JOptionA.NoneSome(loadedTop(ctx)))
 
     override def set(ctx: ArrayOpContext)(ref: RefValue, idx: I32, v: Value): JOption[WithJoin, Unit] =
       withArrays[JOptionA[Unit]](ctx, ref) { a =>
@@ -537,14 +576,23 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     while true do
       round += 1
       val interp = mk(heap)
+      interp.startRoundTracking()
+      val version = storeVersion(interp)
       val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
       val grown = interp.store.getState
-      if grown == heap then result match
+      // Opts.endWithoutConfirmingRound: a round that read no value that a later write of the round grew is a round in
+      // the heap at its end (see inRoundsWithCache)
+      if storeVersion(interp) == version || Opts.endWithoutConfirmingRound && !interp.roundDirty then result match
         case Right(r) => return Rounds(interp, r, round)
         case Left(e) => throw e
       if round >= maxRounds then throw IllegalStateException(s"the heap still grows after $maxRounds rounds")
       heap = grown
     throw IllegalStateException("unreachable")
+
+  // the version of the global store of the instance (see GlobalMonotone): it increases exactly when the store grows
+  private def storeVersion(interp: Instance): Long = interp.store match
+    case s: AStoreMonotone[?, ?, ?] => s.version
+    case _ => throw IllegalStateException("rounds need a global store")
 
   private def inRoundsWithCache[I <: Instance, R](mk: Map[abstractions.Addr, Value] => I, initialHeap: Map[abstractions.Addr, Value],
                                                   maxRounds: Int)(run: I => R): Rounds[I, R] =
@@ -559,10 +607,16 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       if round > 1 then interp.effectStack.setAllState(initialState)
       interp.resetRound()
       interp.roundStarted(round)
+      interp.startRoundTracking()
+      val version = storeVersion(interp)
       val result = try Right(run(interp)) catch case e: SturdyThrowable => Left(e)
       val grown = interp.store.getState
       val grownTables = interp.classStateSnapshot
-      if grown == heap && (tables == null && grownTables.isEmpty || grownTables == tables) then
+      // Opts.endWithoutConfirmingRound: a round that read no value that a later write of the round grew (and reused
+      // no result of an earlier round that read a value that grew before the reuse) is a round in the heap at its
+      // end, which a confirming round would repeat (roundsEarly_sound in sturdy-fixpoint-lean)
+      val clean = Opts.endWithoutConfirmingRound && !interp.roundDirty
+      if (storeVersion(interp) == version || clean) && (tables == null && grownTables.isEmpty || grownTables == tables) then
         interp.roundsFinished()
         result match
           case Right(r) => return Rounds(interp, r, round)
@@ -604,15 +658,29 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     override protected def leaveThrownState(): Unit = stack.clearCurrentOperandFrame()
 
     // with Opts.cacheAcrossRounds: the reads of the heap by the computations of fixpoint nodes, and the iteration
-    // combinator that holds the fixpoint cache
-    private val readTracker: fix.ReadTracker = if globalHeap && Opts.cacheAcrossRounds then fix.ReadTracker() else null
-    private var iteration: fix.iter.Innermost[FixIn, FixOut, Unit] = null
+    // combinator that holds the fixpoint cache. With Opts.endWithoutConfirmingRound, the tracker also tells whether a
+    // round read a value that a later write of the round grew (ReadTracker.dirty), also without Opts.cacheAcrossRounds.
+    private val readTracker: fix.ReadTracker =
+      if globalHeap && (Opts.cacheAcrossRounds || Opts.endWithoutConfirmingRound) then fix.ReadTracker() else null
+    // the iteration strategy (Opts.topmost: topmost, otherwise innermost) with the options of StackedStates
+    private var iteration: fix.iter.StackOptions[FixIn] = null
 
     /** For diagnostics: the active frames of the fixpoint (node and in-state), from the bottom of the stack to the top. */
     def fixpointFrames: Seq[(FixIn, Any)] = if iteration == null then Seq() else iteration.activeFrames
 
     // called at the start of each round of inRounds with Opts.cacheAcrossRounds
     def roundStarted(round: Int): Unit = ()
+
+    // starts the round in the read tracker, see ReadTracker.dirty
+    private[AbstractInterpreter] def startRoundTracking(): Unit = if readTracker != null then readTracker.startRound()
+
+    // whether a computation of the current round may have read a value that a later write of the round grew
+    def roundDirty: Boolean = readTracker == null || readTracker.dirty
+
+    // for diagnostics: why the round is dirty
+    def roundDirtyCause: String =
+      if readTracker == null then "no read tracker"
+      else s"dirty=${readTracker.dirty} growths=${readTracker.dirtyGrowths} reuses=${readTracker.dirtyReuses} first=${readTracker.dirtyCause} tables=${readTracker.untrackedGrowths}"
 
     // called after the final round of inRounds with Opts.cacheAcrossRounds
     def roundsFinished(): Unit = ()
@@ -636,7 +704,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           fix.filter[FixIn, FixOut](_.isInstanceOf[FixIn.Jump],
             // the outputs of non-recursive fixpoint nodes (join points and method entries) are cached: otherwise the
             // analysis recomputes the rest of a method each time it reaches a join point in the same state
-            { iteration = fix.iter.innermost[FixIn, FixOut, Unit](StackedStates(storeNonrecursiveOutput = true, readTracker = readTracker))
+            { val stackConfig = StackedStates(storeNonrecursiveOutput = true,
+                readTracker = if Opts.cacheAcrossRounds then readTracker else null)
+              val combinator: fix.Combinator[FixIn, FixOut] & fix.iter.StackOptions[FixIn] =
+                if Opts.topmost then fix.iter.topmost[FixIn, FixOut, Unit](stackConfig)
+                else fix.iter.innermost[FixIn, FixOut, Unit](stackConfig)
+              iteration = combinator
               // with Opts.restartFrames, recursive calls of a method restart its active frame with the joined in-state
               if Opts.restartFrames then iteration.setRestartable:
                 case FixIn.Jump(0, _) => true
@@ -647,10 +720,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
               if Opts.restartFrames && Opts.restartLoopsInInvocation then iteration.setRestartOwner:
                 case FixIn.Jump(pc, mth) if pc != 0 => Some(FixIn.Jump(0, mth))
                 case _ => None
-              if Opts.joinLoops then iteration.setJoinedPush:
-                case FixIn.Jump(pc, _) => pc != 0 && !Opts.restartLoopsInInvocation
-                case _ => false
-              iteration }
+              combinator }
           )
         )
       ).fixpoint
@@ -677,8 +747,16 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     override val staticAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
       case Site.StaticInitialization(ident) => PowersetAddr(Addr.Static(ident))
       case site => throw IllegalArgumentException(s"unexpected site for static field allocation: $site")
-    override val store: AStoreThreaded[abstractions.Addr, Addr, Value] = new AStoreThreaded(initStore)
-    if readTracker != null then store.readListener = a => readTracker.read(a)
+    // a global store is a GlobalMonotone effect: it is left out of the effect lists (stateEffects), so it is threaded
+    // through alternative computations and is not part of any state of the fixpoint, and its version tells whether a
+    // round grew it
+    override val store: AStoreThreaded[abstractions.Addr, Addr, Value] =
+      if globalStore then new AStoreMonotone(initStore) else new AStoreThreaded(initStore)
+    if readTracker != null then
+      store.readListener = a => readTracker.read(a)
+      store match
+        case s: AStoreMonotone[abstractions.Addr, Addr, Value] @unchecked => s.growListener = a => readTracker.grew(a)
+        case _ => ()
     override val frame = JoinableDecidableCallFrame(0, List())
     override val project: Project[URL] = proj
 
@@ -688,16 +766,29 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       case InitializationResult.Success => AbstractInitState.Success
       case InitializationResult.Failure => AbstractInitState.Failure
     override def ifInitializationFailed(state: InitState)(failed: => Unit)(using Site): Unit = AbstractInitState.ifFailed(state)(failed)
-    override val classInitializationState: GlobalTable[ClassType, InitState] = GlobalTable[ClassType, InitState]("init")
+    // A class that is not in the table is not initialized: joined with a state in which it is, it may or may not be
+    // initialized (AbstractInitState.MaybeUninitialized). Taking the initialized side would skip its static
+    // initializer on the paths on which it is not initialized (unsound, e.g., with the joined in-states of Opts 6).
+    override val classInitializationState: GlobalTable[ClassType, InitState] = new GlobalTable[ClassType, InitState]("init"):
+      override protected def joinUnbound(entry: InitState): InitState = entry match
+        case m: AbstractInitState.MaybeUninitialized => m
+        case s => AbstractInitState.MaybeUninitialized(s)
+    override protected def ifMaybeUninitialized(classType: ClassType, state: InitState)(uninitialized: => Unit)(initialized: InitState => Unit): Unit =
+      state match
+        case AbstractInitState.MaybeUninitialized(s) =>
+          AbstractInterpreter.joinAll(Seq(() => uninitialized, () =>
+            // on the paths on which the class is initialized, its state is s
+            classInitializationState.set((), classType, s)
+            initialized(s)))
+        case s => initialized(s)
     override val staticFieldTable: GlobalTable[FieldName, AddrSet] = GlobalTable[FieldName, AddrSet]("static")
 
     // Whether the class initialization state and the static field table are global states, like a global store
     private def globalClassState: Boolean = globalHeap && Opts.globalClassState
 
-    // the global states are not part of the states of the effect stack
+    // the global states are not part of the states of the effect stack (the global store is left out by EffectList)
     override protected def stateEffects(effects: Effect*): EffectList =
-      EffectList(effects.filterNot(e => globalStore && (e eq store) ||
-        globalClassState && ((e eq staticFieldTable) || (e eq classInitializationState)))*)
+      EffectList(effects.filterNot(e => globalClassState && ((e eq staticFieldTable) || (e eq classInitializationState)))*)
 
     // With Opts.globalClassState, the class initialization state and the static field table are global within a
     // round, like the heap: writes join with the current entry, and the tables are not part of the states of the
@@ -713,10 +804,14 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         if !global then super.set(key, symbol, newEntry)
         else
           if !tables.contains(key) then putNew(key)
-          val joined = tables(key).get(symbol) match
+          val old = tables(key).get(symbol)
+          val joined = old match
             case Some(old) => Join(old, newEntry).get
             case None => newEntry
-          if readTracker != null then readTracker.write((prefix, symbol), joined)
+          if readTracker != null then
+            readTracker.write((prefix, symbol), joined)
+            // the tables are rebuilt in every round (they are compared at the ends of two rounds instead)
+            if !old.contains(joined) then readTracker.grew((prefix, symbol), tracked = false)
           super.set(key, symbol, joined)
       def replay(symbol: Any, value: Any): Unit = set((), symbol.asInstanceOf[S], value.asInstanceOf[E])
       def reset(): Unit = tables = Map()

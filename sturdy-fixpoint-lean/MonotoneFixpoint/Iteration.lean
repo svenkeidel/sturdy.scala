@@ -20,7 +20,9 @@ The algorithm answers a request of a call `a₀` (`fixCall`) as follows:
 2. if `a` is on the stack, the call is recurrent: it is added to the SCG (`corecurrentCalls`) and to the dependencies
    of the current frame (`frameDeps`), and answered with its cache entry (`⊥` if there is none);
 3. if `a` has a stable cache entry, it is answered with that entry (`readPriorOutput`), and the reads of the entry are
-   added to the reads of the current frame (`ReadTracker.reuse`);
+   added to the reads of the current frame (`ReadTracker.reuse`); otherwise, if `a` has an unstable entry that may be
+   read (`Config.readUnstable`, `storeIntermediateOutput`), it is answered with that entry, and the dependencies and
+   reads of the entry are added to those of the current frame (`dependOn(resolveDep(entry))`);
 4. if the restart rule (`Restart`, `Opts.restartFrames`) chooses a frame `t` on the stack for `a` (in the analysis: the
    frame of the same method, whose in-state does not cover the in-state of `a`), `a` is not analyzed: the frames above
    `t` are abandoned (their requests are answered with `⊥` and `looping` is set, so nothing becomes stable), and when
@@ -32,7 +34,18 @@ The algorithm answers a request of a call `a₀` (`fixCall`) as follows:
    allows it (`storeNonrecursiveOutput`). The strategy (`Strategy.again`) decides whether to analyze `a` again:
    `innermost` if its entry grew, `outermost` if something grew and no recurrent call is left on the stack (the head
    of an outermost SCG), `topmost` if something grew and the stack is empty. The dependencies and reads of the frame
-   are added to those of the enclosing frame.
+   are added to those of the enclosing frame. The result of the frame becomes an unstable entry that may be read,
+   with the dependencies of the frame, if nothing grew without being iterated on (`popUnstable`).
+
+## Unstable entries
+
+An unstable entry is justified relative to the hypotheses that the recurrent calls on which it depends are answered
+by their current cache entries (`UnstableOK`), as the certificate of a frame. When the frame of such a call `a` is
+popped, the entries that depend on `a` are kept only if the result of `a` is below its cache entry and justified:
+then the hypothesis about `a` is discharged, and the entries depend on the dependencies of the frame of `a` instead
+(`popUnstable_ok`). Otherwise (the entry of `a` grew, or the frame of `a` was abandoned or restarted, which sets
+`looping`) they are removed. In particular, a restart removes the entries that depend on the restarted frame, e.g.,
+those computed with a recurrent call of that frame answered with `⊥` (`IterationExample.lean`, `pprog`).
 
 ## Stability per frame
 
@@ -67,10 +80,16 @@ start with a cache of such entries (`start`).
 
 * Calls `A` and results `B` include the in- and out-states of the analysis (`Dom` and `state.In`, `Codom` and
   `state.Out`); restoring the analysis state before an iteration (`state.setAllState`) is implicit.
-* The cache only answers requests with *stable* entries. `StackedStates` with `storeIntermediateOutput = true` (the
-  default) also answers requests with unstable entries of earlier frames and invalidates them through dependency
-  tracking; this is not modelled (with `Opts.perFrameStability`, the dependencies of such entries are added to the
-  dependencies of the frame, `resolveDep`).
+* Unstable entries that may be read are kept apart from the cache entries of recurrent calls (`ucache`); in
+  `StackedStates` both are the `Unstable` entries of `outCache`. The model only stores the result of a frame as an
+  unstable entry if nothing grew in it without being iterated on; `StackedStates` stores it in any case, and reads
+  entries computed while something was looping only in iterations whose results are not used (informal).
+* The model removes the unstable entries that depend on a call whose frame is popped without discharging it, which
+  needs to know exactly on which calls an entry depends. `StackedStates` only keeps the lowest stack height on which
+  an entry depends (`OutCacheEntry.dep`), and the height of a popped frame only for one level (`resolveDep`, `-1`
+  otherwise), and invalidates entries along `dependencies` when a frame iterates (`invalidateCache`). This does not
+  meet the condition after a restart: entries that depend on the restarted frame, but whose lowest dependency is
+  unknown, stay readable (the false negatives of `topmost` with restarts in javacc, see `QUALITAS.md`).
 * The dependencies are sets of calls; `StackedStates` only keeps the lowest stack height on which a frame depends
   (`frameDeps`), which decides the same rule: a frame depends on no call below it iff the lowest height is its own.
 * Entries are marked stable whenever the stability rule allows it; the Scala `Topmost` only marks entries of the
@@ -238,6 +257,9 @@ structure State (A B K W : Type) where
   /-- A pending restart (`StackedStates.restart`): the frame on the stack whose analysis is abandoned, and the call
   with which it is analyzed again. -/
   grow : Option (A × A)
+  /-- The unstable cache entries that may be read (`storeIntermediateOutput`, `OutCacheEntry.mayReadEntry`): the
+  result of a popped frame, its reads, and the recurrent calls on the stack on whose cache entries it depends. -/
+  ucache : A → Option (B × List K × List A)
 
 /-- A stack widening operator (`InStateWidening`, `∇_Stack`): replaces a call by an upper bound, depending on the
 stack and its own state. -/
@@ -248,7 +270,7 @@ structure StackWidening (A W : Type) [Poset A] where
 /-- No stack widening (`FiniteInStateWidening`). -/
 def StackWidening.none {A : Type} [Poset A] : StackWidening A Unit := ⟨fun w _ a => (a, w), fun _ _ a => le_refl a⟩
 
-/-- The stack widening of `Opts.joinLoops`: a call `a` is widened with the frame `t` on the stack that `pick` chooses
+/-- The stack widening of the former `Opts` 10 (removed, superseded by 11): a call `a` is widened with the frame `t` on the stack that `pick` chooses
 for it (in the analysis, the active frame of the same loop head) to an upper bound `join t a` (the join of the
 in-states). A call that the frame covers is then a recurrent call of that frame, and otherwise the new frame has the
 joined in-state, so the in-states of the frames of a loop head grow along the stack. -/
@@ -325,6 +347,8 @@ structure Config (A B W : Type) [Poset A] [Lattice B] where
   stability : Stability A
   /-- The restart rule (`Opts.restartFrames`). -/
   restart : Restart A := Restart.none
+  /-- Whether requests are answered with unstable cache entries (`storeIntermediateOutput`). -/
+  readUnstable : Bool := false
 
 variable {A B K V W : Type} [Poset A] [Lattice B] [DecidableEq A] [∀ x y : B, Decidable (x ≤ y)]
 
@@ -392,6 +416,24 @@ def popFrame (c : Config A B W) (a : A) (r : B) (s : State A B K W) : B × Bool 
     (r, false, if c.stability.stable s.scg s.deps && !s.looping then { s with cache := setEntry s.cache a (true, r, s.reads) }
                else s)
 
+/-- The unstable entries after the frame of `a` is popped from the state `s₁` with the outcome `p` of `popFrame`
+(`StackedStates.pop`, `invalidateCache`). The result of the frame becomes the unstable entry of `a` if it is justified
+(nothing grew without being iterated on), depending on the dependencies of the frame. The other entries that depend
+on `a` either have the hypothesis about `a` discharged, if the result of `a` is below its cache entry and justified,
+and depend on the dependencies of the frame of `a` and read its reads instead, or are removed (`a` grew, or the frame
+was abandoned or restarted). -/
+def popUnstable (a : A) (s₁ : State A B K W) (p : B × Bool × State A B K W) : A → Option (B × List K × List A) :=
+  fun x =>
+    if x = a then (if p.2.2.looping then none else some (p.1, s₁.reads, p.2.2.deps))
+    else match s₁.ucache x with
+      | none => none
+      | some (b, rd, ds) =>
+        if a ∈ ds then
+          (if a ∈ s₁.scg && !p.2.1 && !s₁.looping then
+            some (b, rd ++ s₁.reads, ds.filter (fun d => d ≠ a) ++ p.2.2.deps)
+           else none)
+        else some (b, rd, ds)
+
 mutual
 /-- Answers a request of call `a₀` (`Innermost.apply`, `StackedStates.push`): widens the call; answers recurrent calls
 with their cache entry and stable calls with their stable cache entry; analyzes all other calls in a new frame. -/
@@ -411,6 +453,9 @@ def fixCall (c : Config A B W) (prog : A → RComp A B K V B) (g : K → V) :
       match s.cache a with
       | some (true, b, rd) => some (b, { s with reads := rd ++ s.reads })
       | _ =>
+        match (if c.readUnstable then s.ucache a else none) with
+        | some (b, rd, ds) => some (b, { s with reads := rd ++ s.reads, deps := ds ++ s.deps })
+        | none =>
         match c.restart.target s.stack a with
         | some t => some (⊥, { s with grow := some (t, c.restart.join t a), looping := true })
         | none => frame c prog g n a s
@@ -426,7 +471,8 @@ def frame (c : Config A B W) (prog : A → RComp A B K V B) (g : K → V) :
     | none => none
     | some (r, s₁) =>
       let p := popFrame c a r s₁
-      let s₂ := { p.2.2 with stack := s.stack, deps := s.deps ++ p.2.2.deps, reads := s.reads ++ p.2.2.reads }
+      let s₂ := { p.2.2 with stack := s.stack, deps := s.deps ++ p.2.2.deps, reads := s.reads ++ p.2.2.reads,
+                             ucache := popUnstable a s₁ p }
       match s₂.grow with
       | some (t, a') =>
         if t = a then fixCall c prog g n a' { s₂ with grow := none, looping := s.looping }
@@ -439,7 +485,8 @@ def frame (c : Config A B W) (prog : A → RComp A B K V B) (g : K → V) :
 end
 
 /-- The state at the start of a run, with the cache `q` (`init` for an empty cache). -/
-def start (w : W) (q : A → Option (Bool × B × List K)) : State A B K W := ⟨[], q, [], [], [], w, false, none⟩
+def start (w : W) (q : A → Option (Bool × B × List K)) : State A B K W :=
+  ⟨[], q, [], [], [], w, false, none, fun _ => none⟩
 
 /-- The initial state with an empty cache. -/
 def init (w : W) : State A B K W := start w (fun _ => none)
@@ -469,14 +516,34 @@ def Hyp (s : State A B K W) : A → B → Prop := fun a b => a ∈ s.deps ∧ b 
 def StableOK (q : A → Option (Bool × B × List K)) : Prop :=
   ∀ a b rd, q a = some (true, b, rd) → ∃ J, JustifiedRelR P g rd J REmpty ∧ Covered J a b
 
-/-- The invariant: recurrent calls are on the stack, dependencies are recurrent calls, and stable cache entries are
-justified. -/
+/-- The hypotheses that the recurrent calls `ds` are answered with their cache entries in `q`. -/
+def HypL (ds : List A) (q : A → Option (Bool × B × List K)) : A → B → Prop := fun a b => a ∈ ds ∧ b = entryVal (q a)
+
+/-- Unstable entries that may be read are justified relative to the hypotheses about the recurrent calls on which they
+depend, which are recurrent calls on the stack (`scg`), reading only the parts of the global state that they
+recorded. -/
+def UnstableOK (scg : List A) (q : A → Option (Bool × B × List K)) (u : A → Option (B × List K × List A)) : Prop :=
+  ∀ a b rd ds, u a = some (b, rd, ds) → (∀ d, d ∈ ds → d ∈ scg) ∧
+    ∃ J, JustifiedRelR P g rd J (HypL ds q) ∧ Covered (RUnion J (HypL ds q)) a b
+
+/-- The invariant: recurrent calls are on the stack, dependencies are recurrent calls, and stable and readable
+unstable cache entries are justified. -/
 structure Inv (s : State A B K W) : Prop where
   scg : ∀ a, a ∈ s.scg → a ∈ s.stack
   deps : ∀ a, a ∈ s.deps → a ∈ s.scg
   stable : StableOK P g s.cache
   /-- A pending restart analyzes the frame again with an upper bound of its call. -/
   grow : ∀ t a', s.grow = some (t, a') → t ≤ a'
+  unstable : UnstableOK P g s.scg s.cache s.ucache
+
+theorem unstableOK_mono_scg {scg scg' : List A} {q : A → Option (Bool × B × List K)}
+    {u : A → Option (B × List K × List A)} (h : ∀ d, d ∈ scg → d ∈ scg') (hu : UnstableOK P g scg q u) :
+    UnstableOK P g scg' q u := fun a b rd ds he =>
+  let ⟨hs, hj⟩ := hu a b rd ds he
+  ⟨fun d hd => h d (hs d hd), hj⟩
+
+theorem unstableOK_empty (scg : List A) (q : A → Option (Bool × B × List K)) :
+    UnstableOK P g (B := B) (K := K) scg q (fun _ => none) := fun _ _ _ _ h => nomatch h
 
 /-- The analysis of a call from state `s` to state `s'` leaves the stack and the cache entries of calls on the stack
 unchanged, and only adds recurrent calls, dependencies, reads and changes. -/
@@ -549,7 +616,7 @@ theorem runBody_ok {n : Nat} (hc : CallOK P g c n) (Q : RComp A B K V B) :
   | read x k ih =>
     intro s r s' h hi
     simp only [runBody] at h
-    have hi₁ : Inv P g { s with reads := x :: s.reads } := ⟨hi.scg, hi.deps, hi.stable, hi.grow⟩
+    have hi₁ : Inv P g { s with reads := x :: s.reads } := ⟨hi.scg, hi.deps, hi.stable, hi.grow, hi.unstable⟩
     obtain ⟨hi', hf', hc'⟩ := ih (g x) _ r s' h hi₁
     have hf₁ : Frame s { s with reads := x :: s.reads } :=
       ⟨rfl, fun _ _ => rfl, fun _ h => h, fun _ h => h, fun _ h => List.mem_cons_of_mem x h, id⟩
@@ -571,6 +638,10 @@ structure PopOK (a : A) (s₁ : State A B K W) (p : B × Bool × State A B K W) 
   looping : p.2.2.looping = (s₁.looping || p.2.1)
   stable : StableOK P g p.2.2.cache
   cert : p.2.2.looping = false → ∃ J, JustifiedRelR P g p.2.2.reads J (Hyp p.2.2) ∧ Covered (RUnion J (Hyp p.2.2)) a p.1
+  /-- If `a` recurred, its result is below its cache entry and nothing grew, the hypothesis about `a` holds: its cache
+  entry is covered by a set that is justified relative to the hypotheses of the popped frame. -/
+  disch : a ∈ s₁.scg → p.2.1 = false → s₁.looping = false →
+    ∃ J, JustifiedRelR P g s₁.reads J (Hyp p.2.2) ∧ Covered J a (entryVal (s₁.cache a))
 
 theorem popFrame_ok {a : A} {r : B} {s₁ : State A B K W} (hi : Inv P g s₁)
     (hc : s₁.looping = false → ∃ J, JustifiedRelR P g s₁.reads J (Hyp s₁) ∧
@@ -609,7 +680,7 @@ theorem popFrame_ok {a : A} {r : B} {s₁ : State A B K W} (hi : Inv P g s₁)
     | none =>
       simp only [popFrame, if_pos hm, hca]
       refine ⟨rfl, fun d => by simp, fun d => by simp, fun d hd => setEntry_ne _ _ hd, rfl, by simp, ?_,
-        fun h => nomatch h⟩
+        fun h => (nomatch h), fun _ h _ => absurd h (by simp)⟩
       exact stable_set _ _ hi.stable (Or.inl rfl)
     | some e =>
       obtain ⟨st, e, rd⟩ := e
@@ -633,7 +704,7 @@ theorem popFrame_ok {a : A} {r : B} {s₁ : State A B K W} (hi : Inv P g s₁)
             · subst hxa; right; exact ⟨rfl, by rw [hy, hca]; rfl⟩
             · left; exact ⟨by simp [hx, hxa], by rw [hy]; simp only; rw [hq x hxa]⟩
           · exact ⟨a, r, le_refl a, hJa, hre⟩
-        refine ⟨rfl, fun d => by simp, fun d => by simp, ?_, rfl, by simp, ?_, ?_⟩
+        refine ⟨rfl, fun d => by simp, fun d => by simp, ?_, rfl, by simp, ?_, ?_, ?_⟩
         · intro d hd
           split
           · exact setEntry_ne _ _ hd
@@ -659,9 +730,16 @@ theorem popFrame_ok {a : A} {r : B} {s₁ : State A B K W} (hi : Inv P g s₁)
           split
           · exact setEntry_ne _ _ hd
           · rfl
+        · intro _ _ hl
+          obtain ⟨J, _, hJa, hJ'⟩ := key hl
+          refine ⟨J, hJ' _ ?_, ⟨a, r, le_refl a, hJa, by simp only [hca, entryVal]; exact hre⟩⟩
+          intro d hd
+          split
+          · exact setEntry_ne _ _ hd
+          · rfl
       · simp only [popFrame, if_pos hm, hca, if_neg hre]
         refine ⟨rfl, fun d => by simp, fun d => by simp, fun d hd => setEntry_ne _ _ hd, rfl, by simp, ?_,
-          fun h => nomatch h⟩
+          fun h => (nomatch h), fun _ h _ => absurd h (by simp)⟩
         exact stable_set _ _ hi.stable (Or.inl rfl)
   · have hna : ∀ d, d ∈ s₁.deps → d ≠ a := fun d hd e => hm (e ▸ hi.deps d hd)
     simp only [popFrame, if_neg hm]
@@ -673,12 +751,12 @@ theorem popFrame_ok {a : A} {r : B} {s₁ : State A B K W} (hi : Inv P g s₁)
       obtain ⟨hst, hl⟩ := hcond
       obtain ⟨J, hJ, hJa⟩ := hins hl
       have hJ₀ := hnodeps _ s₁ J (c.stability.ok _ _ hst hi.deps) rfl hJ
-      refine ⟨rfl, hscg, hdeps, fun d hd => setEntry_ne _ _ hd, rfl, by simp [hl], ?_, ?_⟩
+      refine ⟨rfl, hscg, hdeps, fun d hd => setEntry_ne _ _ hd, rfl, by simp [hl], ?_, ?_, fun h => absurd h hm⟩
       · exact stable_set _ _ hi.stable (Or.inr ⟨J, hJ₀, covered_of_mem hJa⟩)
       · intro _
         refine ⟨J, ?_, covered_of_mem (Or.inl hJa)⟩
         exact justifiedRelR_mono (fun _ h => h) (fun _ _ h => nomatch h) hJ₀
-    · refine ⟨rfl, hscg, hdeps, fun _ _ => rfl, rfl, by simp, hi.stable, ?_⟩
+    · refine ⟨rfl, hscg, hdeps, fun _ _ => rfl, rfl, by simp, hi.stable, ?_, fun h => absurd h hm⟩
       intro hl
       obtain ⟨J, hJ, hJa⟩ := hins hl
       exact ⟨J, hJ, covered_of_mem (Or.inl hJa)⟩
@@ -689,6 +767,96 @@ theorem popFrame_grow (c : Config A B W) (a : A) (r : B) (s : State A B K W) :
   repeat' split
   all_goals rfl
 
+/-- A request covered by a set and hypotheses `H'` is covered by the set and the hypotheses `H`, if `H'` only adds the
+hypothesis `(d, e)` to `H` and the set covers it. -/
+theorem covered_discharge {J H H' : A → B → Prop} {d : A} {e : B} {x : A} {b : B}
+    (hc : Covered (RUnion J H') x b) (hH : ∀ x y, H' x y → H x y ∨ (x = d ∧ y = e)) (hd : Covered J d e) :
+    Covered (RUnion J H) x b := by
+  obtain ⟨x', y', hx, hxy, hy⟩ := hc
+  cases hxy with
+  | inl hj => exact ⟨x', y', hx, Or.inl hj, hy⟩
+  | inr hh =>
+    cases hH x' y' hh with
+    | inl hh => exact ⟨x', y', hx, Or.inr hh, hy⟩
+    | inr e' =>
+      obtain ⟨rfl, rfl⟩ := e'
+      obtain ⟨x'', y'', hx'', hj, hy''⟩ := hd
+      exact ⟨x'', y'', le_trans hx hx'', Or.inl hj, le_trans hy'' hy⟩
+
+/-- **Unstable entries after a pop.** The unstable entries that `popUnstable` keeps, changes or adds are justified in
+the state after the pop: the new entry of `a` by the certificate of the frame, the entries that depended on `a` by
+discharging the hypothesis about `a` with the justification of its cache entry, and the others because the cache
+entries of their dependencies did not change. -/
+theorem popUnstable_ok {a : A} {s₁ : State A B K W} {p : B × Bool × State A B K W} (hi : Inv P g s₁)
+    (hp : PopOK P g a s₁ p) (hdeps : ∀ d, d ∈ p.2.2.deps → d ∈ p.2.2.scg) :
+    UnstableOK P g p.2.2.scg p.2.2.cache (popUnstable a s₁ p) := by
+  intro x b rd ds hx
+  unfold popUnstable at hx
+  by_cases hxa : x = a
+  · subst hxa
+    rw [if_pos rfl] at hx
+    split at hx
+    · exact nomatch hx
+    · rename_i hl
+      simp only [Option.some.injEq, Prod.mk.injEq] at hx
+      obtain ⟨rfl, rfl, rfl⟩ := hx
+      obtain ⟨J, hJ, hcov⟩ := hp.cert (by simpa using hl)
+      exact ⟨hdeps, J, hp.reads ▸ hJ, hcov⟩
+  · rw [if_neg hxa] at hx
+    cases hu : s₁.ucache x with
+    | none => simp only [hu] at hx; exact nomatch hx
+    | some e =>
+      obtain ⟨b', rd', ds'⟩ := e
+      simp only [hu] at hx
+      obtain ⟨hs, J, hJ, hcov⟩ := hi.unstable x _ _ _ hu
+      by_cases had : a ∈ ds'
+      · rw [if_pos had] at hx
+        split at hx
+        · rename_i hcond
+          simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hcond
+          obtain ⟨⟨ham, hgr⟩, hl⟩ := hcond
+          simp only [Option.some.injEq, Prod.mk.injEq] at hx
+          obtain ⟨rfl, rfl, rfl⟩ := hx
+          obtain ⟨Ja, hJa, hcova⟩ := hp.disch ham hgr hl
+          -- the hypotheses before the discharge: those of the entry and those of the frame of `a`
+          have hH : ∀ x y, RUnion (HypL ds' s₁.cache) (Hyp p.2.2) x y →
+              HypL (ds'.filter (fun d => d ≠ a) ++ p.2.2.deps) p.2.2.cache x y ∨
+                (x = a ∧ y = entryVal (s₁.cache a)) := by
+            intro x y h
+            cases h with
+            | inl h =>
+              obtain ⟨hx, hy⟩ := h
+              by_cases hxa : x = a
+              · right; exact ⟨hxa, hxa ▸ hy⟩
+              · left
+                exact ⟨List.mem_append_left _ (by simp [hx, hxa]), by rw [hy, hp.cache x hxa]⟩
+            | inr h =>
+              obtain ⟨hx, hy⟩ := h
+              left; exact ⟨List.mem_append_right _ hx, hy⟩
+          refine ⟨fun d hd => ?_, RUnion J Ja, ?_, ?_⟩
+          · cases List.mem_append.1 hd with
+            | inl hd =>
+              simp only [List.mem_filter, decide_eq_true_eq] at hd
+              exact (hp.scg d).2 ⟨hs d hd.1, hd.2⟩
+            | inr hd => exact hdeps d hd
+          · apply dischargeR (H' := RUnion (HypL ds' s₁.cache) (Hyp p.2.2)) _ hH (covered_union_right hcova)
+            exact justifiedRelR_union (justifiedRelR_mono (fun _ h => List.mem_append_left _ h)
+                (fun _ _ h => Or.inl h) hJ)
+              (justifiedRelR_mono (fun _ h => List.mem_append_right _ h) (fun _ _ h => Or.inr h) hJa)
+          · refine covered_discharge (H' := RUnion (HypL ds' s₁.cache) (Hyp p.2.2)) ?_ hH (covered_union_right hcova)
+            exact covered_mono (fun x y h => h.elim (fun h => Or.inl (Or.inl h)) (fun h => Or.inr (Or.inl h))) hcov
+        · exact nomatch hx
+      · rw [if_neg had] at hx
+        simp only [Option.some.injEq, Prod.mk.injEq] at hx
+        obtain ⟨rfl, rfl, rfl⟩ := hx
+        have hm : ∀ x y, HypL ds' s₁.cache x y → HypL ds' p.2.2.cache x y := by
+          intro x y ⟨hx, hy⟩
+          have hxa : x ≠ a := fun e => had (e ▸ hx)
+          exact ⟨hx, by rw [hy, hp.cache x hxa]⟩
+        refine ⟨fun d hd => (hp.scg d).2 ⟨hs d hd, fun e => had (e ▸ hd)⟩, J,
+          justifiedRelR_mono (fun _ h => h) hm hJ, ?_⟩
+        exact covered_mono (fun x y h => h.elim Or.inl (fun h => Or.inr (hm x y h))) hcov
+
 /-- The state after a frame of `a` is popped, with the dependencies and reads of the enclosing frame added. -/
 theorem after_pop {n : Nat} (hc : CallOK P g c n) {a : A} {s : State A B K W} {r : B} {s₁ : State A B K W}
     (hbody : runBody g (fixCall c P g n) (P a)
@@ -697,12 +865,14 @@ theorem after_pop {n : Nat} (hc : CallOK P g c n) {a : A} {s : State A B K W} {r
     let p := popFrame c a r s₁
     PopOK P g a s₁ p ∧
       (∀ l, Inv P g
-        { p.2.2 with stack := s.stack, deps := s.deps ++ p.2.2.deps, reads := s.reads ++ p.2.2.reads, looping := l }) ∧
+        { p.2.2 with stack := s.stack, deps := s.deps ++ p.2.2.deps, reads := s.reads ++ p.2.2.reads,
+                     ucache := popUnstable a s₁ p, looping := l }) ∧
       (∀ l, (s.looping = true → l = true) → Frame s
-        { p.2.2 with stack := s.stack, deps := s.deps ++ p.2.2.deps, reads := s.reads ++ p.2.2.reads, looping := l })
+        { p.2.2 with stack := s.stack, deps := s.deps ++ p.2.2.deps, reads := s.reads ++ p.2.2.reads,
+                     ucache := popUnstable a s₁ p, looping := l })
       := by
   have hib : Inv P g { s with stack := a :: s.stack, looping := false, deps := [], reads := [] } :=
-    ⟨fun d hd => List.mem_cons_of_mem a (hi.scg d hd), fun d hd => (nomatch hd), hi.stable, hi.grow⟩
+    ⟨fun d hd => List.mem_cons_of_mem a (hi.scg d hd), fun d hd => (nomatch hd), hi.stable, hi.grow, hi.unstable⟩
   obtain ⟨hi₁, hf₁, hc₁⟩ := runBody_ok P g c hc (P a) _ r s₁ hbody hib
   have hp := popFrame_ok P g c hi₁ hc₁
   intro p
@@ -712,7 +882,8 @@ theorem after_pop {n : Nat} (hc : CallOK P g c n) {a : A} {s : State A B K W} {r
     intro d hd
     have hda : d ≠ a := fun e => ha (e ▸ hi.scg d hd)
     exact (hp.scg d).2 ⟨hf₁.scg d hd, hda⟩
-  refine ⟨hp, fun l => ⟨fun d hd => ?_, fun d hd => ?_, hp.stable, fun t a' h => hi₁.grow t a' ((popFrame_grow c a r s₁) ▸ h)⟩, fun l hl => ⟨rfl, fun d hd => ?_, hsa,
+  refine ⟨hp, fun l => ⟨fun d hd => ?_, fun d hd => ?_, hp.stable, fun t a' h => hi₁.grow t a' ((popFrame_grow c a r s₁) ▸ h),
+    popUnstable_ok P g hi₁ hp (fun d hd => ?_)⟩, fun l hl => ⟨rfl, fun d hd => ?_, hsa,
     fun d hd => List.mem_append_left _ hd, fun x hx => List.mem_append_left _ hx, hl⟩⟩
   · obtain ⟨hd₁, hda⟩ := (hp.scg d).1 hd
     have := hi₁.scg d hd₁
@@ -723,6 +894,8 @@ theorem after_pop {n : Nat} (hc : CallOK P g c n) {a : A} {s : State A B K W} {r
     | inr hd =>
       obtain ⟨hd₁, hda⟩ := (hp.deps d).1 hd
       exact (hp.scg d).2 ⟨hi₁.deps d hd₁, hda⟩
+  · obtain ⟨hd₁, hda⟩ := (hp.deps d).1 hd
+    exact (hp.scg d).2 ⟨hi₁.deps d hd₁, hda⟩
   · have hda : d ≠ a := fun e => ha (e ▸ hd)
     exact (hp.cache d hda).trans (hf₁.cache d (List.mem_cons_of_mem a hd))
 
@@ -746,7 +919,7 @@ theorem frame_succ {n : Nat} (hc : CallOK P g c n) (hfr : FrameOK P g c n) : Fra
         have hi₂ := hinv s.looping
         have hle : a ≤ a' := hta ▸ hi₂.grow t a' hg
         have hf₂ := hframe s.looping id
-        obtain ⟨hi', hf', hc'⟩ := hc a' _ b s' h ⟨hi₂.scg, hi₂.deps, hi₂.stable, fun _ _ h => nomatch h⟩
+        obtain ⟨hi', hf', hc'⟩ := hc a' _ b s' h ⟨hi₂.scg, hi₂.deps, hi₂.stable, fun _ _ h => (nomatch h), hi₂.unstable⟩
         refine ⟨hi', Frame.trans (by exact ⟨hf₂.stack, hf₂.cache, hf₂.scg, hf₂.deps, hf₂.reads, hf₂.looping⟩) hf', fun hl => ?_⟩
         obtain ⟨J, hJ, hcov⟩ := hc' hl
         exact ⟨J, hJ, covered_le_call hle hcov⟩
@@ -761,7 +934,7 @@ theorem frame_succ {n : Nat} (hc : CallOK P g c n) (hfr : FrameOK P g c n) : Fra
     split at h
     · have hi₂ := hinv s.looping
       have hf₂ := hframe s.looping id
-      obtain ⟨hi', hf', hc'⟩ := hfr a _ b s' h ⟨hi₂.scg, hi₂.deps, hi₂.stable, fun _ _ h => nomatch h⟩ ha
+      obtain ⟨hi', hf', hc'⟩ := hfr a _ b s' h ⟨hi₂.scg, hi₂.deps, hi₂.stable, fun _ _ h => (nomatch h), hi₂.unstable⟩ ha
       exact ⟨hi', Frame.trans (by exact ⟨hf₂.stack, hf₂.cache, hf₂.scg, hf₂.deps, hf₂.reads, hf₂.looping⟩) hf', hc'⟩
     · simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
@@ -788,7 +961,7 @@ theorem call_succ {n : Nat} (hfr : FrameOK P g c n) : CallOK P g c (n + 1) := by
     -- a restart is pending: the request is not analyzed
     simp only [hgs, Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
-    exact ⟨⟨hi.scg, hi.deps, hi.stable, fun t a' h' => hi.grow t a' (hgs.trans h')⟩,
+    exact ⟨⟨hi.scg, hi.deps, hi.stable, fun t a' h' => hi.grow t a' (hgs.trans h'), hi.unstable⟩,
       ⟨rfl, fun _ _ => rfl, fun _ h => h, fun _ h => h, fun _ h => h, fun _ => rfl⟩, fun hl => absurd hl (by simp)⟩
   | none =>
   simp only [hgs] at h
@@ -801,7 +974,8 @@ theorem call_succ {n : Nat} (hfr : FrameOK P g c n) : CallOK P g c (n + 1) := by
   · rw [if_pos hs] at h
     simp only [Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
-    refine ⟨⟨fun d hd => ?_, fun d hd => ?_, hi.stable, fun _ _ h' => by simp at h'⟩,
+    refine ⟨⟨fun d hd => ?_, fun d hd => ?_, hi.stable, fun _ _ h' => by simp at h',
+      unstableOK_mono_scg P g (fun d hd => mem_ins.2 (Or.inr hd)) hi.unstable⟩,
       ⟨rfl, fun _ _ => rfl, fun d hd => mem_ins.2 (Or.inr hd), fun d hd => mem_ins.2 (Or.inr hd), fun _ h => h, id⟩,
       fun _ => ⟨REmpty, justifiedRelR_empty _ _,
         covered_le_call hle (covered_union_right (covered_of_mem ⟨mem_ins.2 (Or.inl rfl), rfl⟩))⟩⟩
@@ -817,35 +991,54 @@ theorem call_succ {n : Nat} (hfr : FrameOK P g c n) : CallOK P g c (n + 1) := by
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       obtain ⟨J, hJ, hcov⟩ := hi.stable a _ _ hcb
-      refine ⟨⟨hi.scg, hi.deps, hi.stable, fun _ _ h' => by simp at h'⟩,
+      refine ⟨⟨hi.scg, hi.deps, hi.stable, fun _ _ h' => by simp at h', hi.unstable⟩,
         ⟨rfl, fun _ _ => rfl, fun _ h => h, fun _ h => h, fun _ h => List.mem_append_right _ h, id⟩,
         fun _ => ⟨J, justifiedRelR_mono (fun _ h => List.mem_append_left _ h) (fun _ _ h => nomatch h) hJ, ?_⟩⟩
       exact covered_le_call hle (covered_union_left hcov)
     · split at h
-      · -- a frame on the stack is restarted: the request is not analyzed
-        rename_i t ht
+      · -- an unstable entry answers the request
+        rename_i b' rd ds hu
+        have hu' : s.ucache a = some (b', rd, ds) := by
+          split at hu
+          · exact hu
+          · exact nomatch hu
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        refine ⟨⟨hi.scg, hi.deps, hi.stable, fun t' a' hg => ?_⟩,
-          ⟨rfl, fun _ _ => rfl, fun _ h => h, fun _ h => h, fun _ h => h, fun _ => rfl⟩, fun hl => absurd hl (by simp)⟩
-        simp only [Option.some.injEq, Prod.mk.injEq] at hg
-        obtain ⟨rfl, rfl⟩ := hg
-        exact c.restart.le _ _
-      · obtain ⟨hi', hf', hc'⟩ := hfr a _ b s' h ⟨hi.scg, hi.deps, hi.stable, fun _ _ h' => by simp at h'⟩ hs
-        refine ⟨hi', Frame.trans (by exact ⟨rfl, fun _ _ => rfl, fun _ h => h, fun _ h => h, fun _ h => h, id⟩) hf', fun hl => ?_⟩
-        obtain ⟨J, hJ, hcov⟩ := hc' hl
-        exact ⟨J, hJ, covered_le_call hle hcov⟩
+        obtain ⟨hs', J, hJ, hcov⟩ := hi.unstable a _ _ _ hu'
+        have hm : ∀ x y, HypL ds s.cache x y →
+            Hyp { s with wst := w', reads := rd ++ s.reads, deps := ds ++ s.deps } x y :=
+          fun x y ⟨hx, hy⟩ => ⟨List.mem_append_left _ hx, hy⟩
+        refine ⟨⟨hi.scg, fun d hd => (List.mem_append.1 hd).elim (hs' d) (hi.deps d), hi.stable,
+            fun _ _ h' => by simp at h', hi.unstable⟩,
+          ⟨rfl, fun _ _ => rfl, fun _ h => h, fun _ h => List.mem_append_right _ h, fun _ h => List.mem_append_right _ h,
+            id⟩,
+          fun _ => ⟨J, justifiedRelR_mono (fun _ h => List.mem_append_left _ h) hm hJ,
+            covered_le_call hle (covered_mono (fun x y h => h.elim Or.inl (fun h => Or.inr (hm x y h))) hcov)⟩⟩
+      · split at h
+        · -- a frame on the stack is restarted: the request is not analyzed
+          rename_i t ht
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          refine ⟨⟨hi.scg, hi.deps, hi.stable, fun t' a' hg => ?_, hi.unstable⟩,
+            ⟨rfl, fun _ _ => rfl, fun _ h => h, fun _ h => h, fun _ h => h, fun _ => rfl⟩, fun hl => absurd hl (by simp)⟩
+          simp only [Option.some.injEq, Prod.mk.injEq] at hg
+          obtain ⟨rfl, rfl⟩ := hg
+          exact c.restart.le _ _
+        · obtain ⟨hi', hf', hc'⟩ := hfr a _ b s' h ⟨hi.scg, hi.deps, hi.stable, fun _ _ h' => by simp at h', hi.unstable⟩ hs
+          refine ⟨hi', Frame.trans (by exact ⟨rfl, fun _ _ => rfl, fun _ h => h, fun _ h => h, fun _ h => h, id⟩) hf', fun hl => ?_⟩
+          obtain ⟨J, hJ, hcov⟩ := hc' hl
+          exact ⟨J, hJ, covered_le_call hle hcov⟩
 
 theorem ok : ∀ n, CallOK P g c n ∧ FrameOK P g c n
   | 0 => ⟨fun _ _ _ _ h => by simp [fixCall] at h, fun _ _ _ _ h => by simp [frame] at h⟩
   | n + 1 => ⟨call_succ P g c (ok n).2, frame_succ P g c (ok n).1 (ok n).2⟩
 
 /-- **Soundness of a run.** Starting with a cache whose stable entries are justified, if the algorithm returns a
-result, the result is covered by a justified set, and the stable entries of the final cache are justified, reading
+result, the result is covered by a justified set that reads only the reads of the run, and the stable entries of the final cache are justified, reading
 only the parts of the global state that they recorded. -/
 theorem run_ok {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ : A} {b : B} {s' : State A B K W}
     (hq : StableOK P g q) (h : run c P g n w q a₀ = some (b, s')) :
-    (∃ J rd, JustifiedRelR P g rd J REmpty ∧ Covered J a₀ b) ∧ StableOK P g s'.cache := by
+    (∃ J, JustifiedRelR P g s'.reads J REmpty ∧ Covered J a₀ b) ∧ StableOK P g s'.cache := by
   unfold run at h
   split at h
   · rename_i b' s₁ hrun
@@ -855,7 +1048,7 @@ theorem run_ok {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ 
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       have hinit : Inv P g (start (A := A) (B := B) (K := K) w q) :=
-        ⟨fun _ h => (nomatch h), fun _ h => (nomatch h), hq, fun _ _ h => nomatch h⟩
+        ⟨fun _ h => (nomatch h), fun _ h => (nomatch h), hq, fun _ _ h => (nomatch h), unstableOK_empty P g _ _⟩
       obtain ⟨hi', hf', hc'⟩ := (ok P g c n).1 a₀ _ b' s₁ hrun hinit
       obtain ⟨J, hJ, hcov⟩ := hc' (by simpa using hl)
       have hnone : ∀ x y, Hyp s₁ x y → False := by
@@ -863,7 +1056,7 @@ theorem run_ok {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ 
         have := hi'.scg x (hi'.deps x hx)
         rw [hf'.stack] at this
         exact nomatch this
-      refine ⟨⟨J, s₁.reads, justifiedRelR_mono (fun _ h => h) (fun x y h => (hnone x y h).elim) hJ, ?_⟩, hi'.stable⟩
+      refine ⟨⟨J, justifiedRelR_mono (fun _ h => h) (fun x y h => (hnone x y h).elim) hJ, ?_⟩, hi'.stable⟩
       exact covered_mono (fun x y h => h.elim id (fun h => (hnone x y h).elim)) hcov
   · contradiction
 
@@ -875,7 +1068,7 @@ start with a cache whose stable entries are justified (`StableOK`). -/
 theorem run_sound {C : Type} [CompleteLattice C] (S : Semantics A B C) (hprog : ∀ a, (P a).resolve g = S.prog a)
     {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ : A} {b : B} {s' : State A B K W}
     (hq : StableOK P g q) (h : run c P g n w q a₀ = some (b, s')) : lfp S.eval a₀ ≤ S.γ b := by
-  obtain ⟨⟨J, rd, hJ, hcov⟩, _⟩ := run_ok P g c hq h
+  obtain ⟨⟨J, hJ, hcov⟩, _⟩ := run_ok P g c hq h
   exact justified_sound S (justified_of_justifiedRelR S hprog hJ) hcov
 
 theorem solve_sound {C : Type} [CompleteLattice C] (S : Semantics A B C) (hprog : ∀ a, (P a).resolve g = S.prog a)
@@ -966,13 +1159,17 @@ theorem grow_live {prog : A → RComp A B K V B} : ∀ n,
             obtain ⟨rfl, rfl⟩ := h
             exact growLive_of rfl hgs (by simp [hgs])
           · split at h
-            · rename_i t ht
-              simp only [Option.some.injEq, Prod.mk.injEq] at h
+            · simp only [Option.some.injEq, Prod.mk.injEq] at h
               obtain ⟨rfl, rfl⟩ := h
-              exact ⟨rfl, fun x hx => (by rw [hgs] at hx; exact nomatch hx),
-                fun _ => Or.inr ⟨t, _, rfl, c.restart.target_mem _ _ _ ht⟩⟩
-            · refine GrowLive.trans ?_ (ih.2 a _ b s' h rfl)
-              exact growLive_of rfl hgs rfl
+              exact growLive_of rfl hgs (by simp [hgs])
+            · split at h
+              · rename_i t ht
+                simp only [Option.some.injEq, Prod.mk.injEq] at h
+                obtain ⟨rfl, rfl⟩ := h
+                exact ⟨rfl, fun x hx => (by rw [hgs] at hx; exact nomatch hx),
+                  fun _ => Or.inr ⟨t, _, rfl, c.restart.target_mem _ _ _ ht⟩⟩
+              · refine GrowLive.trans ?_ (ih.2 a _ b s' h rfl)
+                exact growLive_of rfl hgs rfl
     · simp only [frame] at h
       split at h
       · contradiction
@@ -1038,10 +1235,13 @@ theorem top_ok (hst : IteratesAtTop c.strategy) : ∀ n,
       · simp only [Option.some.injEq, Prod.mk.injEq] at h
         rw [← h.2]; exact hl
       · split at h
-        · rename_i t ht
-          have := c.restart.target_mem _ _ _ ht
-          simp [hs] at this
-        · exact ih.2 a _ b s' h ⟨hi.scg, hi.deps, hi.stable, fun _ _ h => by simp at h⟩ hs hl rfl
+        · simp only [Option.some.injEq, Prod.mk.injEq] at h
+          rw [← h.2]; exact hl
+        · split at h
+          · rename_i t ht
+            have := c.restart.target_mem _ _ _ ht
+            simp [hs] at this
+          · exact ih.2 a _ b s' h ⟨hi.scg, hi.deps, hi.stable, fun _ _ h => by simp at h, hi.unstable⟩ hs hl rfl
     · simp only [frame] at h
       split at h
       · contradiction
@@ -1049,7 +1249,7 @@ theorem top_ok (hst : IteratesAtTop c.strategy) : ∀ n,
         have ha : a ∉ s.stack := by rw [hs]; exact List.not_mem_nil
         obtain ⟨hp, hinv, _⟩ := after_pop P g c (ok P g c n).1 hbody hi ha
         have hib : Inv P g { s with stack := a :: s.stack, looping := false, deps := [], reads := [] } :=
-          ⟨fun d hd => List.mem_cons_of_mem a (hi.scg d hd), fun d hd => (nomatch hd), hi.stable, hi.grow⟩
+          ⟨fun d hd => List.mem_cons_of_mem a (hi.scg d hd), fun d hd => (nomatch hd), hi.stable, hi.grow, hi.unstable⟩
         obtain ⟨hi₁, hf₁, _⟩ := runBody_ok P g c (ok P g c n).1 (P a) _ r s₁ hbody hib
         have hb := runBody_grow g c (grow_live g c n).1 (P a) _ r s₁ hbody
         have hpg := popFrame_grow c a r s₁
@@ -1079,7 +1279,7 @@ theorem top_ok (hst : IteratesAtTop c.strategy) : ∀ n,
               simpa [hs] using ht'
           rw [if_pos hta] at h
           have hi₂ := hinv s.looping
-          refine ih.1 a' _ b s' h ⟨hi₂.scg, hi₂.deps, hi₂.stable, fun _ _ h => nomatch h⟩ hs hl rfl
+          refine ih.1 a' _ b s' h ⟨hi₂.scg, hi₂.deps, hi₂.stable, fun _ _ h => (nomatch h), hi₂.unstable⟩ hs hl rfl
         | none =>
           simp only [hg₂, hnil, hs, List.isEmpty_nil] at h
           split at h
@@ -1151,9 +1351,12 @@ theorem innermost_looping (hst : c.strategy = innermost) {prog : A → RComp A B
           rw [← h.2]
         · split at h
           · simp only [Option.some.injEq, Prod.mk.injEq] at h
-            rw [← h.2] at hg'
-            exact nomatch hg'
-          · exact (ih.2 a _ b s' h rfl hg').trans rfl
+            rw [← h.2]
+          · split at h
+            · simp only [Option.some.injEq, Prod.mk.injEq] at h
+              rw [← h.2] at hg'
+              exact nomatch hg'
+            · exact (ih.2 a _ b s' h rfl hg').trans rfl
     · simp only [frame] at h
       split at h
       · contradiction
@@ -1195,7 +1398,7 @@ theorem run_isSome (hst : c.strategy = innermost ∨ c.strategy = outermost ∨ 
     (hq : StableOK P g q) (h : fixCall c P g n a₀ (start w q) = some (b, s')) :
     run c P g n w q a₀ = some (b, s') := by
   have hinit : Inv P g (start (A := A) (B := B) (K := K) w q) :=
-    ⟨fun _ h => (nomatch h), fun _ h => (nomatch h), hq, fun _ _ h => nomatch h⟩
+    ⟨fun _ h => (nomatch h), fun _ h => (nomatch h), hq, fun _ _ h => (nomatch h), unstableOK_empty P g _ _⟩
   have hl : s'.looping = false := by
     rcases hst with hst | hst | hst
     · have hg' : s'.grow = none := by
@@ -1214,6 +1417,196 @@ theorem solve_isSome (hst : c.strategy = innermost ∨ c.strategy = outermost �
   simp [solve, run_isSome P g c hst (fun _ _ _ h => by simp at h) h]
 
 end Soundness
+
+/-! ## A run depends only on the parts of the global state that it read
+
+`run_congr`: if the algorithm returns a result in the global state `g`, it returns the same result and final state in
+every global state that agrees with `g` on the reads of the run. `Rounds.lean` uses this to end the rounds without a
+confirming round (`Rounds.roundsEarly`). -/
+
+section Congr
+variable (c : Config A B W) (P : A → RComp A B K V B) (g g' : K → V)
+
+/-- `f` (in the global state `g`) and `f'` (in `g'`) answer a request alike if `g` and `g'` agree on the reads of the
+answer, and answering a request only adds reads. -/
+def ReadsOK (f f' : A → State A B K W → Option (B × State A B K W)) : Prop :=
+  ∀ a s b s', f a s = some (b, s') → (∀ x, x ∈ s.reads → x ∈ s'.reads) ∧
+    ((∀ x, x ∈ s'.reads → g x = g' x) → f' a s = some (b, s'))
+
+theorem runBody_congr {ans ans' : A → State A B K W → Option (B × State A B K W)} (hans : ReadsOK g g' ans ans') :
+    ∀ (Q : RComp A B K V B) (s : State A B K W) (b : B) (s' : State A B K W), runBody g ans Q s = some (b, s') →
+      (∀ x, x ∈ s.reads → x ∈ s'.reads) ∧ ((∀ x, x ∈ s'.reads → g x = g' x) → runBody g' ans' Q s = some (b, s')) := by
+  intro Q
+  induction Q with
+  | ret r =>
+    intro s b s' h
+    simp only [runBody, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨fun _ h => h, fun _ => rfl⟩
+  | call a k ih =>
+    intro s b s' h
+    simp only [runBody] at h
+    split at h
+    · contradiction
+    · rename_i b₁ s₁ hans₁
+      obtain ⟨hm₁, hc₁⟩ := hans a s b₁ s₁ hans₁
+      obtain ⟨hm₂, hc₂⟩ := ih b₁ s₁ b s' h
+      refine ⟨fun x hx => hm₂ x (hm₁ x hx), fun hag => ?_⟩
+      simp only [runBody, hc₁ (fun x hx => hag x (hm₂ x hx))]
+      exact hc₂ hag
+  | read x k ih =>
+    intro s b s' h
+    simp only [runBody] at h
+    obtain ⟨hm, hc⟩ := ih (g x) _ b s' h
+    refine ⟨fun y hy => hm y (List.mem_cons_of_mem _ hy), fun hag => ?_⟩
+    simp only [runBody]
+    rw [← hag x (hm x (by simp))]
+    exact hc hag
+
+theorem popFrame_reads (a : A) (r : B) (s : State A B K W) : (popFrame c a r s).2.2.reads = s.reads := by
+  unfold popFrame
+  split
+  · split
+    · split <;> (try split) <;> rfl
+    · rfl
+  · split <;> rfl
+
+theorem call_congr {n : Nat} (hfr : ReadsOK g g' (frame c P g n) (frame c P g' n)) :
+    ReadsOK g g' (fixCall c P g (n + 1)) (fixCall c P g' (n + 1)) := by
+  intro a₀ s b s' h
+  cases hgs : s.grow with
+  | some x =>
+    simp only [fixCall, hgs, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨fun _ h => h, fun _ => by simp [fixCall, hgs]⟩
+  | none =>
+  simp only [fixCall, hgs] at h ⊢
+  generalize c.stackWiden.widen s.wst s.stack a₀ = aw at h ⊢
+  obtain ⟨a, w'⟩ := aw
+  simp only at h ⊢
+  by_cases hs : a ∈ s.stack
+  · rw [if_pos hs] at h ⊢
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨fun _ h => h, fun _ => rfl⟩
+  · rw [if_neg hs] at h ⊢
+    cases hcb : s.cache a with
+    | some e =>
+      obtain ⟨st, b', rd⟩ := e
+      cases st with
+      | true =>
+        simp only [hcb, Option.some.injEq, Prod.mk.injEq] at h ⊢
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨fun _ h => List.mem_append_right _ h, fun _ => ⟨rfl, rfl⟩⟩
+      | false =>
+        simp only [hcb] at h ⊢
+        cases hu : (if c.readUnstable then s.ucache a else none) with
+        | some e =>
+          obtain ⟨b', rd, ds⟩ := e
+          simp only [hu, Option.some.injEq, Prod.mk.injEq] at h ⊢
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨fun _ h => List.mem_append_right _ h, fun _ => ⟨rfl, rfl⟩⟩
+        | none =>
+        simp only [hu] at h ⊢
+        cases ht : c.restart.target s.stack a with
+        | some t =>
+          simp only [ht, Option.some.injEq, Prod.mk.injEq] at h ⊢
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨fun _ h => h, fun _ => ⟨rfl, rfl⟩⟩
+        | none =>
+          simp only [ht] at h ⊢
+          exact hfr a _ b s' h
+    | none =>
+      simp only [hcb] at h ⊢
+      cases hu : (if c.readUnstable then s.ucache a else none) with
+      | some e =>
+        obtain ⟨b', rd, ds⟩ := e
+        simp only [hu, Option.some.injEq, Prod.mk.injEq] at h ⊢
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨fun _ h => List.mem_append_right _ h, fun _ => ⟨rfl, rfl⟩⟩
+      | none =>
+      simp only [hu] at h ⊢
+      cases ht : c.restart.target s.stack a with
+      | some t =>
+        simp only [ht, Option.some.injEq, Prod.mk.injEq] at h ⊢
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨fun _ h => h, fun _ => ⟨rfl, rfl⟩⟩
+      | none =>
+        simp only [ht] at h ⊢
+        exact hfr a _ b s' h
+
+theorem frame_congr {n : Nat} (hc : ReadsOK g g' (fixCall c P g n) (fixCall c P g' n))
+    (hfr : ReadsOK g g' (frame c P g n) (frame c P g' n)) :
+    ReadsOK g g' (frame c P g (n + 1)) (frame c P g' (n + 1)) := by
+  intro a s b s' h
+  simp only [frame] at h
+  split at h
+  · contradiction
+  · rename_i r s₁ hbody
+    obtain ⟨-, hcb⟩ := runBody_congr g g' hc (P a) _ r s₁ hbody
+    have hpr := popFrame_reads c a r s₁
+    generalize hp : popFrame c a r s₁ = p at h hpr
+    obtain ⟨v, grown, s₂⟩ := p
+    simp only at h hpr
+    cases hg : s₂.grow with
+    | some ta =>
+      obtain ⟨t, a'⟩ := ta
+      simp only [hg] at h
+      by_cases hta : t = a
+      · rw [if_pos hta] at h
+        obtain ⟨hm, hcc⟩ := hc a' _ b s' h
+        refine ⟨fun x hx => hm x (by simp [hx]), fun hag => ?_⟩
+        simp only [frame, hcb (fun x hx => hag x (hm x (by simp [hpr, hx])))]
+        rw [hp]
+        simp only [hg, if_pos hta]
+        exact hcc hag
+      · rw [if_neg hta] at h
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        refine ⟨fun x hx => by simp [hx], fun hag => ?_⟩
+        simp only [frame, hcb (fun x hx => hag x (by simp [hpr, hx]))]
+        rw [hp]
+        simp only [hg, if_neg hta]
+    | none =>
+      simp only [hg] at h
+      split at h
+      · rename_i hag'
+        obtain ⟨hm, hcc⟩ := hfr a _ b s' h
+        refine ⟨fun x hx => hm x (by simp [hx]), fun hag => ?_⟩
+        simp only [frame, hcb (fun x hx => hag x (hm x (by simp [hpr, hx])))]
+        rw [hp]
+        simp only [hg, if_pos hag']
+        exact hcc hag
+      · rename_i hag'
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        refine ⟨fun x hx => by simp [hx], fun hag => ?_⟩
+        simp only [frame, hcb (fun x hx => hag x (by simp [hpr, hx]))]
+        rw [hp]
+        simp only [hg, if_neg hag']
+
+theorem congr : ∀ n, ReadsOK g g' (fixCall c P g n) (fixCall c P g' n) ∧ ReadsOK g g' (frame c P g n) (frame c P g' n)
+  | 0 => ⟨fun _ _ _ _ h => by simp [fixCall] at h, fun _ _ _ _ h => by simp [frame] at h⟩
+  | n + 1 => ⟨call_congr c P g g' (congr n).2, frame_congr c P g g' (congr n).1 (congr n).2⟩
+
+/-- **A run depends only on what it read.** If the algorithm returns a result in the global state `g`, it returns the
+same result and final state in every global state `g'` that agrees with `g` on the reads of the run. -/
+theorem run_congr {n : Nat} {w : W} {q : A → Option (Bool × B × List K)} {a₀ : A} {b : B} {s : State A B K W}
+    (h : run c P g n w q a₀ = some (b, s)) (hag : ∀ x, x ∈ s.reads → g x = g' x) :
+    run c P g' n w q a₀ = some (b, s) := by
+  unfold run at h ⊢
+  split at h
+  · rename_i b' s₁ hrun
+    rw [(congr c P g g' n).1 a₀ _ b' s₁ hrun |>.2 (by
+      split at h
+      · contradiction
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact hag)]
+    exact h
+  · contradiction
+
+end Congr
 
 end Iter
 end MF

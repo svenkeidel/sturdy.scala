@@ -76,3 +76,7 @@ end MF.StackedFramesExample
 /-- info: 'MF.Frames.innermost_sound' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms MF.Frames.innermost_sound
+
+/-- info: 'MF.Frames.topmost_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms MF.Frames.topmost_sound

@@ -43,6 +43,17 @@ enum Site:
   // not created within the program
   case External
 
+  // the hash code is computed once (addresses, sites and field identifiers are keys of the heap, of the fixpoint
+  // cache and of the read tracker, and their hash codes hash the nested sites recursively). Races are benign: every
+  // thread computes the same value.
+  private var hash: Int = 0
+  override def hashCode(): Int =
+    var h = hash
+    if h == 0 then
+      h = scala.util.hashing.MurmurHash3.productHash(this)
+      hash = h
+    h
+
 // the kinds of method handles allocated at Site.MethodHandleObject (see analyses.AbstractMethodHandleModel); the
 // handles that a handle adapts and the values that it binds are stored at synthetic fields of the handle
 enum HandleKind:

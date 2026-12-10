@@ -77,10 +77,12 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   }.toMap
 
   class OutCacheEntry(dom: Dom, in: state.In, var result: TrySturdy[Codom], var out: state.Out, var stability: Stability, val dependencies: mutable.Set[OutCacheEntry]) extends StableMaker:
-    // with Opts.perFrameStability: the lowest active frame (stack height and serial number) on which the computations
-    // of this entry depended (Int.MaxValue: none below the frame of the entry)
-    var dep: Int = Int.MaxValue
-    var depSerial: Long = 0
+    // the active frames (by stack height) on whose results the computations of this unstable entry depend (null:
+    // none). When such a frame is popped, the entry depends on the dependencies of that frame instead, or it is
+    // outdated (see resolveDependents).
+    var depSet: mutable.BitSet = null
+    // the lowest active frame on which the entry depends (Int.MaxValue: none)
+    def dep: Int = if (depSet == null || depSet.isEmpty) Int.MaxValue else depSet.head
     // with a ReadTracker: the parts of the global state that the computations of this entry read, and their writes
     var reads: ReadTracker.Collected = ReadTracker.empty
     def isStable: Boolean = stability eq Stability.Stable
@@ -155,7 +157,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   // With Opts.restartLoopsInInvocation: for a restartable node, the node that owns its frames (e.g., the method entry
   // of a loop head), or None. A frame of the node is restarted only if it lies above the innermost active frame of
   // its owner, i.e., in the same invocation of the method; a frame of an outer invocation is kept, and a new frame
-  // is pushed. The owner must be tracked (restartable or joinedPush). Null: every active frame is restarted.
+  // is pushed. The owner must be restartable. Null: every active frame is restarted.
   var restartOwner: Dom => Option[Dom] = null
   private def restartsActiveFrame(dom: Dom, activeHeight: Int): Boolean =
     restartOwner == null || (restartOwner(dom) match
@@ -163,14 +165,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         case Some((_, ownerHeight) :: _) => ownerHeight < activeHeight
         case _ => true
       case None => true)
-  // With Opts.joinLoops (sturdy-fixpoint-lean, Iteration.lean, `StackWidening`): the nodes (e.g., loop heads) whose
-  // requests are widened with the in-state of their active frame, or null. A request that the active frame covers is
-  // a recurrent call of that frame; otherwise a new frame is pushed with the joined in-state. Unlike a restart, the
-  // frames above the active frame are kept; the in-states of the frames of a node grow along the stack, so their
-  // number is bounded by the height of the lattice.
-  var joinedPush: Dom => Boolean = null
-  private def tracked(dom: Dom): Boolean =
-    (restartable != null && restartable(dom)) || (joinedPush != null && joinedPush(dom))
+  private def tracked(dom: Dom): Boolean = restartable != null && restartable(dom)
   // per restartable node, its active frames (in-state and stack height), the most recent first
   private val activeByNode: mutable.HashMap[Dom, List[(state.In, Int)]] = mutable.HashMap()
   // the pending restart: the height of the frame to restart and its new in-state (restartHeight < 0: none)
@@ -178,40 +173,96 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   private var restartIn: state.In = null.asInstanceOf[state.In]
   private val unitJoin: Join[Unit] = (_: Unit, _: Unit) => MaybeChanged.Unchanged(())
 
-  override def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, state.In) => Unit): Int =
-    val removed = outCache.iterator.filter((_, e) => !e.isStable || (e.reads.reads & changed).nonEmpty).map(_._1).toList
-    removed.foreach { k =>
-      outCache.remove(k)
-      onRemove(k._1, k._2)
-    }
-    removed.size
+  // With a read tracker (Opts.cacheAcrossRounds): per node and in-state, the nodes and in-states that its computations
+  // called directly (whether they computed them, read their cache entries or called them recurrently), since it was
+  // last invalidated by `invalidateReads` (all computations, not only the latest one: the cache entry of the node can
+  // stem from an earlier computation, e.g. when the latest one was abandoned by a restart); and the nodes and
+  // in-states of the active frames, by stack height.
+  // (initialized at the first push: the read tracker is set after the construction)
+  private lazy val calleeKeys: mutable.HashMap[(Dom, state.In), mutable.HashSet[(Dom, state.In)]] =
+    if (readTracker != null) mutable.HashMap() else null
+  private val frameKeys: mutable.ArrayBuffer[(Dom, state.In)] = mutable.ArrayBuffer()
 
-  // with Opts.perFrameStability: for every active frame (by stack height), the lowest frame on which its computation
-  // depended so far: frames that it reached in recurrent calls, and the dependencies of unstable cache entries that it
-  // read (-1 if they are not known)
-  private var frameDeps: Array[Int] = new Array[Int](64)
-  // the serial numbers of the active frames, and, for the last popped frame of each height that depended on a frame
-  // below it, its serial number and that dependency (height and serial number)
-  private var frameSerials: Array[Long] = new Array[Long](64)
-  private var poppedSerials: Array[Long] = new Array[Long](64)
-  private var poppedDeps: Array[Int] = new Array[Int](64)
-  private var poppedDepSerials: Array[Long] = new Array[Long](64)
-  private var serialCounter: Long = 0
+  // At the end of a round, removes the cache entries that are not stable or whose reads changed, and the entries whose
+  // computation called a removed entry, transitively (also through nodes without a cache entry). A kept entry is
+  // reused in the next round without its computation being repeated, so its computation must not depend on an entry
+  // that the next round recomputes: otherwise the effects logged for the removed entry (e.g. call edges, see
+  // `onRemove`) would be lost, as no computation of the next round reaches the removed node in that in-state. The
+  // dependencies of the cache entries do not cover this: a read of a stable entry is not recorded, and an entry can be
+  // replaced by a later computation of its node.
+  override def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, state.In) => Unit): Int =
+    val callers = mutable.HashMap[(Dom, state.In), mutable.ArrayBuffer[(Dom, state.In)]]()
+    if (calleeKeys != null)
+      calleeKeys.foreach((k, cs) => cs.foreach(c => callers.getOrElseUpdate(c, mutable.ArrayBuffer()) += k))
+    val keyOf = mutable.HashMap[OutCacheEntry, (Dom, state.In)]()
+    outCache.foreach((k, e) => keyOf(e) = k)
+    outCache.foreach((k, e) => e.dependencies.foreach(d => keyOf.get(d).foreach(dk => callers.getOrElseUpdate(dk, mutable.ArrayBuffer()) += k)))
+    var todo = outCache.iterator.filter((_, e) => !e.isStable || (e.reads.reads & changed).nonEmpty).map(_._1).toList
+    val visited = mutable.HashSet[(Dom, state.In)]() ++= todo
+    var removed = 0
+    while (todo.nonEmpty) {
+      val k = todo.head
+      todo = todo.tail
+      if (outCache.remove(k).isDefined) {
+        removed += 1
+        onRemove(k._1, k._2)
+      }
+      if (calleeKeys != null) calleeKeys.remove(k)
+      callers.get(k).foreach(_.foreach(c => if (visited.add(c)) todo = c :: todo))
+    }
+    removed
+
+  // The dependencies of the active frames and of the unstable cache entries that may be read (sturdy-fixpoint-lean,
+  // Iteration.lean, `popUnstable` and `popUnstable_ok`). Per active frame (by stack height): the heights of the active
+  // frames on whose results its computation depends so far (frames that it reached in recurrent calls, and the
+  // dependencies of the unstable entries that it read), whether it is looping (a result in it grew and was not
+  // iterated on, or it was abandoned by a restart), the looping flag of the frame below before this frame was last
+  // popped (restored when the frame is analyzed again), and the unstable entries that depend on it.
+  private val trackDeps: Boolean = storeIntermediateOutput || sturdy.util.Opts.perFrameStability
+  private var frameDepSets: Array[mutable.BitSet] = Array.fill(64)(mutable.BitSet())
+  private var frameLooping: Array[Boolean] = new Array[Boolean](64)
+  private var savedLooping: Array[Boolean] = new Array[Boolean](64)
+  private var dependents: Array[mutable.ArrayBuffer[OutCacheEntry]] = Array.fill(64)(mutable.ArrayBuffer())
+  private def ensureFrame(h: Int): Unit =
+    if (h >= frameDepSets.length) {
+      val n = math.max(frameDepSets.length * 2, h + 1)
+      val old = frameDepSets.length
+      frameDepSets = java.util.Arrays.copyOf(frameDepSets, n)
+      dependents = java.util.Arrays.copyOf(dependents, n)
+      for (k <- old until n) {
+        frameDepSets(k) = mutable.BitSet()
+        dependents(k) = mutable.ArrayBuffer()
+      }
+      frameLooping = java.util.Arrays.copyOf(frameLooping, n)
+      savedLooping = java.util.Arrays.copyOf(savedLooping, n)
+    }
   private var lastPopIndep: Boolean = true
-  // the dependency of an unstable entry that is read: its frame if it is still active, the dependency of its frame
-  // if that frame has popped (one level), otherwise unknown (-1)
-  private def resolveDep(e: OutCacheEntry): Int =
-    val d = e.dep
-    if (d == Int.MaxValue || d < 0) -1
-    else if (d < stackHeight && frameSerials(d) == e.depSerial) d
-    else if (d < poppedSerials.length && poppedSerials(d) == e.depSerial) {
-      val d2 = poppedDeps(d)
-      if (d2 >= 0 && d2 < stackHeight && frameSerials(d2) == poppedDepSerials(d)) d2 else -1
-    } else -1
   override def lastPopIndependent: Boolean = lastPopIndep
   private inline def dependOn(d: Int): Unit =
-    if (sturdy.util.Opts.perFrameStability && stackHeight > 0 && d < frameDeps(stackHeight - 1))
-      frameDeps(stackHeight - 1) = d
+    if (trackDeps && stackHeight > 0)
+      frameDepSets(stackHeight - 1) += d
+  // When the frame at height `h` is popped, the unstable entries that depend on it either depend on the dependencies
+  // `frameDeps` of the frame instead (if `discharge`: the frame recurred, its result is below its cache entry, and
+  // nothing in it is looping), or they are outdated: their computations used a result of the frame that is not final
+  // (a recurrent call answered without result or with a result that grew, or a frame that a restart abandoned).
+  private def resolveDependents(h: Int, discharge: Boolean, frameDeps: mutable.BitSet): Unit =
+    val buf = dependents(h)
+    var i = 0
+    while (i < buf.size) {
+      val e = buf(i)
+      i += 1
+      if ((e.stability eq Stability.Unstable) && e.depSet != null && e.depSet.contains(h)) {
+        if (discharge) {
+          e.depSet -= h
+          e.depSet |= frameDeps
+          frameDeps.foreach(d => dependents(d) += e)
+        } else {
+          Profiler.addData("fix_dep_outdated", 1)(_ + 1)
+          e.stability = Stability.Outdated
+        }
+      }
+    }
+    buf.clear()
   def hasRecurrentCalls: Boolean = corecurrentCalls.nonEmpty
 
   /** For diagnostics: the active frames (node and in-state), from the bottom of the stack to the top. */
@@ -250,13 +301,10 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
 
     val widenedIn0 = inStateWidening.push(dom, in).get
     // with Opts.joinedInStates, every node is computed in the widening of all in-states it was requested with
-    val widenedIn1 = if (sturdy.util.Opts.joinedInStates) summarizeIn(dom, widenedIn0) else widenedIn0
-    val widenedIn =
-      if (joinedPush != null && joinedPush(dom)) activeByNode.get(dom) match
-        case Some((activeIn, _) :: _) => state.joinIn[Unit](using unitJoin)(dom)(((), activeIn), ((), widenedIn1)).get._2
-        case _ => widenedIn1
-      else widenedIn1
+    val widenedIn = if (sturdy.util.Opts.joinedInStates) summarizeIn(dom, widenedIn0) else widenedIn0
     val stateFrame = (dom, widenedIn)
+    if (calleeKeys != null && stackHeight > 0)
+      calleeKeys.getOrElseUpdate(frameKeys(stackHeight - 1), mutable.HashSet()) += stateFrame
     if (storeIntermediateOutput && iterate) {
       Profiler.addData("fix_invalidate", 1)(_ + 1)
       outCache.get(stateFrame) match
@@ -280,7 +328,8 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
             fire(FixpointControlEvent.Recurrent(stateFrame))
             inStateWidening.pop(dom, in)
             val entry = outEntry.get
-            if (sturdy.util.Opts.perFrameStability && !entry.isStable) dependOn(resolveDep(entry))
+            if (trackDeps && !entry.isStable && entry.depSet != null && stackHeight > 0)
+              frameDepSets(stackHeight - 1) |= entry.depSet
             if (readTracker != null) readTracker.reuse(entry.reads)
             return PushResult.Skip(result, Some(out))
           }
@@ -305,6 +354,8 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
                 restartIn = joined
                 corecurrentCalls += activeHeight
                 dependOn(activeHeight)
+                // the frames above the restarted frame are abandoned: they are looping
+                if (trackDeps && stackHeight > 0) frameLooping(stackHeight - 1) = true
                 return PushResult.Skip(TrySturdy(throw RecurrentCall(stateFrame)), None)
           case _ => ()
 
@@ -313,24 +364,22 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         if (readTracker != null) readTracker.begin()
         val info = new FrameInstanceInfo(stackHeight)
         stack.put(stateFrame, info)
-        if (sturdy.util.Opts.perFrameStability) {
-          if (stackHeight >= frameDeps.length) {
-            val n = frameDeps.length * 2
-            frameDeps = java.util.Arrays.copyOf(frameDeps, n)
-            frameSerials = java.util.Arrays.copyOf(frameSerials, n)
-            poppedSerials = java.util.Arrays.copyOf(poppedSerials, n)
-            poppedDeps = java.util.Arrays.copyOf(poppedDeps, n)
-            poppedDepSerials = java.util.Arrays.copyOf(poppedDepSerials, n)
-          }
-          frameDeps(stackHeight) = Int.MaxValue
-          serialCounter += 1
-          frameSerials(stackHeight) = serialCounter
+        if (trackDeps) {
+          ensureFrame(stackHeight)
+          frameDepSets(stackHeight).clear()
+          frameLooping(stackHeight) = false
+          // analyzing the frame again (an iteration or a restart) replaces its last analysis: the frame below is
+          // looping only if it was before that analysis
+          if (iterate && stackHeight > 0) frameLooping(stackHeight - 1) = savedLooping(stackHeight)
         }
         pushDependencyStack()
         if (Fixpoint.DEBUG)
           println(s"${stackHeightIndent}PUSH $stateFrame:$currentOut")
         if (tracked(dom))
           activeByNode(dom) = (widenedIn, stackHeight) :: activeByNode.getOrElse(dom, Nil)
+        if (calleeKeys != null) {
+          if (frameKeys.length > stackHeight) frameKeys(stackHeight) = stateFrame else frameKeys += stateFrame
+        }
         stackHeight += 1
         fire(FixpointControlEvent.BeginFixpoint(stateFrame))
         PushResult.Continue(Some(widenedIn))
@@ -381,13 +430,23 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       case Some(_ :: rest) => activeByNode(dom) = rest
       case _ => ()
     if (restartHeight >= 0) {
-      // the frame is abandoned, or it is the frame to restart: nothing is stored
+      // the frame is abandoned, or it is the frame to restart: nothing is stored. The unstable entries that its
+      // computations stored become dependencies of the frame below. Otherwise no entry would list them, the iteration
+      // of the frame on whose result they depend would not invalidate them, and they could be read with results of
+      // that computation that were not final (e.g., a recurrent call without result).
+      deps.foreach(addParentDependency)
       corecurrentCalls.remove(newStackHeight)
-      if (sturdy.util.Opts.perFrameStability) {
+      if (trackDeps) {
         lastPopIndep = false
-        val frameDep = frameDeps(newStackHeight)
-        if (newStackHeight > 0 && frameDep < frameDeps(newStackHeight - 1))
-          frameDeps(newStackHeight - 1) = frameDep
+        val h = newStackHeight
+        val frameDeps = frameDepSets(h)
+        frameDeps -= h
+        resolveDependents(h, discharge = false, frameDeps)
+        if (h > 0) {
+          frameDepSets(h - 1) |= frameDeps
+          savedLooping(h) = frameLooping(h - 1)
+          frameLooping(h - 1) = true
+        }
       }
       stackHeight = newStackHeight
       fire(FixpointControlEvent.EndFixpoint())
@@ -400,17 +459,9 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       return PopResult.Stable(StableMaker.empty)
     }
     val isCorecurrent = corecurrentCalls.remove(newStackHeight)
-    val frameDep = if (sturdy.util.Opts.perFrameStability) frameDeps(newStackHeight) else Int.MaxValue
-    if (sturdy.util.Opts.perFrameStability) {
-      lastPopIndep = frameDep >= newStackHeight
-      if (!lastPopIndep) {
-        poppedSerials(newStackHeight) = frameSerials(newStackHeight)
-        poppedDeps(newStackHeight) = frameDep
-        poppedDepSerials(newStackHeight) = if (frameDep >= 0) frameSerials(frameDep) else -1
-        if (newStackHeight > 0 && frameDep < frameDeps(newStackHeight - 1))
-          frameDeps(newStackHeight - 1) = frameDep
-      }
-    }
+    // the dependencies of the frame on the frames below it
+    val frameDeps = if (trackDeps) { val s = frameDepSets(newStackHeight); s -= newStackHeight; s } else null
+    if (trackDeps) lastPopIndep = frameDeps.isEmpty
     val updatedResult = if (isCorecurrent) {
       storeCorecurrentOutput(widen = true, stateFrame, result, out, deps)
     } else if (storeNonrecursiveOutput) {
@@ -434,14 +485,28 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
 
     if (frameReads != null)
       outCache.get(stateFrame).foreach(e => e.reads = e.reads.merge(frameReads))
-    // the entry depends on the lowest frame of all its computations (frames below the current one are still active)
-    if (sturdy.util.Opts.perFrameStability && frameDep < newStackHeight)
+    if (trackDeps) {
+      val h = newStackHeight
+      val grown = isCorecurrent && updatedResult.isInstanceOf[PopResult.Unstable]
+      val looping = frameLooping(h) || grown
+      resolveDependents(h, discharge = isCorecurrent && !looping, frameDeps)
+      // the unstable entry of the frame depends on the dependencies of the frame. If something in the frame is
+      // looping, its result is not final: the entry is read only within the current analysis of the frame below,
+      // and outdated when that frame is popped while looping (the Lean model does not read such entries)
       outCache.get(stateFrame).foreach { e =>
-        if (frameDep < e.dep || e.dep == Int.MaxValue) {
-          e.dep = frameDep
-          e.depSerial = if (frameDep >= 0) frameSerials(frameDep) else -1
+        if (e.stability eq Stability.Unstable) {
+          val ds = frameDeps.clone()
+          if (looping && h > 0) ds += (h - 1)
+          e.depSet = if (ds.isEmpty) null else ds
+          ds.foreach(d => dependents(d) += e)
         }
       }
+      if (h > 0) {
+        frameDepSets(h - 1) |= frameDeps
+        savedLooping(h) = frameLooping(h - 1)
+        if (looping) frameLooping(h - 1) = true
+      }
+    }
     stackHeight = newStackHeight
     fire(FixpointControlEvent.EndFixpoint())
     updatedResult

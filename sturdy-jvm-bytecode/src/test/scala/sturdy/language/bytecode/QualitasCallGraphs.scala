@@ -18,7 +18,7 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
 // Call graphs of the constant analysis for the projects of the Qualitas corpus in src/test/resources/qualitas
-// (see QUALITAS_CALLGRAPHS.md). For each project, Entrypoint.main is analyzed with an unknown argument array, and
+// (see QUALITAS.md). For each project, Entrypoint.main is analyzed with an unknown argument array, and
 // every invocation of a method by the analysis is recorded as an edge (caller, pc of the call site, callee), see
 // callgraph.CallGraphAnalysis. The call graph is written in the CSV format of JCG (callgraph.JcgCallGraph), which
 // QualitasPrecisionRecall compares with the dynamic call graph of the project as JCG does.

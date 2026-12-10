@@ -29,39 +29,13 @@ def innermost[Dom, Codom, Ctx]
 final class Innermost[Dom, Codom, Ctx]
   (config: StackConfig, state: State, context: Contextual[Ctx, Dom, Codom])
   (using Finite[Dom], Finite[Ctx], Join[Codom], Widen[Codom])
-  extends Combinator[Dom, Codom], HasFixpointCache[Dom, Codom]:
+  extends Combinator[Dom, Codom], HasFixpointCache[Dom, Codom], StackOptions[Dom]:
 
   private val stack: Stack[Dom, Codom, state.In, state.Out] = Stack(state)(config, context)
+  override protected def optionStack: Stack[Dom, ?, ?, ?] = stack
   private var iterationCounts: Map[Dom, Int] = Map()
 
-  /** For diagnostics: the active frames (node and in-state), from the bottom of the stack to the top. */
-  def activeFrames: Seq[(Dom, Any)] = stack match
-    case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.activeFrames
-    case _ => Seq()
-
   override def getCache: Map[Dom, TrySturdy[Codom]] = stack.getCache
-
-  /** See Stack.invalidateReads. */
-  def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, Any) => Unit): Int =
-    stack.invalidateReads(changed, onRemove)
-
-  /** With `Opts.restartFrames`: the nodes whose frames are restarted with a joined in-state instead of unfolding
-   * (see `StackedStates.restartable`). */
-  def setRestartable(p: Dom => Boolean): Unit = stack match
-    case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.restartable = p
-    case _ => throw IllegalStateException("restarts of frames need StackedStates")
-
-  /** With `Opts.restartLoopsInInvocation`: the owner of the frames of a restartable node (see
-   * `StackedStates.restartOwner`). */
-  def setRestartOwner(p: Dom => Option[Dom]): Unit = stack match
-    case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.restartOwner = p
-    case _ => throw IllegalStateException("restarts of frames need StackedStates")
-
-  /** With `Opts.joinLoops`: the nodes whose requests are widened with the in-state of their active frame (see
-   * `StackedStates.joinedPush`). */
-  def setJoinedPush(p: Dom => Boolean): Unit = stack match
-    case s: StackedStates[Dom, Codom, state.In, state.Out] @unchecked => s.joinedPush = p
-    case _ => throw IllegalStateException("joined pushes need StackedStates")
 
   /** Runs `f` until a fixed point is reached as soon as something is looping. */
   override def apply(f: Dom => Codom): Dom => Codom =

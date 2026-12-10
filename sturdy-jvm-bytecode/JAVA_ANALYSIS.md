@@ -925,7 +925,10 @@ Notes on the measurements:
   is not evaluated anymore (traced on Chess: `chess.PieceType.<clinit>` is evaluated in round 1 and in no later round;
   with 1-4,6, which does not keep the summaries across rounds, Chess is sound). A missing key of the class
   initialization table must be joined to "maybe not initialized" (an option like `JOptionA.NoneSome`) for 6 to be
-  sound.
+  sound. This is fixed since: a class that is initialized on one side of a join only is joined to
+  `AbstractInitState.MaybeUninitialized`, and `ensureInitialization` evaluates the static initializer as one
+  alternative and continues with the class initialized as the other (see "Opts 6 after the fix of the class
+  initialization join" below).
 - **1-7** avoids most of this, because with 7 the class initialization state is global and not part of the
   in-states. 3 benchmarks that are sound in the baseline become unsound (AlgorithmTraining, PermCode and myastro,
   instructions that the analysis does not reach, including a static initializer). With 7, a computation reads the
@@ -941,9 +944,29 @@ In summary, 1-5,7 is the fastest combination without new unsoundness (2.8 times 
 complete everywhere, 23 fewer timeouts). 6 is the largest single gain (the timeouts drop from 78 to 12), but it needs
 a sound join of the class initialization state first.
 
+#### Opts 6 after the fix of the class initialization join
+
+The NJR-1 benchmarks (293, 60 s, 2 workers) before and after the fix of the class initialization join:
+
+| outcome | 4,5 before | 4,5,6 before | 4,5,6 after |
+|---|---|---|---|
+| sound | 188 | 137 | 194 |
+| sound (violations under callbacks) | 37 | 21 | 39 |
+| unsound | 22 | 112 | 21 |
+| analysis timeout | 46 | 23 | 39 |
+
+All 91 benchmarks that were unsound with 4,5,6 but not with 4,5 (their first violation is an instruction of a static
+initializer that the analysis did not reach) are no longer unsound: 84 are sound and 7 exceed the time budget. One
+benchmark (HPPPlus) is unsound in the run after the fix with a violation of the operand stack height; analyzed alone
+it is sound with 4,5,6, with 4,5 and with the default, so this violation depends on the other analysis running in
+parallel, not on 6. The violation of the operand stack height in Tp2 is not related to 6 either (it is unsound alone
+with 4,5 and with 4,5,6). 6 is therefore no longer known to be unsound; it is not covered by the Lean proofs.
+
 1-5,7 was therefore made the default (`sturdy.util.Opts.default`); since then, change 8 (restart frames, see
-`QUALITAS_CALLGRAPHS.md`) is also enabled by default, so the default is now 1-5,7,8. Changes 1-3 are
-now always enabled and no longer switches, so the default switches are 4,5,7,8. Changes 4 and 5 are proven sound in
+`QUALITAS.md`) is also enabled by default, so the default is now 1-5,7,8. Changes 1-3 are
+now always enabled and no longer switches, so the default switches are 4,5,7,8. Since then, 11 and 13 were added to
+the default, and, after the fix of the class initialization join, also 6: the default switches are now
+4,5,6,7,8,11,13 (the measurements below were made with the earlier defaults). Changes 4 and 5 are proven sound in
 `sturdy-fixpoint-lean` (`Iteration.lean`: per-frame stability and the reads recorded with the cache entries;
 `Rounds.lean`: keeping the entries whose reads did not change across rounds). Change 7 is not covered by the proofs:
 the global tables are reset at the start of every round, so a read early in the final round may see a table that later

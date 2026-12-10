@@ -35,7 +35,8 @@ results, and both settings of `readPriorOutput` and `onlyWriteInCacheWhenRecurre
 answered correctly (`Hyp`); here, the hypotheses are recorded per instance (`hyps`, a ghost variable that does not
 influence the algorithm), since the same out-cache entry answers recurrent calls of different instances.
 
-`innermost_sound`: with `innermost`, every result of the analysis is returned by `run`, hence sound.
+`innermost_sound`, `topmost_sound`: with `innermost` or `topmost`, every result of the analysis is returned by `run`,
+hence sound.
 
 ## Relation to the Scala implementation
 
@@ -962,6 +963,69 @@ theorem innermost_sound {C : Type} [CompleteLattice C] (S : Semantics A B C) (c 
   unfold run
   rw [h]
   simp only [hl, init, Bool.false_eq_true, if_false]
+
+/-! ## The check of `run` succeeds for `topmost`
+
+`topmost` analyzes the call at the bottom of the stack again whenever something in its analysis grew (`looping`), so
+the analysis that the bottom call returns used no result that grew without being iterated on. In Scala, `Topmost`
+repeats the bottom call while `someComponentIsLooping`, which every unstable pop sets; at the bottom of the stack this
+is the `looping` flag of the model, which inner frames propagate since `topmost` never iterates them. -/
+
+/-- A strategy that, at the empty stack, iterates whenever something grew (`topmost`). -/
+def IteratesAtBottom (st : Iter.Strategy) : Prop := ∀ g l e, st.again g l e true = false → l = false
+
+theorem topmost_iteratesAtBottom : IteratesAtBottom Iter.topmost := by
+  intro g l e h; simpa [Iter.topmost] using h
+
+theorem bottom_looping (c : Config A B F) (hc : IteratesAtBottom c.strategy) (P : A → Comp A B B) :
+    ∀ n, (∀ a₀ s b s', fixCall c P n a₀ s = some (b, s') → s.stack = [] → s.looping = false → s'.looping = false) ∧
+      (∀ a₀ a s b s', frame c P n a₀ a s = some (b, s') → s.stack = [] → s.looping = false → s'.looping = false)
+  | 0 => ⟨fun _ _ _ _ h => by simp [fixCall] at h, fun _ _ _ _ _ h => by simp [frame] at h⟩
+  | n + 1 => by
+    have ih := bottom_looping c hc P n
+    refine ⟨fun a₀ s b s' h hs hl => ?_, fun a₀ a s b s' h hs hl => ?_⟩
+    · -- at the empty stack, no instance is active: the call is answered with a stable entry or analyzed
+      have hna : active s (c.key a₀) = false := by simp [active, hs]
+      simp only [fixCall, hna, Bool.false_eq_true, if_false] at h
+      repeat' split at h
+      all_goals first
+        | exact ih.2 _ _ _ _ _ h hs hl
+        | (simp only [Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact hl)
+        | (cases c.onlyWriteInCacheWhenRecurrent <;> simp only [Bool.false_eq_true, if_true, if_false] at h <;>
+            split at h <;> first
+            | exact ih.2 _ _ _ _ _ h hs hl
+            | (simp only [Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact hl))
+    · simp only [frame] at h
+      split at h
+      · contradiction
+      · rename_i r s₁ hbody
+        generalize popFrame c ⟨s.cnt, c.key a₀, a, s.ver (c.key a₀), s.inVer (c.key a₀)⟩ r s₁ = p at h
+        obtain ⟨v, grown, s₂⟩ := p
+        simp only [hs, List.isEmpty_nil] at h
+        split at h
+        · exact ih.1 _ _ _ _ h rfl hl
+        · rename_i hagain
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          simp only [hl, Bool.false_or]
+          exact hc _ _ _ (by simpa using hagain)
+
+/-- With `topmost` (and every strategy that iterates at the empty stack whenever something grew), `run` returns every
+result of the analysis, and the result is sound. -/
+theorem bottom_sound {C : Type} [CompleteLattice C] (S : Semantics A B C) (c : Config A B F)
+    (hc : IteratesAtBottom c.strategy) {n : Nat} {a₀ : A} {b : B} {s' : State A B F}
+    (h : fixCall c S.prog n a₀ init = some (b, s')) : lfp S.eval a₀ ≤ S.γ b := by
+  have hl := (bottom_looping c hc S.prog n).1 _ _ _ _ h rfl rfl
+  apply run_sound S c (s' := s')
+  unfold run
+  rw [h]
+  simp only [hl, Bool.false_eq_true, if_false]
+
+/-- **Soundness of `StackedFrames` with `topmost`**: every result of the analysis is sound. -/
+theorem topmost_sound {C : Type} [CompleteLattice C] (S : Semantics A B C) (c : Config A B F)
+    (hc : c.strategy = Iter.topmost) {n : Nat} {a₀ : A} {b : B} {s' : State A B F}
+    (h : fixCall c S.prog n a₀ init = some (b, s')) : lfp S.eval a₀ ≤ S.γ b :=
+  bottom_sound S c (hc ▸ topmost_iteratesAtBottom) h
 
 end Frames
 end MF
