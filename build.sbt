@@ -201,6 +201,12 @@ val opalVersion = "7.0.0"
 //   sbt "sturdy_jvm_bytecode/prepareOpenJdkTests <file-or-url>"  use another (already downloaded) source archive
 //   sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdkConcreteTest"   run the tests
 val prepareOpenJdkTests = inputKey[Unit]("Downloads and compiles the OpenJDK regression tests")
+// The same for the tests of OpenJDK 25 (jdk25u, the tag of Temurin 25.0.3+9), compiled and run with the JDK 25 of the
+// Qualitas projects (prepareQualitasJdks, which it runs first), in sturdy-jvm-bytecode/openjdk25-tests.
+//   sbt sturdy_jvm_bytecode/prepareOpenJdk25Tests                 download the sources of the tag and compile the tests
+//   sbt "sturdy_jvm_bytecode/prepareOpenJdk25Tests <file-or-url>"  use another (already downloaded) source archive
+//   sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdk25ConcreteTest"   run the tests
+val prepareOpenJdk25Tests = inputKey[Unit]("Downloads and compiles the OpenJDK 25 regression tests")
 
 // NJR-1 corpus of Java programs for sturdy-jvm-bytecode (see project/NjrTests.scala), not part of the repository.
 //   sbt sturdy_jvm_bytecode/prepareNjrTests                     download the dataset from Zenodo (2.6 GB) and extract it
@@ -267,6 +273,14 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
       val source = spaceDelimited("<file-or-url>").parsed.headOption.getOrElse(OpenJdkTests.defaultSource)
       val asmtools = update.value.select(configurationFilter(AsmTools.name)).headOption.getOrElse(sys.error("asmtools not found"))
       OpenJdkTests.prepare(source, baseDirectory.value / "openjdk-tests", asmtools, streams.value.log)
+    },
+    prepareOpenJdk25Tests := {
+      import complete.DefaultParsers._
+      val source = spaceDelimited("<file-or-url>").parsed.headOption.getOrElse(OpenJdkTests.defaultSource25)
+      prepareQualitasJdks.value
+      val asmtools = update.value.select(configurationFilter(AsmTools.name)).headOption.getOrElse(sys.error("asmtools not found"))
+      val jdk = baseDirectory.value / "qualitas-jdks" / QualitasJdks.jdk25.name
+      OpenJdkTests.prepare(source, baseDirectory.value / "openjdk25-tests", asmtools, streams.value.log, Some(jdk))
     },
     prepareNjrTests := {
       import complete.DefaultParsers._

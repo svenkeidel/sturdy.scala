@@ -17,10 +17,16 @@ import scala.sys.process._
 // The actions of a test are executed in order, as by jtreg: `@compile` compiles the given files (.java with javac,
 // .jasm/.jcod with asmtools), `@build` compiles the given classes, and `@run main` compiles the main class if it
 // has not been compiled by an earlier action.
+//
+// There are two sets of tests: those of OpenJDK 21 for the JDK that runs the tests (openjdk-tests), and those of
+// OpenJDK 25 for the JDK 25 of the Qualitas projects (openjdk25-tests, see QualitasJdks), which compiles them.
 object OpenJdkTests {
   // the version of the OpenJDK sources; it should match the JDK whose class library the interpreter executes
   val version = "21.0.13.1+2"
   val defaultSource = s"http://archive.ubuntu.com/ubuntu/pool/main/o/openjdk-21/openjdk-21_$version.orig.tar.xz"
+  // the sources of the JDK 25 of the Qualitas projects (Temurin 25.0.3+9 is built from this tag of jdk25u)
+  val version25 = "25.0.3+9"
+  val defaultSource25 = s"https://github.com/openjdk/jdk25u/archive/refs/tags/jdk-$version25.tar.gz"
 
   // test directories relative to the root of the OpenJDK sources
   val testDirectories = Seq("test/hotspot/jtreg/runtime", "test/jdk/java/lang")
@@ -40,18 +46,18 @@ object OpenJdkTests {
     IO.withTemporaryDirectory { tmp =>
       val archive =
         if (source.startsWith("http://") || source.startsWith("https://")) {
-          val downloaded = tmp / "openjdk.tar.xz"
+          val downloaded = tmp / (if (source.endsWith(".gz")) "openjdk.tar.gz" else "openjdk.tar.xz")
           Download(source, downloaded, log)
           downloaded
         } else file(source)
       if (!archive.isFile) sys.error(s"$archive does not exist")
       IO.delete(sourcesDir)
       IO.createDirectory(sourcesDir)
-      // tar with xz support is available on Linux and macOS; only the test directories are extracted
+      // tar of Linux and macOS detects the compression (xz, gzip); only the test directories are extracted
       val dirs = testDirectories ++ libraryDirectories
       val wildcards = dirs.map(d => s"*/$d")
       log.info(s"extracting ${dirs.mkString(", ")}")
-      val exit = (Seq("tar", "-xJf", archive.getAbsolutePath, "-C", sourcesDir.getAbsolutePath,
+      val exit = (Seq("tar", "-xf", archive.getAbsolutePath, "-C", sourcesDir.getAbsolutePath,
         "--strip-components=1", "--wildcards") ++ wildcards).!(log)
       if (exit != 0) sys.error(s"extracting $archive failed")
     }
@@ -111,8 +117,59 @@ object OpenJdkTests {
   // ------------------------------------------------------------------------------------------------------------
   // compilation
 
-  final class Compiler(sourcesDir: File, asmtools: File, log: Logger) {
-    private val javac = javax.tools.ToolProvider.getSystemJavaCompiler
+  // javac of another JDK (whose tests are compiled), in a process of that JDK that compiles one request after the
+  // other: a request is the number of options, the options, the number of files and the files (one per line), the
+  // answer a line "<marker> OK" or "<marker> ERR <the first lines of the messages>"
+  final class JavacServer(jdk: File, dir: File, log: Logger) {
+    private val marker = "@@javac@@"
+    private val source = dir / "JavacServer.java"
+    IO.write(source,
+      s"""import javax.tools.*; import java.io.*; import java.nio.charset.StandardCharsets; import java.util.*;
+         |public class JavacServer {
+         |  public static void main(String[] args) throws Exception {
+         |    JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
+         |    BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+         |    PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8");
+         |    String line;
+         |    while ((line = in.readLine()) != null) {
+         |      List<String> options = new ArrayList<>();
+         |      for (int i = Integer.parseInt(line); i > 0; i--) options.add(in.readLine());
+         |      List<File> files = new ArrayList<>();
+         |      for (int i = Integer.parseInt(in.readLine()); i > 0; i--) files.add(new File(in.readLine()));
+         |      StringWriter messages = new StringWriter();
+         |      boolean ok;
+         |      try (StandardJavaFileManager fm = javac.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+         |        ok = javac.getTask(messages, fm, null, options, null, fm.getJavaFileObjectsFromFiles(files)).call();
+         |      } catch (Throwable e) { ok = false; messages.write(e.toString()); }
+         |      String first = String.join(" | ", messages.toString().lines().limit(3).toList());
+         |      out.println("$marker " + (ok ? "OK" : "ERR " + first));
+         |    }
+         |  }
+         |}
+         |""".stripMargin, StandardCharsets.UTF_8)
+    private val process = new java.lang.ProcessBuilder((jdk / "bin" / "java").getPath, "-Xss16m", source.getPath)
+      .redirectError(java.lang.ProcessBuilder.Redirect.DISCARD).start()
+    private val toServer = new java.io.PrintStream(process.getOutputStream, false, "UTF-8")
+    private val fromServer = new java.io.BufferedReader(new java.io.InputStreamReader(process.getInputStream, StandardCharsets.UTF_8))
+
+    def compile(options: Seq[String], files: Seq[File]): Either[String, Unit] = synchronized {
+      toServer.println(options.size); options.foreach(toServer.println)
+      toServer.println(files.size); files.foreach(f => toServer.println(f.getAbsolutePath))
+      toServer.flush()
+      // lines that the compiled code prints (e.g., annotation processors) are skipped
+      var line = fromServer.readLine()
+      while (line != null && !line.startsWith(marker)) line = fromServer.readLine()
+      if (line == null) sys.error(s"javac of $jdk terminated")
+      val answer = line.drop(marker.length + 1)
+      if (answer == "OK") Right(()) else Left(answer.stripPrefix("ERR "))
+    }
+
+    def close(): Unit = { toServer.close(); process.waitFor() }
+  }
+
+  // compiles with the javac of the JVM that runs sbt, or with a JavacServer of another JDK
+  final class Compiler(sourcesDir: File, asmtools: File, log: Logger, javacServer: Option[JavacServer] = None) {
+    private lazy val javac = javax.tools.ToolProvider.getSystemJavaCompiler
 
     // the root directory of the test suite a file belongs to (for absolute @library paths)
     private def suiteRoot(file: File): File =
@@ -132,7 +189,10 @@ object OpenJdkTests {
         Seq("--add-exports", s"$module/$pkg=ALL-UNNAMED")
       }
 
-    private def runJavac(options: Seq[String], files: Seq[File]): Either[String, Unit] = {
+    private def runJavac(options: Seq[String], files: Seq[File]): Either[String, Unit] =
+      javacServer.map(_.compile(options, files)).getOrElse(runJavacInProcess(options, files))
+
+    private def runJavacInProcess(options: Seq[String], files: Seq[File]): Either[String, Unit] = {
       val out = new java.io.StringWriter()
       val fm = javac.getStandardFileManager(null, null, StandardCharsets.UTF_8)
       try {
@@ -206,12 +266,19 @@ object OpenJdkTests {
   // ------------------------------------------------------------------------------------------------------------
   // the sbt task
 
-  def prepare(source: String, baseDir: File, asmtools: File, log: Logger): Unit = {
+  // jdk: the JDK whose javac compiles the tests (None: the JDK that runs sbt)
+  def prepare(source: String, baseDir: File, asmtools: File, log: Logger, jdk: Option[File] = None): Unit = {
     val sourcesDir = baseDir / "sources"
     val classesDir = baseDir / "classes"
     fetch(source, sourcesDir, log)
     IO.delete(classesDir)
-    val compiler = new Compiler(sourcesDir, asmtools, log)
+    IO.createDirectory(baseDir)
+    val javacServer = jdk.map(j => new JavacServer(j, baseDir, log))
+    try prepareTests(baseDir, sourcesDir, classesDir, new Compiler(sourcesDir, asmtools, log, javacServer), log)
+    finally javacServer.foreach(_.close())
+  }
+
+  private def prepareTests(baseDir: File, sourcesDir: File, classesDir: File, compiler: Compiler, log: Logger): Unit = {
     val files = testDirectories.flatMap(d => (sourcesDir / d ** "*.java").get).sorted
     val tests = files.flatMap(f => parseTests(f, sourcesDir))
     log.info(s"found ${tests.size} tests in ${files.size} files")
