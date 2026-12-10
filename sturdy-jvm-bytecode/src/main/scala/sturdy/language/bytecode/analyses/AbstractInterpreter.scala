@@ -970,6 +970,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         models.writeLibraryFields(args)
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
           case None =>
+            unmodeledLibraryCall(site, mth)
             models.writeArrayArguments(mth, args)
             Some(unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name)))
           case Some(summary) => Some(applySummary(mth, args, summary))
@@ -1033,6 +1034,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // called for each call of a method on an unknown object, which the analysis does not resolve to a method (e.g., a
     // call of println on System.out): the static method is the method of the invoke instruction (used by call graphs)
     protected def unknownReceiverCall(site: Site, staticMethod: StaticMth): Unit = ()
+
+    // called for each call of a library or native method that has no model and no summary (see libraryModel)
+    protected def unmodeledLibraryCall(site: Site, mth: Method): Unit = ()
 
     // the summarized library method that a call of the static method on an unknown object resolves to
     // a method of an unknown object may add anything to the collections that it gets, and write the fields that

@@ -217,16 +217,16 @@ object NjrTests:
       case AFallible.Failing(msgs) => AbstractOutcome(None, thrown, show(msgs.set))
       case AFallible.Diverging(recur) => AbstractOutcome(None, thrown, Set(s"diverging: $recur"))
 
-  def runAnalysis(proj: Project[URL], main: Method, global: Boolean = globalHeap): AnalysisResult =
+  def runAnalysis(proj: Project[URL], main: Method, global: Boolean = globalHeap, unmodeled: Option[UnmodeledCalls] = None): AnalysisResult =
     val start = System.nanoTime()
     def millis = (System.nanoTime() - start) / 1000000
     val result = withTimeout:
       try
         if global then
-          val rounds = AbstractInterpreter.inRounds(heap => RecordingAnalysis(proj, heap, globalHeap = true))(analyzeMain(_, main))
+          val rounds = AbstractInterpreter.inRounds(heap => RecordingAnalysis(proj, heap, globalHeap = true, unmodeled = unmodeled))(analyzeMain(_, main))
           AnalysisResult.Completed(rounds.instance, rounds.result, millis, rounds.rounds)
         else
-          val interp = RecordingAnalysis(proj, globalHeap = false)
+          val interp = RecordingAnalysis(proj, globalHeap = false, unmodeled = unmodeled)
           AnalysisResult.Completed(interp, analyzeMain(interp, main), millis, 1)
       catch
         case e: UnsupportedOperationException => AnalysisResult.Unsupported(String.valueOf(e.getMessage).take(200))
@@ -360,7 +360,10 @@ object NjrTests:
     // the precision of the recorded abstract states (see precision)
     precision: String = "",
     // the reflective calls of the application (see NjrReflection)
-    reflection: Seq[NjrReflection.SiteStats] = Seq()
+    reflection: Seq[NjrReflection.SiteStats] = Seq(),
+    // the calls of library methods without a model or summary that the analysis evaluated (also if it did not
+    // complete), see UnmodeledCalls
+    unmodeled: Map[(String, String), Long] = Map()
   ):
     def definite: Seq[(Violation, Long)] = violations.filterNot(_._1.underCallback)
     def underCallback: Seq[(Violation, Long)] = violations.filter(_._1.underCallback)
@@ -394,7 +397,8 @@ object NjrTests:
     mainMethod(proj, b) match
       case None => failed(s"no main method in ${b.mainClass}")
       case Some(main) =>
-        runAnalysis(proj, main) match
+        val unmodeled = UnmodeledCalls()
+        runAnalysis(proj, main, unmodeled = Some(unmodeled)) match
           case AnalysisResult.Completed(analysis, outcome, millis, rounds) =>
             val analyzed = analysis.states.values.asScala.map(_.size).sum
             val reflection = NjrReflection.analyze(analysis)
@@ -415,13 +419,13 @@ object NjrTests:
               interp.map(_.stdout.toString).getOrElse(""),
               interp.map(_.checkedExecutions).getOrElse(0L), interp.map(_.checkedInstructions.size).getOrElse(0),
               interp.map(_.checkedUnderCallback).getOrElse(0L), interp.map(_.callbacks).getOrElse(0),
-              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds, precision(analysis, b.id), reflection)
+              violations, interp.map(_.unknownApplicationResults.toMap).getOrElse(Map()), None, rounds, precision(analysis, b.id), reflection, unmodeled.toMap)
           case r =>
             val detail = r match
               case AnalysisResult.Unsupported(reason) => reason
               case AnalysisResult.Crashed(reason) => reason
               case _ => ""
-            Result(b, jvm, r.label, detail, None, 0, None, "", 0, 0, 0, 0, Seq(), Map(), None)
+            Result(b, jvm, r.label, detail, None, 0, None, "", 0, 0, 0, 0, Seq(), Map(), None, unmodeled = unmodeled.toMap)
 
   // the results of all benchmarks, computed by NJR_WORKERS workers
   lazy val results: Map[String, Result] =
@@ -432,6 +436,8 @@ object NjrTests:
       val progressViolations = File(baseDir, s"progress-violations$suffix.tsv")
       // the reflective call sites of each benchmark (see NjrReflection)
       val progressReflection = File(baseDir, s"progress-reflection$suffix.tsv")
+      // the unmodeled library calls of each benchmark
+      val progressUnmodeled = File(baseDir, s"progress-unmodeled$suffix.tsv")
       val resume = sys.env.get("NJR_RESUME").contains("true")
       val done: Set[String] =
         if resume && progress.exists() then
@@ -440,6 +446,7 @@ object NjrTests:
           Files.writeString(progress.toPath, "")
           Files.writeString(progressViolations.toPath, "")
           Files.writeString(progressReflection.toPath, "")
+          Files.writeString(progressUnmodeled.toPath, "")
           Set()
       // the summary of each benchmark is written as soon as it is done, so that results survive a crash of the test run
       def runAndLog(b: Benchmark): Result =
@@ -453,8 +460,10 @@ object NjrTests:
           .map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
         val vlines = violationLines(r).map(_ + "\n").mkString
         val rlines = reflectionLines(r).map(_ + "\n").mkString
+        val ulines = unmodeledLines(r).map(_ + "\n").mkString
         progress.synchronized:
           Files.writeString(progressReflection.toPath, rlines, java.nio.file.StandardOpenOption.APPEND)
+          Files.writeString(progressUnmodeled.toPath, ulines, java.nio.file.StandardOpenOption.APPEND)
           Files.writeString(progressViolations.toPath, vlines, java.nio.file.StandardOpenOption.APPEND)
           Files.writeString(progress.toPath, line + "\n", java.nio.file.StandardOpenOption.APPEND)
         r
@@ -514,6 +523,29 @@ object NjrTests:
       Seq(r.benchmark.id, v.kindLabel, if v.underCallback then "under-callback" else "definite",
         if v.callbacksBefore then "callbacks-before" else "no-callbacks-before",
         v.method, v.pc.toString, v.instruction, n.toString, v.detail).map(_.replace('\t', ' ').replace('\n', ' ')).mkString("\t")
+
+  private def unmodeledLines(r: Result): Seq[String] =
+    for ((kind, m), n) <- r.unmodeled.toSeq.sortBy(_._1) yield
+      Seq(r.benchmark.id, r.analysis, kind, if isJdkMethod(m) then "jdk" else "library", m, n.toString).mkString("\t")
+
+  private lazy val jdkClassNames: Set[String] = jdkTypes.map(_.toJava)
+
+  // whether the method (formatted as in UnmodeledCalls) is declared by a class of the JDK
+  def isJdkMethod(m: String): Boolean =
+    val qualified = m.takeWhile(_ != '(')
+    jdkClassNames.contains(qualified.substring(0, qualified.lastIndexOf('.')))
+
+  // the JDK methods without a model or summary that the analysis called, one line per method: the number of
+  // benchmarks (all, and those whose analysis completed) and of calls
+  def writeUnmodeled(results: Seq[Result]): File =
+    val file = File(baseDir, s"unmodeled-jdk$suffix.tsv")
+    val all = results.flatMap(r => r.unmodeled.toSeq.map { case ((kind, m), n) => (kind, m, r, n) }).filter(t => isJdkMethod(t._2))
+    val lines = all.groupBy(t => (t._1, t._2)).toSeq.map { case ((kind, m), ts) =>
+      (ts.size, Seq(m, kind, ts.size.toString, ts.count(_._3.analysis == "completed").toString, ts.map(_._4).sum.toString,
+        ts.map(_._3.benchmark.id).sorted.take(5).mkString(",")).mkString("\t"))
+    }.sortBy(t => (-t._1, t._2)).map(_._2)
+    Files.writeString(file.toPath, ("method\tkind\tbenchmarks\tcompleted benchmarks\tcalls\texamples" +: lines).mkString("", "\n", "\n"))
+    file
 
   private def reflectionLines(r: Result): Seq[String] =
     for s <- r.reflection yield
@@ -588,3 +620,4 @@ class NjrSoundnessTest extends AnyFunSuite:
       info(s"report: ${writeReport(rs)}")
       info(s"violations: ${writeViolations(rs)}")
       info(s"reflection: ${writeReflection(rs)}")
+      info(s"unmodeled JDK methods: ${writeUnmodeled(rs)}")

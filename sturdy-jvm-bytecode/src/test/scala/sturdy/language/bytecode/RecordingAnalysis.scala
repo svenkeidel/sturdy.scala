@@ -13,6 +13,7 @@ import sturdy.values.types.given
 import java.net.URL
 import scala.collection.immutable.ArraySeq
 import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
 
 // The constant analysis, recording for every instruction of an application method (a method of a class that is not
 // library code) the join of the abstract states (operand stack and local variables) in which the analysis evaluated
@@ -33,8 +34,30 @@ object AbstractState:
   def joinValues(vs1: Seq[AValue], vs2: Seq[AValue]): Seq[AValue] =
     vs1.lazyZip(vs2).map((v1, v2) => joinValue(v1, v2).get)
 
-class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AValue] = Map(), globalHeap: Boolean = true)
+// the calls of library methods without a model or summary that the analysis evaluated, keyed by (kind, method):
+// kind "resolved" for calls that the analysis resolved to a library method, "unknown receiver" for calls of a method of
+// an unknown object (the method of the invoke instruction). Shared by the rounds of an analysis.
+final class UnmodeledCalls:
+  val calls: java.util.concurrent.ConcurrentHashMap[(String, String), java.util.concurrent.atomic.LongAdder] =
+    java.util.concurrent.ConcurrentHashMap()
+  def add(kind: String, method: String): Unit =
+    calls.computeIfAbsent((kind, method), _ => java.util.concurrent.atomic.LongAdder()).increment()
+  def toMap: Map[(String, String), Long] = calls.asScala.view.mapValues(_.sum()).toMap
+
+object UnmodeledCalls:
+  // e.g., java.lang.String.indexOf(int, int): int
+  def show(cls: org.opalj.br.ReferenceType, name: String, d: org.opalj.br.MethodDescriptor): String =
+    s"${cls.toJava}.$name(${d.parameterTypes.map(_.toJava).mkString(", ")}): ${d.returnType.toJava}"
+
+class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AValue] = Map(), globalHeap: Boolean = true,
+                        unmodeled: Option[UnmodeledCalls] = None)
   extends AbstractInterpreter.Instance(proj, initStore, globalHeap):
+
+  override protected def unmodeledLibraryCall(site: abstractions.Site, mth: Method): Unit =
+    unmodeled.foreach(_.add("resolved", UnmodeledCalls.show(mth.classFile.thisType, mth.name, mth.descriptor)))
+
+  override protected def unknownReceiverCall(site: abstractions.Site, staticMethod: abstractions.StaticMethodDeclaration): Unit =
+    unmodeled.foreach(_.add("unknown receiver", UnmodeledCalls.show(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor)))
   val states: java.util.IdentityHashMap[Method, mutable.HashMap[Int, AbstractState]] = java.util.IdentityHashMap()
 
   // With Opts.cacheAcrossRounds, the rounds share the fixpoint cache, so the final round does not evaluate the
