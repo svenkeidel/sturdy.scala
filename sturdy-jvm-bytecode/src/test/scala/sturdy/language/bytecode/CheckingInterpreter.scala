@@ -113,6 +113,41 @@ class CheckingInterpreter(proj: Project[URL], analysis: RecordingAnalysis) exten
         val key = (declared, s"${mth.classFile.thisType.toJava}.${mth.name}${mth.descriptor.toJVMDescriptor} <${receiverKind(caller, pc, inst)}>")
         unknownApplicationResults(key) = unknownApplicationResults.getOrElse(key, 0L) + 1
 
+  // the instruction that pushed the operand at the given depth below the top of the stack at pc, found by scanning
+  // backwards in straight-line code (through local variables and casts)
+  private def producer(mth: Method, pc0: Int, depth0: Int): String =
+    import org.opalj.br.instructions.*
+    val body = mth.body.get
+    val joins = body.cfJoins
+    var pc = pc0
+    var depth = depth0
+    var local = -1
+    var steps = 0
+    while steps < 200 do
+      steps += 1
+      if joins.contains(pc) && pc != pc0 then return if local >= 0 then s"local $local (join)" else "join"
+      val prev = body.pcOfPreviousInstruction(pc)
+      if prev < 0 then return if local >= 0 then (if local < mth.descriptor.parametersCount + (if mth.isStatic then 0 else 1) then "parameter" else s"local $local") else "start"
+      pc = prev
+      val inst = body.instructions(pc)
+      if local >= 0 then
+        inst match
+          case st: StoreLocalVariableInstruction if st.lvIndex == local => local = -1; depth = 0
+          case _ => ()
+      else
+        val pushed = inst.numberOfPushedOperands(_ => org.opalj.br.Category1ComputationalTypeCategory)
+        val popped = inst.numberOfPoppedOperands(_ => org.opalj.br.Category1ComputationalTypeCategory)
+        if depth < pushed then inst match
+          case ld: LoadLocalVariableInstruction => local = ld.lvIndex
+          case _: CHECKCAST => depth = 0
+          case f: GETFIELD => return s"getfield ${f.declaringClass.simpleName}.${f.name}"
+          case f: GETSTATIC => return s"getstatic ${f.declaringClass.simpleName}.${f.name}"
+          case m: MethodInvocationInstruction => return s"invoke ${m.declaringClass.toJava}.${m.name}"
+          case DUP | DUP_X1 | DUP_X2 => depth = 0
+          case other => return other.mnemonic
+        else depth = depth - pushed + popped
+    "far"
+
   // the kind of the abstract receiver of a library call whose result the analysis does not know (for the report)
   private def receiverKind(caller: Method, pc: Int, inst: Instruction): String = inst match
     case i: org.opalj.br.instructions.MethodInvocationInstruction if !i.isInstanceOf[org.opalj.br.instructions.INVOKESTATIC] =>
@@ -125,7 +160,8 @@ class CheckingInterpreter(proj: Project[URL], analysis: RecordingAnalysis) exten
               o.oid.addrs.collectFirst { case Addr.Object(Site.LibraryView(k, _)) => s"view ${k.toString.takeWhile(_ != '(')}" }.get
             case _ => s"object ${o.cls.thisType.simpleName}"
           val kinds = (r.objects.toSeq.map(kind) ++ Option.when(r.unknown)("unknown") ++ Option.when(r.arrays.nonEmpty)("array")).distinct.sorted
-          if kinds.isEmpty then "null" else kinds.mkString("+")
+          val k = if kinds.isEmpty then "null" else kinds.mkString("+")
+          if r.unknown then s"$k from ${producer(caller, pc, i.methodDescriptor.parametersCount)}" else k
         case Some(v) => "non-reference"
         case None => "no state"
     case _ => "static"
