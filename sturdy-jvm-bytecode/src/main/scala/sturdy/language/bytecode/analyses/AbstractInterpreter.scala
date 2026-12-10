@@ -720,9 +720,6 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
               if Opts.restartFrames && Opts.restartLoopsInInvocation then iteration.setRestartOwner:
                 case FixIn.Jump(pc, mth) if pc != 0 => Some(FixIn.Jump(0, mth))
                 case _ => None
-              if Opts.joinLoops then iteration.setJoinedPush:
-                case FixIn.Jump(pc, _) => pc != 0 && !Opts.restartLoopsInInvocation
-                case _ => false
               combinator }
           )
         )

@@ -157,7 +157,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   // With Opts.restartLoopsInInvocation: for a restartable node, the node that owns its frames (e.g., the method entry
   // of a loop head), or None. A frame of the node is restarted only if it lies above the innermost active frame of
   // its owner, i.e., in the same invocation of the method; a frame of an outer invocation is kept, and a new frame
-  // is pushed. The owner must be tracked (restartable or joinedPush). Null: every active frame is restarted.
+  // is pushed. The owner must be restartable. Null: every active frame is restarted.
   var restartOwner: Dom => Option[Dom] = null
   private def restartsActiveFrame(dom: Dom, activeHeight: Int): Boolean =
     restartOwner == null || (restartOwner(dom) match
@@ -165,14 +165,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         case Some((_, ownerHeight) :: _) => ownerHeight < activeHeight
         case _ => true
       case None => true)
-  // With Opts.joinLoops (sturdy-fixpoint-lean, Iteration.lean, `StackWidening`): the nodes (e.g., loop heads) whose
-  // requests are widened with the in-state of their active frame, or null. A request that the active frame covers is
-  // a recurrent call of that frame; otherwise a new frame is pushed with the joined in-state. Unlike a restart, the
-  // frames above the active frame are kept; the in-states of the frames of a node grow along the stack, so their
-  // number is bounded by the height of the lattice.
-  var joinedPush: Dom => Boolean = null
-  private def tracked(dom: Dom): Boolean =
-    (restartable != null && restartable(dom)) || (joinedPush != null && joinedPush(dom))
+  private def tracked(dom: Dom): Boolean = restartable != null && restartable(dom)
   // per restartable node, its active frames (in-state and stack height), the most recent first
   private val activeByNode: mutable.HashMap[Dom, List[(state.In, Int)]] = mutable.HashMap()
   // the pending restart: the height of the frame to restart and its new in-state (restartHeight < 0: none)
@@ -308,12 +301,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
 
     val widenedIn0 = inStateWidening.push(dom, in).get
     // with Opts.joinedInStates, every node is computed in the widening of all in-states it was requested with
-    val widenedIn1 = if (sturdy.util.Opts.joinedInStates) summarizeIn(dom, widenedIn0) else widenedIn0
-    val widenedIn =
-      if (joinedPush != null && joinedPush(dom)) activeByNode.get(dom) match
-        case Some((activeIn, _) :: _) => state.joinIn[Unit](using unitJoin)(dom)(((), activeIn), ((), widenedIn1)).get._2
-        case _ => widenedIn1
-      else widenedIn1
+    val widenedIn = if (sturdy.util.Opts.joinedInStates) summarizeIn(dom, widenedIn0) else widenedIn0
     val stateFrame = (dom, widenedIn)
     if (calleeKeys != null && stackHeight > 0)
       calleeKeys.getOrElseUpdate(frameKeys(stackHeight - 1), mutable.HashSet()) += stateFrame

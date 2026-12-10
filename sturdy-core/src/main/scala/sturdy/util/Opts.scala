@@ -13,16 +13,15 @@ package sturdy.util
 // exceptions of alternative computations take the other side if one side is unchanged. The former change 9 (restart
 // the active frame of any loop head, also of an outer invocation of the method) is removed; it is replaced by 11
 // (number 9 is ignored). The former switch 15 (the stack StackedFrames instead of StackedStates) is removed (number
-// 15 is ignored).
+// 15 is ignored), and so is the former switch 10 (a loop head reached with an in-state that its active frame does not
+// cover is analyzed in a new frame with the join of both in-states, stack widening); it is superseded by 11 (number 10
+// is ignored).
 //   4  the stability of fixpoint results is decided per frame
 //   5  the fixpoint cache is kept across the rounds of the analysis with a global heap
 //   6  each fixpoint node is computed with one growing in-state
 //   7  the class initialization state and the static field table are global, like the heap
 //   8  a recursive call of a method whose in-state the active frame of the method does not cover restarts that frame
 //      with the joined in-state instead of unfolding the recursion (proven sound in Iteration.lean, `Restart`)
-//  10  a loop head reached with an in-state that its active frame does not cover is analyzed in a new frame with the
-//      join of both in-states (stack widening, Iteration.lean, `StackWidening`); the frames above are kept. Only
-//      without 11
 //  11  with 8, also a loop head reached with an in-state that its active frame does not cover restarts that frame,
 //      if the frame belongs to the same invocation of the method (it lies above the innermost active frame of the
 //      method's entry; the same rule, `Restart` chooses any frame on the stack); a frame of an outer invocation is
@@ -33,7 +32,7 @@ package sturdy.util
 //      read a value of the global state that a later write of the round grew (ReadTracker.dirty; proven sound in
 //      Rounds.lean, `roundsEarly`)
 //  14  the constant analysis of JVM bytecode iterates with `topmost` instead of `innermost` (fix.iter.Topmost, with the
-//      same options 4, 5, 6, 8, 10 and 11; proven sound in Iteration.lean for every strategy)
+//      same options 4, 5, 6, 8 and 11; proven sound in Iteration.lean for every strategy)
 object Opts:
   val default: Set[Int] = Set(4, 5, 7, 8, 11, 13)
 
@@ -53,7 +52,6 @@ object Opts:
   final val joinedInStates: Boolean = enabled(6)
   final val globalClassState: Boolean = enabled(7)
   final val restartFrames: Boolean = enabled(8)
-  final val joinLoops: Boolean = enabled(10)
   final val restartLoopsInInvocation: Boolean = enabled(11)
   final val trimLibraryFields: Boolean = enabled(12)
   final val endWithoutConfirmingRound: Boolean = enabled(13)

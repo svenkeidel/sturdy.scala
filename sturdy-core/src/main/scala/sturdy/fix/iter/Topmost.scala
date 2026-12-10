@@ -26,7 +26,7 @@ import scala.util.Try
  *    result of every frame that does not depend on a frame below it (`Stack.lastPopIndependent`). In both cases only
  *    if nothing has been looping since the iteration of the topmost call started, because the result of a frame may
  *    depend on a result that grew and has not been iterated on (`topmost` does not iterate on inner frames).
- *  - `Opts.joinLoops`, `Opts.joinedInStates` and `Opts.cacheAcrossRounds` are options of `StackedStates` alone.
+ *  - `Opts.joinedInStates` and `Opts.cacheAcrossRounds` are options of `StackedStates` alone.
  *
  * `Iter.solve_sound` in sturdy-fixpoint-lean covers these combinations (strategy `topmost`, any `Restart` rule,
  * `Stability.perFrame`); the flag `someComponentIsLooping` is global here and covers the `looping` flag of every frame

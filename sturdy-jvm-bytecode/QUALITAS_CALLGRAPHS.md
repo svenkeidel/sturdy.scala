@@ -221,7 +221,7 @@ and precision 0.782; the pooled numbers become P 0.792, R 0.326. The table above
 The boundary analysis above led to changes of the fixpoint algorithm, new models of JDK methods, and an analysis of
 all jars of the class path. Results of the corpus with these changes are at the end of this section.
 
-### Fixpoint algorithm: restarts instead of unfolding (`Opts` 8, 10 and 11)
+### Fixpoint algorithm: restarts instead of unfolding (`Opts` 8 and 11)
 
 Method entries and loop heads are fixpoint nodes keyed by their in-state (`StackedStates`). A recursive call whose
 in-state is not covered by the active frame of the method was analyzed in a new frame. With a growing in-state (e.g.,
@@ -253,9 +253,9 @@ plays its role. The new rule joins per method entry within this design:
   invoked again within one of its loops: the callback model of the SAX parser nests the calls of
   `SAXDocumentFactory.startElement`, the restart joined the attribute loop of an inner call with that of an outer call,
   and `setAttributeNS` was then restarted with one more element class at a time (recall of batik-1.19 dropped from
-  0.43 to 0.13, see "Loop heads: restarts within an invocation" below). Without 11, `Opts` 10 widens the request of a
-  loop head with the in-state of its active frame and pushes a new frame with the joined in-state, keeping the frames
-  above (a stack widening).
+  0.43 to 0.13, see "Loop heads: restarts within an invocation" below). The former `Opts` 10 (removed, superseded by 11)
+  widened the request of a loop head with the in-state of its active frame and pushed a new frame with the joined
+  in-state, keeping the frames above (a stack widening).
 
 Both are proven sound in `sturdy-fixpoint-lean` (`Iteration.lean`): the `Restart` rule of `Iter.solve` may choose
 any frame on the stack and analyze the join instead, and `StackWidening.joinActive` is an instance of the stack

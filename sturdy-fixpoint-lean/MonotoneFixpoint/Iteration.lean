@@ -270,7 +270,7 @@ structure StackWidening (A W : Type) [Poset A] where
 /-- No stack widening (`FiniteInStateWidening`). -/
 def StackWidening.none {A : Type} [Poset A] : StackWidening A Unit := ⟨fun w _ a => (a, w), fun _ _ a => le_refl a⟩
 
-/-- The stack widening of `Opts.joinLoops`: a call `a` is widened with the frame `t` on the stack that `pick` chooses
+/-- The stack widening of the former `Opts` 10 (removed, superseded by 11): a call `a` is widened with the frame `t` on the stack that `pick` chooses
 for it (in the analysis, the active frame of the same loop head) to an upper bound `join t a` (the join of the
 in-states). A call that the frame covers is then a recurrent call of that frame, and otherwise the new frame has the
 joined in-state, so the in-states of the frames of a loop head grow along the stack. -/

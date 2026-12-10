@@ -4,9 +4,8 @@ import sturdy.fix.{Stack, StackedStates}
 
 /**
  * The options of [[StackedStates]] that the iteration strategies [[Innermost]] and [[Topmost]] support (the switches of
- * `sturdy.util.Opts`): restarts of frames (`Opts.restartFrames`, `Opts.restartLoopsInInvocation`), requests widened
- * with the in-state of the active frame (`Opts.joinLoops`), and keeping the cache across rounds
- * (`Opts.cacheAcrossRounds`, `invalidateReads`).
+ * `sturdy.util.Opts`): restarts of frames (`Opts.restartFrames`, `Opts.restartLoopsInInvocation`) and keeping the cache
+ * across rounds (`Opts.cacheAcrossRounds`, `invalidateReads`).
  */
 trait StackOptions[Dom]:
   protected def optionStack: Stack[Dom, ?, ?, ?]
@@ -31,7 +30,3 @@ trait StackOptions[Dom]:
   /** With `Opts.restartLoopsInInvocation`: the owner of the frames of a restartable node (see
    * `StackedStates.restartOwner`). */
   def setRestartOwner(p: Dom => Option[Dom]): Unit = stackedStates("restarts of frames").restartOwner = p
-
-  /** With `Opts.joinLoops`: the nodes whose requests are widened with the in-state of their active frame (see
-   * `StackedStates.joinedPush`). */
-  def setJoinedPush(p: Dom => Boolean): Unit = stackedStates("joined pushes").joinedPush = p
