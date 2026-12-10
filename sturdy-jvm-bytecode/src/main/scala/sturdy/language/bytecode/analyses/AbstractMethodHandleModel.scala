@@ -353,7 +353,9 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
       case _ => unknownResult(MethodTypeClass))(unknownResult(MethodTypeClass))(npe))),
     op(s"java/lang/invoke/CallSite.getTarget()$MHD")(a => Some(callSiteTarget(a(0)))),
     op(s"java/lang/invoke/ConstantCallSite.getTarget()$MHD")(a => Some(callSiteTarget(a(0)))),
+    // CallSite.dynamicInvoker is abstract; ConstantCallSite implements it with getTarget
     op(s"java/lang/invoke/CallSite.dynamicInvoker()$MHD")(a => Some(callSiteTarget(a(0)))),
+    op(s"java/lang/invoke/ConstantCallSite.dynamicInvoker()$MHD")(a => Some(callSiteTarget(a(0)))),
   )
 
   private def simpleName(t: Type): String = sturdy.language.bytecode.generic.ReflectionLookup.simpleName(t)
@@ -620,7 +622,9 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
           case HandleMode.Virtual | HandleMode.Interface if m.isPrivate =>
             nonNull(args.head)(recv => interp.invoke(m, recv +: fitArgs(args.tail, m.parameterTypes)))
           case HandleMode.Virtual | HandleMode.Interface =>
-            val invokeType = if mode == HandleMode.Interface then InvokeType.Interface else InvokeType.Virtual
+            // the handle of a method of Object that is found in an interface (resolution includes the public methods
+            // of Object) selects the method as a virtual call does
+            val invokeType = if mode == HandleMode.Interface && m.classFile.isInterfaceDeclaration then InvokeType.Interface else InvokeType.Virtual
             castTo(args.head, declaring) match
               case None => throwClass(CCE)
               case Some((recv, _)) =>
@@ -927,7 +931,8 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
           case _ => mayThrow(adapted(HandleKind.Convert(true), Some(d))("$target" -> single(o)), WrongMethodType)
 
   // binds the values at pos (the first parameters of the type are removed)
-  private def insert(o: AbstractObject, h: Site.MethodHandleObject, pos: Int, values: Seq[Value])(using Site): Value =
+  // varargs: whether the result has variable arity (Lookup.bind: if the method has)
+  private def insert(o: AbstractObject, h: Site.MethodHandleObject, pos: Int, values: Seq[Value], varargs: Boolean = false)(using Site): Value =
     h.tpe match
       case Some(t) if pos < 0 || pos + values.size > t.parametersCount => throwClass(IllegalArgument)
       case Some(t) =>
@@ -941,9 +946,9 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
             case rt: ReferenceType => castTo(v, rt) match
               case None => throwClass(CCE)
               case Some((c, mayFail)) => if mayFail then mayThrow(c, CCE) else c
-        adapted(HandleKind.Insert(pos, values.size), Some(descriptor(t.parameterTypes.patch(pos, Nil, values.size), t.returnType)))(
+        adapted(HandleKind.Insert(pos, values.size), Some(descriptor(t.parameterTypes.patch(pos, Nil, values.size), t.returnType)), varargs)(
           "$target" -> single(o), "$values" -> joinKinds(casts).getOrElse(nullValue))
-      case None => mayThrow(adapted(HandleKind.Insert(pos, values.size), None)("$target" -> single(o), "$values" -> values.headOption.getOrElse(nullValue)), IllegalArgument)
+      case None => mayThrow(adapted(HandleKind.Insert(pos, values.size), None, varargs)("$target" -> single(o), "$values" -> values.headOption.getOrElse(nullValue)), IllegalArgument)
 
   override def methodHandleBindTo(handle: Value, x: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(handle): (o, h) =>
@@ -1180,7 +1185,8 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
             alternatives(r.objects.toSeq.map(o => () =>
               val h = findVirtual(l, typeOf(o), n, d)
               alternatives(handles(h).map:
-                case Some((ho, mh)) => () => insert(ho, mh.copy(varargs = false), 0, Seq(single(o)))
+                // unlike bindTo, the handle has variable arity if the method has (as in ConcreteMethodHandleModel)
+                case Some((ho, mh)) => () => insert(ho, mh.copy(varargs = false), 0, Seq(single(o)), varargs = mh.varargs)
                 case None => () => unknownObject)) ++
               Option.when(r.unknown || r.arrays.nonEmpty)(() => unknownLookupResult)))
 
@@ -1419,11 +1425,18 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
               case sturdy.data.JOptionA.Some(x) => x
               case sturdy.data.JOptionA.NoneSome(x) => x
               case _ => Value.TopValue
-          val callArgs = captured ++ args.tail
+          // the instance checks the arguments against the dynamic (instantiated) method type with casts, which throw
+          // a ClassCastException for arguments of the erased type of the interface method that are not instances of
+          // the instantiated types (InnerClassLambdaMetafactory)
+          val (dynamicArgs, argTypes) = methodTypes(field(o, "$dynamic")) match
+            case Some(Seq(dyn)) if dyn.parametersCount == mth.descriptor.parametersCount =>
+              (args.tail.lazyZip(mth.parameterTypes).lazyZip(dyn.parameterTypes).map(convert), dyn.parameterTypes)
+            case _ => (args.tail, mth.parameterTypes)
+          val callArgs = captured ++ dynamicArgs
           val result = alternatives(handles(impl).map:
             case Some((ho, h)) => () => h.tpe match
               case Some(t) =>
-                val from = captured.map(valueType).zip(t.parameterTypes).map((_, p) => p) ++ mth.parameterTypes
+                val from = captured.map(valueType).zip(t.parameterTypes).map((_, p) => p) ++ argTypes
                 val converted = callArgs.lazyZip(from).lazyZip(t.parameterTypes).map((v, f, p) => if f == p then v else convertExplicit(false)(v, f, p))
                 convert(call(ho, h, converted), t.returnType, mth.returnType)
               case None => fit(call(ho, h, callArgs), mth.returnType)

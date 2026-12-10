@@ -286,6 +286,11 @@ class ConcreteUnsafeModel(natives: ConcreteJDKModels) extends UnsafeModels[Value
     val copied = (0L until bytes.asInt64).map(i => readByte(srcBase, src + i))
     copied.zipWithIndex.foreach((b, i) => writeByte(destBase, dest + i, b))
     Some(void)
+  override def unsafeCopySwapMemory0(unsafe: Value, srcBase: Value, srcOffset: Value, destBase: Value, destOffset: Value, bytes: Value, elemSize: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val (src, dest, size) = (srcOffset.asInt64, destOffset.asInt64, elemSize.asInt64.toInt)
+    val copied = (0L until bytes.asInt64).map(i => readByte(srcBase, src + i)).grouped(size).flatMap(_.reverse).toSeq
+    copied.zipWithIndex.foreach((b, i) => writeByte(destBase, dest + i, b))
+    Some(void)
   override def unsafeCompareAndSet(unsafe: Value, obj: Value, offset: Value, expected: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(bool(compareAndSwap(obj, offset, expected, value)._1))
   override def unsafeCompareAndExchange(unsafe: Value, obj: Value, offset: Value, expected: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =

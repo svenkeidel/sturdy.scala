@@ -105,11 +105,31 @@ class OpenJdkTestSet(val baseDir: File, jdk: => Option[File], val prepareTask: S
         JavaClassFileReader().ClassFile(() => DataInputStream(ByteArrayInputStream(bytes))).map(_ -> url)
     finally fs.close()
 
+  // the classes of the test, as the JVM loads them with the class path of the test (passesOnJvm): the class files of the
+  // directory whose path is their binary name (directories of the test may contain other versions of its classes,
+  // e.g., for redefinitions, which the test loads itself), except those of the classes of the JDK, which the boot
+  // class loader defines (e.g., a test's own jdk/internal/vm/StackChunk.class)
   def project(run: TestRun): Project[URL] =
-    Project(JavaClassFileReader().ClassFiles(run.classesDir), jdkClassFiles, true, Iterable.empty, (_, ex) => throw ex)
+    val root = run.classesDir.toPath.toAbsolutePath.normalize
+    val classFiles = JavaClassFileReader().ClassFiles(run.classesDir)
+    def relativePath(url: URL): String = root.relativize(Paths.get(url.toURI).toAbsolutePath.normalize).toString.replace(java.io.File.separatorChar, '/')
+    // the files on the class path: those whose path is the binary name of a class that they define (OPAL also
+    // synthesizes classes for lambdas, whose URL is the file of the class that defines the lambda)
+    val filesOnClassPath = classFiles.iterator.collect { case (cf, url) if relativePath(url) == cf.thisType.fqn + ".class" => url.toString }.toSet
+    val onClassPath = classFiles.filter((cf, url) => filesOnClassPath.contains(url.toString) && !jdkTypes.contains(cf.thisType))
+    // the JVM ignores the flag ACC_MODULE of classes that are not module declarations (classFileParserBug/
+    // AccModuleTest, whose class file version precedes modules), for which OPAL expects a Module attribute
+    .map: (cf, url) =>
+      if cf.isModuleDeclaration && cf.module.isEmpty then (cf.copy(accessFlags = cf.accessFlags & ~0x8000), url) else (cf, url)
+    Project(onClassPath, jdkClassFiles, true, Iterable.empty, (_, ex) => throw ex)
 
+  private lazy val jdkTypes: Set[ClassType] = jdkClassFiles.iterator.map(_._1.thisType).toSet
+
+  // the main method of the main class, which may be inherited from a superclass (as the launcher finds it)
   def mainMethod(project: Project[URL], run: TestRun): Option[Method] =
-    project.classFile(ClassType(run.mainClass.replace('.', '/'))).flatMap(_.findMethod("main", MethodDescriptor("([Ljava/lang/String;)V")))
+    val descriptor = MethodDescriptor("([Ljava/lang/String;)V")
+    Iterator.iterate(Option(ClassType(run.mainClass.replace('.', '/'))))(_.flatMap(project.classFile).flatMap(_.superclassType))
+      .takeWhile(_.isDefined).flatten.flatMap(project.classFile).flatMap(_.findMethod("main", descriptor)).nextOption()
 
   // the system properties of the JDK of the set (java.*), which the interpreter otherwise copies from the JVM that
   // runs it (ConcreteJDKModels.hostPropertyNames)
@@ -191,10 +211,13 @@ class OpenJdkTestSet(val baseDir: File, jdk: => Option[File], val prepareTask: S
 
   def runConcrete(run: TestRun): Outcome = withTimeout:
     val proj = project(run)
+    runConcreteIn(run, proj, ConcreteInterpreter.Instance(proj, Map()))
+
+  // runs the test in an instance of the concrete interpreter (e.g., a CheckingInterpreter) for the project of the test
+  def runConcreteIn(run: TestRun, proj: Project[URL], interp: ConcreteInterpreter.Instance): Outcome =
     mainMethod(proj, run) match
       case None => Outcome.Unsupported(s"no main method in ${run.mainClass}")
       case Some(main) =>
-        val interp = ConcreteInterpreter.Instance(proj, Map())
         // the system properties of jtreg and of the -D options of the test, as on the JVM (passesOnJvm)
         // the VM ignores -D options for the properties that it reserves (Arguments::is_internal_module_property,
         // the unwriteable properties of the VM)

@@ -107,6 +107,10 @@ enum ViewKind:
   case Owned
   // a proxy (java.lang.reflect.Proxy, see analyses.AbstractReflectionModel)
   case Proxy
+  // the class of proxies that Proxy.getProxyClass returns (a Class), and its constructor (a Constructor), whose
+  // newInstance creates proxies (see analyses.AbstractReflectionModel)
+  case ProxyClass
+  case ProxyConstructor
   // an instance of a functional interface created by LambdaMetafactory (see analyses.AbstractMethodHandleModel),
   // whose interface method (name and erased descriptor) calls the implementation handle
   case Lambda(name: String, descriptor: MethodDescriptor)

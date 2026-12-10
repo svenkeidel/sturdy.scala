@@ -3,6 +3,7 @@ package sturdy.language.bytecode.analyses
 import org.opalj.br.{BooleanType, ByteType, CharType, ClassType, DoubleType, FieldType, FloatType, IntegerType, LongType, Method, MethodDescriptor, ShortType}
 
 import java.lang.reflect.InvocationTargetException
+import scala.collection.immutable.ArraySeq
 import scala.collection.mutable.ListBuffer
 
 // Summaries of JDK methods for analyses that do not analyze the bytecode of the JDK (see AbstractInterpreter).
@@ -56,9 +57,14 @@ object LibrarySummaries:
   enum Effect:
     // the method writes unknown values into the elements of an array parameter
     case WriteArray(param: Int)
-    // the method calls a method of a parameter (Receiver for the receiver) if it is not null.
-    // the exceptions and effects of the called method are the ones of the library method.
-    case CallBack(param: Int, declaringClass: ClassType, name: String, descriptor: MethodDescriptor)
+    // the method calls a method of a parameter (Receiver for the receiver) if it is not null, with the parameters
+    // args as its arguments. the exceptions and effects of the called method are the ones of the library method;
+    // with wrap, the library method may wrap the exceptions in an exception of that class (e.g., an IOException in
+    // an UncheckedIOException). optional: the method may not call it, because the call is deferred (e.g., to the
+    // terminal operation of a stream that the method returns); the analysis approximates the deferred call by a call
+    // in the library method.
+    case CallBack(param: Int, declaringClass: ClassType, name: String, descriptor: MethodDescriptor,
+                  args: Seq[Int] = Seq(), wrap: Option[ClassType] = None, optional: Boolean = false)
 
   val Receiver: Int = -1
 
@@ -78,6 +84,7 @@ object LibrarySummaries:
   val IOException: ClassType = ClassType("java/io/IOException")
   val SecurityException: ClassType = ClassType("java/lang/SecurityException")
   val UnsupportedOperationException: ClassType = ClassType("java/lang/UnsupportedOperationException")
+  val UncheckedIOException: ClassType = ClassType("java/io/UncheckedIOException")
 
   private val toStringDescriptor = MethodDescriptor.JustReturnsString
 
@@ -290,6 +297,32 @@ object LibrarySummaries:
           c.mayThrow(SecurityException)
           c.mayThrow(IOException)
           c.mayThrow(UnsupportedOperationException))
+
+      // Enum.valueOf(Class enumClass, String name): NullPointerException if enumClass is null
+      // (enumClass.enumConstantDirectory()) or if there is no constant of the name and the name is null,
+      // IllegalArgumentException if the class is not an enum class or has no constant of the name. Reading the
+      // constants calls the static method values() of the enum class, which only clones the array of the constants.
+      case ("java/lang/Enum", "valueOf", "java.lang.Class,java.lang.String") =>
+        Some(checks: c =>
+          c.check(a.isNull(0), NullPointerException)
+          c.check(a.isNull(1), NullPointerException)
+          c.mayThrow(IllegalArgumentException))
+
+      // ClassLoader.resources(String name): NullPointerException if name is null. The stream calls getResources(name)
+      // of the class loader (which the program may override) when it is consumed, and wraps an IOException in an
+      // UncheckedIOException.
+      case ("java/lang/ClassLoader", "resources", "java.lang.String") =>
+        Some(checksWithEffects(Effect.CallBack(Receiver, ClassType("java/lang/ClassLoader"), "getResources",
+          MethodDescriptor(ArraySeq(ClassType.String), ClassType("java/util/Enumeration")), args = Seq(0),
+          wrap = Some(UncheckedIOException), optional = true))(_.check(a.isNull(0), NullPointerException)))
+
+      // System.setSecurityManager(SecurityManager sm): UnsupportedOperationException if the security manager is not
+      // allowed (JDK 21: unless java.security.manager=allow; since JDK 24 always), SecurityException if the installed
+      // security manager denies the replacement
+      case ("java/lang/System", "setSecurityManager", "java.lang.SecurityManager") =>
+        Some(checks: c =>
+          c.mayThrow(UnsupportedOperationException)
+          c.mayThrow(SecurityException))
 
       // IncompleteAnnotationException(Class annotationType, String elementName):
       // NullPointerException if annotationType (annotationType.getName()) or elementName (elementName.toString()) is null

@@ -94,7 +94,9 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     val bytes = arrayElements(readField(v, FieldIdent.StringValue)).map(b => int(b).toByte)
     int(readField(v, FieldIdent.StringCoder)) match
       case 0 => String(bytes.map(b => (b & 0xff).toChar).toArray)
-      case _ => String(bytes.grouped(2).map(p => (((p(0) & 0xff) << 8) | (p(1) & 0xff)).toChar).toArray)
+      case _ =>
+        val (hi, lo) = if interp.utf16BigEndian then (0, 1) else (1, 0)
+        String(bytes.grouped(2).map(p => (((p(hi) & 0xff) << 8) | (p(lo) & 0xff)).toChar).toArray)
 
   def newString(s: String)(using Site): Value =
     if s == null then nullValue else createStringObj(s)
@@ -664,6 +666,18 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def previewFeaturesIsPreviewEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
   override def continuationSupportIsSupported0()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(false))
   override def bootLoaderSetBootLoaderUnnamedModule0(module: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // the boot loader defines the packages of the library (the JDK classes of the project, which are those of java.base)
+  private lazy val systemPackages: Set[String] =
+    project.allLibraryClassFiles.iterator.map(_.thisType.packageName).filter(_.nonEmpty).toSet
+  override def bootLoaderGetSystemPackageNames()(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newArray(ClassType.String, systemPackages.toSeq.sorted.map(newString(_))))
+  override def bootLoaderGetSystemPackageLocation(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE
+    Some(if systemPackages.contains(hostString(name)) then newString("jrt:/java.base") else nullValue)
+  // the stack traces of other threads are not recorded (as for Thread.dumpThreads)
+  override def threadGetStackTrace0(thread: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)
+  override def finalizerIsFinalizationEnabled()(using site: Site, fixed: Fixed): Option[Value] = Some(bool(true))
+  override def threadClearInterruptEvent()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
   // the stack walker: a walk (callStackWalk) has an anchor, which identifies the frames that it has not yet fetched.
   // The frames are the ones of the interpreter's call stack below the frames of the stack walker (the methods of
   // StackWalker and AbstractStackWalker and its subclasses, as in HotSpot), without the frames of the methods that
@@ -684,6 +698,11 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   private val AbstractStackWalkerClass = ClassType("java/lang/StackStreamFactory$AbstractStackWalker")
   private val StackFrameInfoClass = ClassType("java/lang/StackFrameInfo")
   private val MemberNameClass = ClassType("java/lang/invoke/MemberName")
+  private val ClassFrameInfoClass = ClassType("java/lang/ClassFrameInfo")
+  private val ResolvedMethodNameClass = ClassType("java/lang/invoke/ResolvedMethodName")
+  // since JDK 22, the frames are ClassFrameInfos (with the class or the resolved method and the member flags) and
+  // StackFrameInfos also hold the bci, while the name and the descriptor are expanded on demand
+  private lazy val classFrameInfos: Boolean = project.classFile(ClassFrameInfoClass).isDefined
   private val HiddenAnnotation = ClassType("jdk/internal/vm/annotation/Hidden")
   private val CallerSensitiveAnnotation = ClassType("jdk/internal/reflect/CallerSensitive")
   private val FillClassRefsOnly = 0x2
@@ -711,7 +730,11 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     val (batch, rest) = stackWalks.getOrElse(anchor, List()).splitAt(n)
     stackWalks(anchor) = rest
     batch.zipWithIndex.foreach: (frame, i) =>
-      if (mode & FillClassRefsOnly) != 0 then
+      if classFrameInfos then
+        val info = buffer(startIndex + i)
+        if isNull(info) then throwNPE
+        fillClassFrameInfo(info, frame, (mode & FillClassRefsOnly) != 0)
+      else if (mode & FillClassRefsOnly) != 0 then
         arrayOps.set(site)(frames, Value.Int32(startIndex + i), classObject(frame.method.classFile.thisType))
       else
         val info = buffer(startIndex + i)
@@ -719,13 +742,43 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
         fillFrameInfo(info, frame)
     startIndex + batch.size
 
+  // the flags of the MemberName of the method (without the reference kind)
+  private def memberFlags(m: Method): Int =
+    (m.accessFlags & 0xffff) | (if m.isConstructor then 0x00020000 else 0x00010000) |
+      (if m.runtimeVisibleAnnotations.exists(_.annotationType == CallerSensitiveAnnotation) then 0x00100000 else 0) |
+      (if isHidden(m) then 0x00400000 else 0)
+
+  // keeps the flags of the walker (RETAIN_CLASS_REF_BIT) above the member flags
+  private def fillClassFrameInfo(info: Value, frame: Frame, classOnly: Boolean)(using site: Site): Unit =
+    val m = frame.method
+    val flagsField = FieldIdent(ClassFrameInfoClass, "flags", IntegerType)
+    writeField(info, flagsField, Value.Int32((int(readField(info, flagsField)) & ~0x00ffffff) | memberFlags(m)))
+    val classOrMemberName =
+      if classOnly then classObject(m.classFile.thisType)
+      else
+        val rmn = createObject(ResolvedMethodNameClass)
+        writeField(rmn, FieldIdent(ResolvedMethodNameClass, "vmholder", ClassType.Class), classObject(m.classFile.thisType))
+        rmn
+    writeField(info, FieldIdent(ClassFrameInfoClass, "classOrMemberName", ClassType.Object), classOrMemberName)
+    if !classOnly then
+      writeField(info, FieldIdent(StackFrameInfoClass, "bci", IntegerType), Value.Int32(frame.pc))
+      ref(info) match
+        case RefValue.Object(oid, _, _) => frameInfos(oid) = frame
+        case _ => ()
+
+  override def stackFrameInfoExpandStackFrameInfo(info: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val f = ref(info) match
+      case RefValue.Object(oid, _, _) => frameInfos.getOrElse(oid, throwClassWithMessage(ClassType("java/lang/InternalError"), "frame is not filled"))
+      case _ => throwNPE
+    writeField(info, FieldIdent(StackFrameInfoClass, "name", ClassType.String), newString(f.method.name))
+    writeField(info, FieldIdent(StackFrameInfoClass, "type", ClassType.Object), newString(f.method.descriptor.toJVMDescriptor))
+    Some(void)
+
   private def fillFrameInfo(info: Value, frame: Frame)(using site: Site): Unit =
     val m = frame.method
     val memberName = readField(info, FieldIdent(StackFrameInfoClass, "memberName", ClassType.Object))
     val refKind = if m.isStatic then 6 else if m.isConstructor then 8 else if m.classFile.isInterfaceDeclaration then 9 else if m.isPrivate then 7 else 5
-    val flags = (m.accessFlags & 0xffff) | (if m.isConstructor then 0x00020000 else 0x00010000) |
-      (if m.runtimeVisibleAnnotations.exists(_.annotationType == CallerSensitiveAnnotation) then 0x00100000 else 0) |
-      (if isHidden(m) then 0x00400000 else 0) | (refKind << 24)
+    val flags = memberFlags(m) | (refKind << 24)
     writeField(memberName, FieldIdent(MemberNameClass, "clazz", ClassType.Class), classObject(m.classFile.thisType))
     writeField(memberName, FieldIdent(MemberNameClass, "name", ClassType.String), newString(m.name))
     writeField(memberName, FieldIdent(MemberNameClass, "type", ClassType.Object), newString(m.descriptor.toJVMDescriptor))
@@ -736,8 +789,19 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
       case _ => ()
 
   override def abstractStackWalkerCallStackWalk(walker: Value, mode: Value, skipFrames: Value, contScope: Value, continuation: Value, batchSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    callStackWalk(walker, mode.asInt64.toInt, skipFrames, batchSize, startIndex, frames, count = false)
+
+  override def abstractStackWalkerCallStackWalkCount(walker: Value, mode: Value, skipFrames: Value, contScope: Value, continuation: Value, bufferSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    callStackWalk(walker, int(mode), skipFrames, bufferSize, startIndex, frames, count = true)
+
+  override def abstractStackWalkerFetchStackFramesCount(walker: Value, mode: Value, anchor: Value, lastBatchFrameCount: Value, bufferSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =
     if isNull(frames) then throwNPE
-    val m = mode.asInt64.toInt
+    if !stackWalks.contains(anchor.asInt64) then throwClassWithMessage(ClassType("java/lang/InternalError"), "doStackWalk: corrupted buffers on stack")
+    Some(Value.Int32(fillFrames(anchor.asInt64, int(mode), int(bufferSize), int(startIndex), frames) - int(startIndex)))
+
+  // count: doStackWalk takes the number of frames of the batch instead of its end index
+  private def callStackWalk(walker: Value, m: Int, skipFrames: Value, batchSize: Value, startIndex: Value, frames: Value, count: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(frames) then throwNPE
     val visible = stackFrames.dropWhile(isStackWalkerFrame).drop(int(skipFrames))
       .filter(f => (m & ShowHiddenFrames) != 0 || !isHidden(f.method))
     val anchor = nextAnchor
@@ -746,7 +810,10 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     try
       val end = fillFrames(anchor, m, int(batchSize), int(startIndex), frames)
       val doStackWalk = findMethod(AbstractStackWalkerClass, "doStackWalk", "(JIIII)Ljava/lang/Object;")
-      Some(interp.invoke(doStackWalk, Seq(walker, Value.Int64(anchor), skipFrames, batchSize, startIndex, Value.Int32(end))))
+      val args =
+        if count then Seq(walker, Value.Int64(anchor), skipFrames, Value.Int32(end - int(startIndex)), startIndex, Value.Int32(end))
+        else Seq(walker, Value.Int64(anchor), skipFrames, batchSize, startIndex, Value.Int32(end))
+      Some(interp.invoke(doStackWalk, args))
     finally stackWalks.remove(anchor)
 
   override def abstractStackWalkerFetchStackFrames(walker: Value, mode: Value, anchor: Value, batchSize: Value, startIndex: Value, frames: Value)(using site: Site, fixed: Fixed): Option[Value] =

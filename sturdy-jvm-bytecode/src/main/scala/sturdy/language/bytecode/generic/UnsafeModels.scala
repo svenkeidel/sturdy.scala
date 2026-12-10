@@ -42,6 +42,8 @@ abstract class UnsafeModels[V](modelProject: Project[URL]) extends MethodModels[
   // setMemory0 and copyMemory0 address on-heap (base object and offset) and off-heap memory (null and address)
   def unsafeSetMemory0(unsafe: V, obj: V, offset: V, bytes: V, value: V)(using Site, Fixed): Option[V] = None
   def unsafeCopyMemory0(unsafe: V, srcBase: V, srcOffset: V, destBase: V, destOffset: V, bytes: V)(using Site, Fixed): Option[V] = None
+  // copies the bytes and reverses the bytes of each element of the size
+  def unsafeCopySwapMemory0(unsafe: V, srcBase: V, srcOffset: V, destBase: V, destOffset: V, bytes: V, elemSize: V)(using Site, Fixed): Option[V] = None
   // compareAndSetInt, compareAndSetLong and compareAndSetReference
   def unsafeCompareAndSet(unsafe: V, obj: V, offset: V, expected: V, value: V)(using Site, Fixed): Option[V] = None
   // compareAndExchangeInt, compareAndExchangeLong and compareAndExchangeReference
@@ -71,6 +73,7 @@ abstract class UnsafeModels[V](modelProject: Project[URL]) extends MethodModels[
     op(s"$Unsafe.freeMemory0(J)V")(a => unsafeFreeMemory0(a(0), a(1))),
     op(s"$Unsafe.setMemory0(${Obj}JJB)V")(a => unsafeSetMemory0(a(0), a(1), a(2), a(3), a(4))),
     op(s"$Unsafe.copyMemory0(${Obj}J${Obj}JJ)V")(a => unsafeCopyMemory0(a(0), a(1), a(2), a(3), a(4), a(5))),
+    op(s"$Unsafe.copySwapMemory0(${Obj}J${Obj}JJJ)V")(a => unsafeCopySwapMemory0(a(0), a(1), a(2), a(3), a(4), a(5), a(6))),
   ) ++ types.flatMap((suffix, t) => Seq("", "Volatile").flatMap(ordering => Seq(
       op(s"$Unsafe.get$suffix$ordering(${Obj}J)${t.toJVMTypeName}")(a => unsafeGet(a(0), a(1), a(2), t)),
       op(s"$Unsafe.put$suffix$ordering(${Obj}J${t.toJVMTypeName})V")(a => unsafePut(a(0), a(1), a(2), a(3), t)))))
