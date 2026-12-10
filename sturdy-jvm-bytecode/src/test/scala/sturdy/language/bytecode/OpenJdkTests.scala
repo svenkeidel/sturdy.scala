@@ -254,6 +254,9 @@ class OpenJdkTestSet(val baseDir: File, jdk: => Option[File], val prepareTask: S
           case e: InterruptedException => throw e
           case e: Throwable =>
             val where = interp.failureCallStack.headOption.map(m => s" in ${m.toJava}").getOrElse("")
+            // OPENJDK_DEBUG=1 prints the whole call stack of the interpreter at the failure
+            if sys.env.contains("OPENJDK_DEBUG") then
+              System.err.println(s"${run.id}: $e\n" + interp.failureCallStack.map(m => s"  at ${m.toJava}").mkString("\n"))
             Outcome.Error(s"$e$where".take(300))
 
   // the chain of causes of an exception (Throwable.cause, which is the exception itself if not set)

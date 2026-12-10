@@ -571,6 +571,77 @@ The running times of the `modules/AccessCheck` tests vary strongly between runs 
 30 s, and between pass, timeout and out of memory), so they are excluded from the comparison; the sum of the runs below
 100 ms is dominated by two of them (`ExpQualToM1`, `UmodDiffCL_ExpQualOther`: ~0.1 s → ~10 s).
 
+### OpenJDK 25
+
+The same harness runs the regression tests of OpenJDK 25 on the JDK 25 (`jdk-25.0.3+9`) that the Docker image and the
+Qualitas tests use (`openjdk25-tests/`, ignored by git; 923 runs, of which 138 fail on the real JVM):
+
+```
+sbt "sturdy_jvm_bytecode/prepareOpenJdk25Tests"
+sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdk25ConcreteTest"
+sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdk25AbstractTest"    # runs both interpreters
+sbt "sturdy_jvm_bytecode/testOnly sturdy.language.bytecode.OpenJdk25SoundnessCheck"  # where an unsound run goes wrong
+```
+
+`OPENJDK_TESTS=<file>` restricts a run to the tests listed in the file (one path per line; the reports then end in
+`-selection.md`), `OPENJDK_TIMEOUT=<seconds>` changes the budget of 30 s, and `OPENJDK_DEBUG=1` prints the call stack
+of the concrete interpreter when it crashes.
+
+| outcome | constant analysis (first run) | constant analysis (current) | concrete interpreter (first run) | concrete interpreter (current) |
+|---|---|---|---|---|
+| pass | 747 | 755 | 350 | 396 |
+| fail | 10 | 0 | 241 | 242 |
+| unsupported | 11 | 5 | 94 | 38 |
+| error (crash of the interpreter) | 3 | 6 | 5 | 11 |
+| timeout | 14 | 19 | 95 | 98 |
+| jvm-fail | 138 | 138 | 138 | 138 |
+
+The *current* columns are from the last full run. It came before the fixes for the class initialization, `instanceof`
+of arrays and private interface methods. With those fixes, `ExceptionInClassInitialization` passes, `annotation/UnitTest`
+no longer crashes (it reaches `MethodHandleNatives.init`), and the five runs of `PrivateInterfaceCall` pass with a
+larger budget.
+
+The changes that JDK 25 needed:
+
+- *VM interfaces that changed since JDK 21:* the stack walker (`ClassFrameInfo`, `StackFrameInfo.expandStackFrameInfo`,
+  the new signatures of `callStackWalk` and `fetchStackFrames`), the byte order of `StringUTF16` (it now comes from
+  `Unsafe`, little endian), `Unsafe.copySwapMemory0`, `Class.getSimpleBinaryName0`, `Class.getClassFileVersion0`,
+  `Thread.sleepNanos0`, `PhantomReference.clear0`, `Thread.getStackTrace0`, `Finalizer.isFinalizationEnabled` and the
+  package natives of `BootLoader`, which now also report the packages of the program.
+- *`invokespecial` in interfaces:* the receiver must be a subtype of the interface (`IllegalAccessError`, as HotSpot
+  checks it), and special method handles check that the receiver is a subtype of the caller
+  (`IncompatibleClassChangeError`); `findVirtual` of a private interface method checks the interface.
+- *Class initialization:* a class whose superclass fails to initialize is erroneous too (JVM spec §5.5, step 7), and a
+  later use of an erroneous class throws `NoClassDefFoundError` caused by an `ExceptionInInitializerError`.
+- *`instanceof` of arrays (concrete interpreter):* `int[]` is not an instance of `Object[]`, and an object is not an
+  instance of an array type.
+- *Unsound analysis runs (10 → 0):* lambdas whose arguments must be converted to the types of the implementation,
+  `Object` methods reached through an interface handle, `ConstantCallSite.dynamicInvoker`, the varargs of bound
+  handles, summaries of `Enum.valueOf`, `ClassLoader.resources` and `System.setSecurityManager`, the
+  `IllegalStateException` of a stream that was already consumed, and the arguments of `main` (the analysis used to
+  start with an empty argument array; it now uses the arguments of the run).
+- *The harness:* classes of the JDK in the class path of a test are dropped (the JDK's own versions are used), the
+  `ACC_MODULE` flag of `module-info` classes is cleared, and a `main` that is inherited from a superclass is found.
+
+What remains:
+
+- *Constant analysis:* all *errors* are out-of-memory errors of the exhaustive `StrictMath` tests, except
+  `TestSigParse`, whose malformed signatures OPAL rejects. Four of the *unsupported* runs are class files that the
+  verifier would reject (`Test7116786`, `NameAndTypeSig`, `LoadHandlerInTry`,
+  `TestInvokeSpecialInterface#verified`); the fifth uses dynamic constants of type `double` (`TestDynamicConstant`).
+- *Concrete interpreter, failures:* most of them need parts of the VM that are not modeled:
+  - `java.lang.management` (`TestVerboseClassLoading` 22 runs, `TestVerboseMemory` 16, `InputArgument` 4);
+  - compiling Java code at run time (`jdk.test.lib.compiler`, 15);
+  - defining classes at run time (`ClassLoader.defineClass1`, `Redefine*`);
+  - class files that HotSpot's parser rejects (`Expected ClassFormatError`, 5);
+  - the module system for packages of the unnamed module (`GetPackage`, package annotations);
+  - starting a child JVM (`Versions`).
+- *Concrete interpreter, unsupported:* `MethodHandleNatives.init` (6 runs: the serialization of lambdas and
+  exceptions, which creates method handles through `java.lang.invoke` instead of the models), `Deflater.init`
+  (8 runs) and `ClassLoader.defineClass1` (9 runs).
+- *Timeouts:* the exhaustive `Math`/`StrictMath` and `String` tests and the tests that warm up the JIT with thousands of
+  iterations (`SpecialInterfaceCall`, `PrivateInterfaceCall`, which pass with a budget of 400 s).
+
 ## NJR-1 soundness tests
 
 NJR-1 ([Normalized Java Resource](https://zenodo.org/records/4632231)) is a corpus of 293 Java 8 programs from GitHub,

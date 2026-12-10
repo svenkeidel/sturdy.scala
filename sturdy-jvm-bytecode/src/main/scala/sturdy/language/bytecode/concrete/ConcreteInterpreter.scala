@@ -99,13 +99,15 @@ object ConcreteInterpreter extends Interpreter:
     @tailrec
     private def checkInstanceOf(objRef: ReferenceType, t: ReferenceType)(using ClassHierarchy): Boolean = objRef match
       case c: ClassType =>
-        c.isSubtypeOf(t.mostPreciseClassType)
+        // an object is never an instance of an array type
+        t.isClassType && c.isSubtypeOf(t.asClassType)
       case ArrayType(sc) => t match
         case t: ClassType =>
           Set(ClassType.Object, ClassType.Cloneable, ClassType.Serializable).contains(t)
         case t: ArrayType =>
           val tc = t.componentType
-          tc == sc || tc == ClassType.Object || (sc match
+          // arrays of primitives are not arrays of objects
+          tc == sc || (tc == ClassType.Object && sc.isReferenceType) || (sc match
             case sc: ClassType => tc.isClassType && sc.isSubtypeOf(tc.asClassType)
             case sc: ArrayType => tc.isReferenceType && checkInstanceOf(sc, tc.asReferenceType)
             case _: BaseType => false

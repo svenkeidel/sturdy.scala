@@ -802,7 +802,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     if !requiresInitialization(classType) then return
     try classInitializationState.get((), classType).option(initializeClass(mth)(classType)): state =>
       ifMaybeUninitialized(classType, state)(initializeClass(mth)(classType)):
-        ifInitializationFailed(_)(throwClass(ClassTypeValues.NoClassDefFoundError))
+        ifInitializationFailed(_)(throwInitializationError(classType))
     catch case _: NoSuchElementException =>
       // this should happen iff this is the first initialization of a class, initialize tables
       classInitializationState.putNew(())
@@ -814,9 +814,17 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     // need to make sure the class is registered in the table to avoid exceptions
     classInitializationState.set((), classType, initState(InitializationResult.Ongoing))
     val cf = getClassFile(classType)
-    // ensure initialization of superclass first
-    cf.superclassType.foreach:
-      ensureInitialization(mth)(_)
+    // ensure initialization of superclass first; if it fails, this class is erroneous too (JVM spec §5.5 step 7)
+    cf.superclassType.foreach: superclass =>
+      except.tryCatch {
+        ensureInitialization(mth)(superclass)
+      } {
+        case JvmExcept.ThrowObject(obj, _, state) =>
+          restoreExceptionState(state)
+          classInitializationState.set((), classType, initState(InitializationResult.Failure))
+          throwObject(obj, currentPC)
+        case e => except.throws(e)
+      }
     // initialize all static fields to their default value
     cf.fields.filter: field =>
       ACC_STATIC.isSet(field.accessFlags)
@@ -848,6 +856,14 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     // if nothing was thrown, the initialization was successful
     classInitializationState.set((), classType, initState(InitializationResult.Success))
     classInitialized(classType)
+
+  // a later initialization of a class whose initialization failed throws a NoClassDefFoundError, whose cause is an
+  // ExceptionInInitializerError that stands for the original failure (as in HotSpot)
+  private def throwInitializationError(classType: ClassType)(using site: Site): Nothing =
+    val error = createThrowable(ClassTypeValues.NoClassDefFoundError, Some(s"Could not initialize class ${classType.toJava}"))
+    val cause = createThrowable(ClassType.ExceptionInInitializerError, None)
+    objectOps.setField(site, getClassFile(ClassType.Throwable))(error, FieldIdent.ThrowableCause, cause)
+    throwObject(error, currentPC)
 
   // An abstract initialization state can describe a class that is not initialized on some paths (the join of a state
   // in which the class is initialized and one in which it is not): then the analysis must both run the initialization

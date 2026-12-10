@@ -336,11 +336,9 @@ class ConcreteMethodHandleModel(natives: ConcreteJDKModels) extends MethodHandle
       val receiverType = h.tpe.params.head
       if !isNull(args.head) && receiverType.isClassType && classFileOf(receiverType).exists(_.isInterfaceDeclaration) &&
           !isSubtype(typeOf(args.head), receiverType) then
-        // handles of private methods are special handles of the caller (DirectMethodHandle.Special.checkReceiver)
-        val message =
-          if m.isPrivate then s"Receiver class ${typeOf(args.head).toJava} is not a subclass of caller class ${receiverType.toJava}"
-          else s"Class ${typeOf(args.head).toJava} does not implement the requested interface ${receiverType.toJava}"
-        throwClassWithMessage(ClassType("java/lang/IncompatibleClassChangeError"), message)
+        // DirectMethodHandle.Interface.checkReceiver, also for private interface methods
+        throwClassWithMessage(ClassType("java/lang/IncompatibleClassChangeError"),
+          s"Class ${typeOf(args.head).toJava} does not implement the requested interface ${receiverType.toJava}")
       interp.invoke(selectFor(m, args.head), args)
     case Kind.Invoke(m, Mode.Special(caller)) =>
       if isNull(args.head) then throwNPE
