@@ -497,7 +497,16 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     if polymorphic(ClassType("java/lang/invoke/VarHandle")) then Seq(ClassType("java/lang/RuntimeException"))
     else if polymorphic(ClassType("java/lang/invoke/MethodHandle")) then Seq(ClassType.Throwable)
     else if isAnnotationElement(declaringClass, name) then annotationElementExceptions
+    else if isStreamMethod(declaringClass) then Seq(ClassType("java/lang/IllegalStateException"))
     else Seq()
+
+  // the operations of streams throw IllegalStateException if the stream has already been operated upon or closed
+  // (e.g., a stream of StackWalker.walk that is used after the walk)
+  private val streamInterfaces = Set("BaseStream", "Stream", "IntStream", "LongStream", "DoubleStream").map(n => ClassType(s"java/util/stream/$n"))
+
+  private def isStreamMethod(declaringClass: ReferenceType)(using project: Project[URL]): Boolean = declaringClass match
+    case ct: ClassType => streamInterfaces.contains(ct) || streamInterfaces.exists(s => project.classHierarchy.isSubtypeOf(ct, s) && project.isLibraryType(ct))
+    case _ => false
 
   // the elements of annotations (the methods of an annotation interface, which the annotation proxies of the library
   // implement, AnnotationInvocationHandler) throw the exceptions of values that cannot be resolved: an enum constant
@@ -956,6 +965,14 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // an array of a known length (allocated by the models)
     def makeArrayOfLength(site: Site)(aid: Addr, defaultValue: => Value, arrayType: ArrayType, length: Option[Int]): Value =
       Value.ReferenceValue(abstractArrayOps.makeArrayOfLength(site)(aid, defaultValue, arrayType, length))
+
+    // the argument array of main: of unknown length with null elements if no arguments are given (which describes the
+    // empty array), otherwise of the length of the arguments with their join as elements
+    def mainArguments(args: Seq[String])(using site: Site): Value =
+      if args.isEmpty then createArray(Value.Int32(topI32), ClassType.String)
+      else
+        val strings = args.distinct.map(a => () => createStringObj(a))
+        makeArrayOfLength(site)(arrayAlloc(site), joinAll(strings)(using jvV), ArrayType(ClassType.String), Some(args.size))
 
     // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =

@@ -202,9 +202,9 @@ object NjrTests:
   val globalHeap: Boolean = !sys.env.get("NJR_GLOBAL_HEAP").contains("false")
 
   // analyzes main in the instance; throws if the analysis does not support the program
-  private def analyzeMain(interp: RecordingAnalysis, main: Method): AbstractOutcome =
+  private def analyzeMain(interp: RecordingAnalysis, main: Method, args: Seq[String]): AbstractOutcome =
     given Site = Site.External
-    interp.stack.push(interp.createArray(AValue.Int32(AbstractInterpreter.topI32), ClassType.String))
+    interp.stack.push(interp.mainArguments(args))
     val failures = interp.failure.asInstanceOf[CollectedFailures[?]]
     val r = failures.fallible:
       try Some(interp.invokeExternal(main)) catch case AbstractSturdyException => None
@@ -217,17 +217,17 @@ object NjrTests:
       case AFallible.Failing(msgs) => AbstractOutcome(None, thrown, show(msgs.set))
       case AFallible.Diverging(recur) => AbstractOutcome(None, thrown, Set(s"diverging: $recur"))
 
-  def runAnalysis(proj: Project[URL], main: Method, global: Boolean = globalHeap, unmodeled: Option[UnmodeledCalls] = None): AnalysisResult =
+  def runAnalysis(proj: Project[URL], main: Method, global: Boolean = globalHeap, unmodeled: Option[UnmodeledCalls] = None, args: Seq[String] = Seq()): AnalysisResult =
     val start = System.nanoTime()
     def millis = (System.nanoTime() - start) / 1000000
     val result = withTimeout:
       try
         if global then
-          val rounds = AbstractInterpreter.inRounds(heap => RecordingAnalysis(proj, heap, globalHeap = true, unmodeled = unmodeled))(analyzeMain(_, main))
+          val rounds = AbstractInterpreter.inRounds(heap => RecordingAnalysis(proj, heap, globalHeap = true, unmodeled = unmodeled))(analyzeMain(_, main, args))
           AnalysisResult.Completed(rounds.instance, rounds.result, millis, rounds.rounds)
         else
           val interp = RecordingAnalysis(proj, globalHeap = false, unmodeled = unmodeled)
-          AnalysisResult.Completed(interp, analyzeMain(interp, main), millis, 1)
+          AnalysisResult.Completed(interp, analyzeMain(interp, main, args), millis, 1)
       catch
         case e: UnsupportedOperationException => AnalysisResult.Unsupported(String.valueOf(e.getMessage).take(200))
         case e: InterruptedException => throw e

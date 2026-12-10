@@ -19,7 +19,7 @@ abstract class OpenJdkSoundnessCheck(set: OpenJdkTestSet) extends AnyFunSuite:
     test(run.id):
       val proj = project(run)
       val main = mainMethod(proj, run).getOrElse(cancel(s"no main method in ${run.mainClass}"))
-      NjrTests.runAnalysis(proj, main) match
+      NjrTests.runAnalysis(proj, main, args = run.args) match
         case NjrTests.AnalysisResult.Completed(analysis, outcome, millis, rounds) =>
           info(s"analysis: $millis ms, $rounds rounds, returns: ${outcome.returned.isDefined}, throws: ${outcome.thrown.mkString(", ").take(500)}")
           // OPENJDK_STATES=<name>: the recorded states of the methods of the test with that name

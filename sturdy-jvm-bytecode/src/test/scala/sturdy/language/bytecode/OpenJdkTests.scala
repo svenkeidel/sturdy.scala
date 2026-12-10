@@ -281,7 +281,7 @@ class OpenJdkTestSet(val baseDir: File, jdk: => Option[File], val prepareTask: S
         given Site = Site.External
         try
           AbstractInterpreter.analyze(proj): interp =>
-            interp.stack.push(interp.createArray(AbstractInterpreter.Value.Int32(AbstractInterpreter.topI32), ClassType.String))
+            interp.stack.push(interp.mainArguments(run.args))
             interp.invokeExternal(main)
           Outcome.Pass
         catch
