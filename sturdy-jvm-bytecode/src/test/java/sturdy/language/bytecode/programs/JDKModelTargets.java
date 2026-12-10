@@ -2326,4 +2326,38 @@ public class JDKModelTargets {
         try { java.util.EnumSet.of((Planet) null); } catch (NullPointerException e) { npe = 100000; }
         return r + npe;
     }
+
+    // subclasses of collection classes in the program: without overridden methods, their contents are summarized
+    static class Line extends java.util.ArrayList<Eq> {
+        final String name;
+        Line(String name) { super(4); this.name = name; }
+        void enqueue(Eq e) { add(e); }
+        Eq front() { return get(0); }
+        void dequeue() { remove(0); }
+    }
+
+    static class Registry extends java.util.HashMap<String, Eq> {
+        int registrations = 0;
+        void register(String k, Eq e) { registrations++; put(k, e); }
+    }
+
+    public static int collectionSubclasses() {
+        Line line = new Line("up");
+        line.enqueue(new Eq(1));
+        line.enqueue(new Eq(2));
+        int r = line.front().value() + line.size() * 10 + line.name.length() * 100;
+        line.dequeue();
+        r += line.front().value() * 1000;
+        for (Eq e : line) r += e.value() * 10000;
+        java.util.List<Line> lines = new java.util.ArrayList<>();
+        lines.add(line);
+        java.util.List<Eq> copy = new java.util.ArrayList<>(lines.get(0));
+        r += copy.get(0).value() * 100000;
+        Registry reg = new Registry();
+        reg.register("a", new Eq(3));
+        for (java.util.Map.Entry<String, Eq> en : reg.entrySet()) r += en.getValue().value() * 1000000 + en.getKey().length();
+        r += reg.registrations * 10000000;
+        r += reg.toString().length() + (line.equals(copy) ? 3 : 0) + line.hashCode();
+        return r;
+    }
 }

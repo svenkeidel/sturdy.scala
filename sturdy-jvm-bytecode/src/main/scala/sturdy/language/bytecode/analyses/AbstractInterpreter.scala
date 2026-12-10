@@ -96,15 +96,17 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   // all elements of the collection are summarized by a single abstract location per allocation site (Addr.Contents),
   // and the comparator of a sorted collection by another one. The object has no fields: the fields of the library
   // classes (e.g., the array of an ArrayList, the table of a HashSet) are only accessed by library methods, whose
-  // models read and write the summaries instead.
-  final case class AbstractCollection(oid: AddrSet, cls: ClassFile, elements: AddrSet, comparator: AddrSet) extends AbstractObject:
-    override def fields: Map[FieldIdent, AddrSet] = Map()
+  // models read and write the summaries instead. An object of a class of the program that extends a collection class
+  // of the JDK without overriding its methods (see AbstractInterpreter.Instance.containerKind) is a collection as
+  // well: its fields are the fields that the classes of the program declare.
+  final case class AbstractCollection(oid: AddrSet, cls: ClassFile, elements: AddrSet, comparator: AddrSet,
+                                      fields: Map[FieldIdent, AddrSet] = Map()) extends AbstractObject:
     override def toString: String = s"${cls.thisType.toJava}[collection]@${oid.addrs.mkString(",")}"
 
   // a map of the JDK (HashMap, TreeMap, ConcurrentHashMap, Hashtable, Properties, ...): its keys, its values and the
   // comparator of a sorted map are summarized by one abstract location each per allocation site (Addr.Contents)
-  final case class AbstractMap(oid: AddrSet, cls: ClassFile, keys: AddrSet, values: AddrSet, comparator: AddrSet) extends AbstractObject:
-    override def fields: Map[FieldIdent, AddrSet] = Map()
+  final case class AbstractMap(oid: AddrSet, cls: ClassFile, keys: AddrSet, values: AddrSet, comparator: AddrSet,
+                               fields: Map[FieldIdent, AddrSet] = Map()) extends AbstractObject:
     override def toString: String = s"${cls.thisType.toJava}[map]@${oid.addrs.mkString(",")}"
 
   // the kind of container that an object allocated at a site of the class is (AbstractInterpreter.Instance.containerKind)
@@ -114,9 +116,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   private def contents(oid: AddrSet, slot: ContentSlot): AddrSet =
     PowersetAddr(oid.addrs.collect { case Addr.Object(s) => Addr.Contents(s, slot) })
 
-  def makeContainer(oid: AddrSet, cls: ClassFile, kind: ContainerKind): AbstractObject = kind match
-    case ContainerKind.Collection => AbstractCollection(oid, cls, contents(oid, ContentSlot.Elements), contents(oid, ContentSlot.Comparator))
-    case ContainerKind.Map => AbstractMap(oid, cls, contents(oid, ContentSlot.Keys), contents(oid, ContentSlot.Values), contents(oid, ContentSlot.Comparator))
+  def makeContainer(oid: AddrSet, cls: ClassFile, kind: ContainerKind, fields: Map[FieldIdent, AddrSet] = Map()): AbstractObject = kind match
+    case ContainerKind.Collection => AbstractCollection(oid, cls, contents(oid, ContentSlot.Elements), contents(oid, ContentSlot.Comparator), fields)
+    case ContainerKind.Map => AbstractMap(oid, cls, contents(oid, ContentSlot.Keys), contents(oid, ContentSlot.Values), contents(oid, ContentSlot.Comparator), fields)
 
   // the length of an array is a unit value like all numbers (abstractions.Numbers). The abstract array keeps the length
   // that is known when the array is allocated: the constant that the bytecode pushes right before the allocation, or
@@ -258,17 +260,17 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
                           containerKind: (AddrSet, ClassFile) => Option[ContainerKind] = (_, _) => None)(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
 
-    // collections and maps of the JDK have no fields (AbstractCollection, AbstractMap)
+    // collections and maps of the JDK have no fields (AbstractCollection, AbstractMap), only the fields that the
+    // classes of the program declare (of a subclass of a collection class)
     override def makeObject(oid: Addr, c: ClassFile, fields: Seq[(Value, Site, FieldName)]): RefValue =
+      def fieldAddrs(fs: Seq[(Value, Site, FieldName)]) = fs.map: (v, site, name) =>
+        val addr = alloc(site)
+        store.write(addr, v)
+        (name, addr)
+      .toMap
       containerKind(oid, c) match
-        case Some(kind) => objectRef(makeContainer(oid, c, kind))
-        case None =>
-          val fieldAddrs = fields.map: (v, site, name) =>
-            val addr = alloc(site)
-            store.write(addr, v)
-            (name, addr)
-          .toMap
-          objectRef(PlainObject(oid, c, fieldAddrs))
+        case Some(kind) => objectRef(makeContainer(oid, c, kind, fieldAddrs(fields.filter((_, _, name) => !project.isLibraryType(name.declaringClass)))))
+        case None => objectRef(PlainObject(oid, c, fieldAddrs(fields)))
 
     private def npe(site: Site): Nothing = throwClass(site)(ClassType.NullPointerException)
 
@@ -873,12 +875,33 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       if view && !owned then None
       else
         val kind = containerKinds.getOrElseUpdate(cls.thisType,
-          if !project.isLibraryType(cls.thisType) then None
-          else if isSubtype(cls.thisType, ClassType("java/util/Map")) || isSubtype(cls.thisType, ClassType("java/util/Dictionary")) then Some(ContainerKind.Map)
-          else if isSubtype(cls.thisType, ClassType("java/util/Collection")) then Some(ContainerKind.Collection)
-          else None)
+          if !project.isLibraryType(cls.thisType) then programContainerKind(cls) else libraryContainerKind(cls.thisType))
         // the collections of the models (e.g., ServiceLoader, which is only Iterable)
         if owned then kind.orElse(Some(ContainerKind.Collection)) else kind
+
+    // a class of the program that extends a concrete collection or map class of the JDK (e.g., class Queue extends
+    // ArrayList) is a container if neither it nor its superclasses and superinterfaces of the program declare a method
+    // that the library class declares or inherits (except the methods of Object): the methods of the library class then
+    // only call methods of the library on it, such that their models apply. The program classes of other subclasses
+    // (e.g., one that overrides add) are plain objects, and the calls of the inherited methods are unmodeled.
+    private def libraryContainerKind(ct: ClassType): Option[ContainerKind] =
+      if isSubtype(ct, ClassType("java/util/Map")) || isSubtype(ct, ClassType("java/util/Dictionary")) then Some(ContainerKind.Map)
+      else if isSubtype(ct, ClassType("java/util/Collection")) then Some(ContainerKind.Collection)
+      else None
+
+    private def programContainerKind(cls: ClassFile): Option[ContainerKind] =
+      val chain = Iterator.iterate(Option(cls))(_.flatMap(_.superclassType).flatMap(project.classFile)).takeWhile(_.isDefined).map(_.get).toSeq
+      chain.find(c => project.isLibraryType(c.thisType)) match
+        case Some(lib) if !lib.isAbstract && !lib.isInterfaceDeclaration && libraryContainerKind(lib.thisType).isDefined =>
+          val programTypes = chain.takeWhile(c => !project.isLibraryType(c.thisType)) ++
+            project.classHierarchy.allSuperinterfacetypes(cls.thisType, false).iterator.filter(t => !project.isLibraryType(t)).flatMap(project.classFile)
+          val libraryTypes = (lib.thisType +: project.classHierarchy.allSupertypes(lib.thisType, false).toSeq)
+            .filter(_ != ClassType.Object).flatMap(project.classFile)
+          val overrides = programTypes.exists(_.methods.exists: m =>
+            !m.isStatic && !m.isPrivate && !m.isConstructor && !m.isStaticInitializer &&
+              libraryTypes.exists(_.findMethod(m.name, m.descriptor).nonEmpty))
+          if overrides then None else libraryContainerKind(lib.thisType)
+        case _ => None
 
     private def withoutFields(ct: ClassType): Boolean =
       ct == ClassType.String || (project.isLibraryType(ct) && isSubtype(ct, ClassType.Throwable))

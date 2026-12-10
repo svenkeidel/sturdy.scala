@@ -1611,7 +1611,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // elements of the source (an array, a collection, map, view or iterator of the model). For a source that may be an
   // object of the program (whose iterator the factory calls back) there is no model.
   private def newContainer(cls: ClassType, source: Option[Value], slots: Seq[Slot])(using site: Site, fixed: Fixed): Option[Value] =
-    if source.exists(_.asRef.objects.exists(isProgramObject)) then None
+    if source.exists(_.asRef.objects.exists(o => isProgramObject(o) && !isContainer(o))) then None
     else
       val c = interp.createObject(cls)
       Some(source match

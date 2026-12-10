@@ -70,6 +70,16 @@ object LibraryResults:
   private val keepsArgumentClasses: Set[String] = Set(
     "java/lang/String", "java/lang/Integer", "java/lang/Long", "java/lang/Short", "java/lang/Byte", "java/lang/Double",
     "java/lang/Float", "java/lang/Boolean", "java/lang/Character", "java/math/BigInteger", "java/math/BigDecimal",
-    "java/util/UUID")
+    "java/util/UUID",
+    // the immutable collections of Guava, whose factories (copyOf, of, sortedCopyOf) only read the collections that
+    // they get (the builders are not immutable)
+    "com/google/common/collect/ImmutableCollection", "com/google/common/collect/ImmutableList",
+    "com/google/common/collect/ImmutableSet", "com/google/common/collect/ImmutableSortedSet",
+    "com/google/common/collect/ImmutableMap", "com/google/common/collect/ImmutableSortedMap",
+    "com/google/common/collect/ImmutableBiMap", "com/google/common/collect/ImmutableMultiset",
+    "com/google/common/collect/ImmutableMultimap", "com/google/common/collect/ImmutableListMultimap",
+    "com/google/common/collect/ImmutableSetMultimap", "com/google/common/collect/RegularImmutableList",
+    "com/google/common/collect/RegularImmutableSet", "com/google/common/collect/RegularImmutableMap",
+    "com/google/common/collect/SingletonImmutableList", "com/google/common/collect/SingletonImmutableSet")
 
   def keepsArguments(cls: ClassType): Boolean = keepsArgumentClasses.contains(cls.fqn)
