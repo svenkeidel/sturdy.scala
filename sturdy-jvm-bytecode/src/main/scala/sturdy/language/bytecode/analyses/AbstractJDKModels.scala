@@ -267,10 +267,11 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // the contents of a collection, map or string builder may become anything (e.g., when it is passed to an unmodeled
   // library method)
-  def makeUnknown(v: Value): Unit = v match
+  def makeUnknown(v: Value, cause: => String = "other"): Unit = v match
     case Value.ReferenceValue(r) =>
       val containers = r.objects.filter(isContainer)
       if containers.nonEmpty then
+        interp.contentsMadeUnknown(cause, containers)
         val target = Value.ReferenceValue(AbstractReference(containers, Set(), false, false))
         write(target, Slot.Elements, unknownValue)
         write(target, Slot.Values, unknownValue)
@@ -935,7 +936,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     super.invoke(mth, args).orElse:
       if mth.isStatic then None
       else onContainer(args.head)(o => Option.when(isView(o)):
-        args.foreach(makeUnknown)
+        args.foreach(makeUnknown(_, s"unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)}"))
         topOf(mth.returnType))
 
   // the operation on a collection or map of the model: the receiver is a single container object (see isContainer)
@@ -1307,7 +1308,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       read(a, Slot.Elements).foreach(e => c.asRef.objects.filter(isContainer).foreach: o =>
         if isSorted(o) || isHashed(o) then compareKey(o, e)
         write(selfOf(o), Slot.Elements, e))
-      if c.asRef.unknown || c.asRef.objects.exists(o => !isContainer(o)) then makeUnknown(a)
+      if c.asRef.unknown || c.asRef.objects.exists(o => !isContainer(o)) then makeUnknown(a, "Collections.addAll to an unknown collection")
       mayThrow(topInt, UnsupportedOperationException, ClassType.ClassCastException, IllegalArgumentException)))
 
   override def collectionsSort(list: Value)(using site: Site, fixed: Fixed): Option[Value] =

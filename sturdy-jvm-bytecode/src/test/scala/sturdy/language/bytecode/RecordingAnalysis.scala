@@ -58,6 +58,9 @@ class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AV
 
   override protected def unknownReceiverCall(site: abstractions.Site, staticMethod: abstractions.StaticMethodDeclaration): Unit =
     unmodeled.foreach(_.add("unknown receiver", UnmodeledCalls.show(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor)))
+  override def contentsMadeUnknown(cause: String, containers: Set[AbstractInterpreter.AbstractObject]): Unit =
+    unmodeled.foreach(_.add("contents unknown", cause))
+
   val states: java.util.IdentityHashMap[Method, mutable.HashMap[Int, AbstractState]] = java.util.IdentityHashMap()
 
   // With Opts.cacheAcrossRounds, the rounds share the fixpoint cache, so the final round does not evaluate the

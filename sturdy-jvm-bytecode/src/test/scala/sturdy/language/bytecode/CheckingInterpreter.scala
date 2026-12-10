@@ -110,8 +110,25 @@ class CheckingInterpreter(proj: Project[URL], analysis: RecordingAnalysis) exten
         val declared = inst match
           case i: org.opalj.br.instructions.MethodInvocationInstruction => s"${i.declaringClass.toJava}.${i.name}${i.methodDescriptor.toJVMDescriptor}"
           case i => i.toString
-        val key = (declared, s"${mth.classFile.thisType.toJava}.${mth.name}${mth.descriptor.toJVMDescriptor}")
+        val key = (declared, s"${mth.classFile.thisType.toJava}.${mth.name}${mth.descriptor.toJVMDescriptor} <${receiverKind(caller, pc, inst)}>")
         unknownApplicationResults(key) = unknownApplicationResults.getOrElse(key, 0L) + 1
+
+  // the kind of the abstract receiver of a library call whose result the analysis does not know (for the report)
+  private def receiverKind(caller: Method, pc: Int, inst: Instruction): String = inst match
+    case i: org.opalj.br.instructions.MethodInvocationInstruction if !i.isInstanceOf[org.opalj.br.instructions.INVOKESTATIC] =>
+      val receiver = Option(analysis.states.get(caller)).flatMap(_.get(pc)).flatMap(_.stack.lift(i.methodDescriptor.parametersCount))
+      receiver match
+        case Some(AValue.ReferenceValue(r)) =>
+          def kind(o: AbstractInterpreter.AbstractObject): String = o match
+            case _: AbstractInterpreter.AbstractCollection | _: AbstractInterpreter.AbstractMap => "container"
+            case _ if o.oid.addrs.exists { case Addr.Object(Site.LibraryView(k, _)) => true; case _ => false } =>
+              o.oid.addrs.collectFirst { case Addr.Object(Site.LibraryView(k, _)) => s"view ${k.toString.takeWhile(_ != '(')}" }.get
+            case _ => s"object ${o.cls.thisType.simpleName}"
+          val kinds = (r.objects.toSeq.map(kind) ++ Option.when(r.unknown)("unknown") ++ Option.when(r.arrays.nonEmpty)("array")).distinct.sorted
+          if kinds.isEmpty then "null" else kinds.mkString("+")
+        case Some(v) => "non-reference"
+        case None => "no state"
+    case _ => "static"
 
   override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
     if mth != null && analysis.isApplicationMethod(mth) then check(inst, mth, pc)

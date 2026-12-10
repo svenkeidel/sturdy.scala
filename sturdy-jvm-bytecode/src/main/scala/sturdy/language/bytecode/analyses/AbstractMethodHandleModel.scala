@@ -800,7 +800,7 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
          val receiver = if f.isStatic then Seq() else Seq(f.classFile.thisType)
          compatible(receiver, args, exact) || compatible(receiver :+ f.fieldType, args, exact)))
     // a library method of an unknown handle may do anything with the arguments
-    args.foreach(models.makeUnknown)
+    args.foreach(models.makeUnknown(_, "unknown method handle"))
     models.writeLibraryFields(args)
     val calls: Seq[() => Value] = methods.map: m =>
       () =>

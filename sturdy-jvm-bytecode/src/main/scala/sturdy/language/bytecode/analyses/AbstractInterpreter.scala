@@ -968,7 +968,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       else if mth.isNative || project.isLibraryType(mth.classFile.thisType) then
         // a library method without a model may add anything to the collections that it gets, and write the fields
         // that library classes declare in the objects of the program
-        args.foreach(models.makeUnknown)
+        args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
         models.writeLibraryFields(args)
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
           case None =>
@@ -1039,6 +1039,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // call of println on System.out): the static method is the method of the invoke instruction (used by call graphs)
     protected def unknownReceiverCall(site: Site, staticMethod: StaticMth): Unit = ()
 
+    // called when the contents of collections or maps of the model become unknown (see AbstractJDKModels.makeUnknown)
+    def contentsMadeUnknown(cause: String, containers: Set[AbstractObject]): Unit = ()
+
     // called for each call of a library or native method that has no model and no summary (see libraryModel)
     protected def unmodeledLibraryCall(site: Site, mth: Method): Unit = ()
 
@@ -1047,7 +1050,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // library classes declare in the objects of the program and the arrays that it gets (as in libraryModel)
     private def unknownLibraryCall(site: Site, staticMethod: StaticMth, args: Seq[Value]): Value =
       unknownReceiverCall(site, staticMethod)
-      args.foreach(models.makeUnknown)
+      args.foreach(models.makeUnknown(_, s"unknown receiver ${staticMethod.declaringClass.toJava}.${staticMethod.name}${staticMethod.descriptor.toJVMDescriptor}"))
       models.writeLibraryFields(args)
       val declaringClass = staticMethod.declaringClass.fqn
       models.writeArrayArguments(declaringClass, staticMethod.name, args)
