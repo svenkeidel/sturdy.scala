@@ -260,4 +260,3 @@ lazy val sturdy_jvm_bytecode = (project in file("sturdy-jvm-bytecode"))
 //  .settings(
 //    name := "sturdy-wasm-benchmarks"
 //  )
-//  .enablePlugins(JmhPlugin)
