@@ -142,6 +142,42 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def stringValueOfPrimitive(v: V, t: BaseType)(using Site, Fixed): Option[V] = None
   // Object.toString (the name of the class, "@" and the hash code)
   def objectToString(obj: V)(using Site, Fixed): Option[V] = None
+  // Object.equals (the identity of the objects) and Enum.equals (final, also the identity)
+  def objectEquals(obj: V, other: V)(using Site, Fixed): Option[V] = None
+  def enumEquals(e: V, other: V)(using Site, Fixed): Option[V] = None
+
+  // the methods of String that compute strings, arrays or characters from the content of a string. The concrete
+  // interpreter executes their bytecode (except for the case conversions above); the constant analysis computes the
+  // results from the prefix/suffix patterns of the strings
+  def stringTrim(s: V)(using Site, Fixed): Option[V] = None
+  // String.replace(char, char) and String.replace(CharSequence, CharSequence)
+  def stringReplaceChar(s: V, oldChar: V, newChar: V)(using Site, Fixed): Option[V] = None
+  def stringReplace(s: V, target: V, replacement: V)(using Site, Fixed): Option[V] = None
+  def stringCharAt(s: V, index: V)(using Site, Fixed): Option[V] = None
+  // String.indexOf(int) and String.indexOf(String)
+  def stringIndexOfChar(s: V, ch: V)(using Site, Fixed): Option[V] = None
+  def stringIndexOf(s: V, str: V)(using Site, Fixed): Option[V] = None
+  def stringContains(s: V, cs: V)(using Site, Fixed): Option[V] = None
+  def stringEqualsIgnoreCase(s: V, other: V)(using Site, Fixed): Option[V] = None
+  def stringSplit(s: V, regex: V)(using Site, Fixed): Option[V] = None
+  def stringSplit(s: V, regex: V, limit: V)(using Site, Fixed): Option[V] = None
+  def stringToCharArray(s: V)(using Site, Fixed): Option[V] = None
+  // String.getBytes() (in the default charset)
+  def stringGetBytes(s: V)(using Site, Fixed): Option[V] = None
+
+  // the strings of primitive values and boxes: the static toString methods of the box classes (Integer.toString(int),
+  // Boolean.toString(boolean), ..., t is the type of the parameter), toString of a box, and the unsigned strings in
+  // radix 2^bits of Integer and Long (toBinaryString, toOctalString, toHexString; t is int or long)
+  def primitiveToString(v: V, t: BaseType)(using Site, Fixed): Option[V] = None
+  def boxToString(box: V)(using Site, Fixed): Option[V] = None
+  def unsignedToString(v: V, t: BaseType, bits: Int)(using Site, Fixed): Option[V] = None
+
+  // java.lang.Enum: the constructor, which initializes the name and the ordinal, and the final methods that return them
+  // (toString returns the name unless an enum of the program overrides it)
+  def enumInit(e: V, name: V, ordinal: V)(using Site, Fixed): Option[V] = None
+  def enumName(e: V)(using Site, Fixed): Option[V] = None
+  def enumToString(e: V)(using Site, Fixed): Option[V] = None
+  def enumOrdinal(e: V)(using Site, Fixed): Option[V] = None
 
   // StringBuilder and StringBuffer: the constructors, append of strings, objects and primitive values (t is the type
   // of the parameter), toString and length
@@ -176,6 +212,8 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def printStreamPrintlnObject(out: V, obj: V)(using Site, Fixed): Option[V] = None
   def printStreamWrite(out: V, b: V)(using Site, Fixed): Option[V] = None
   def printStreamFlush(out: V)(using Site, Fixed): Option[V] = None
+  // PrintStream.printf and PrintStream.format(String, Object...), which return the stream
+  def printStreamFormat(out: V, format: V, args: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // method handles (the var handles are in VarHandleModels)
@@ -193,6 +231,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def cdsInitializeFromArchive(cls: V)(using Site, Fixed): Option[V] = None
   def vmGetSavedProperty(key: V)(using Site, Fixed): Option[V] = None
   def vmInitialize()(using Site, Fixed): Option[V] = None
+  // the natives that initialize the native parts of classes (InetAddress.init, ObjectStreamClass.initNative)
+  def inetAddressInit()(using Site, Fixed): Option[V] = None
+  def objectStreamClassInitNative()(using Site, Fixed): Option[V] = None
+  // the time zone of the host (TimeZone.getSystemTimeZoneID), if the property user.timezone is not set
+  def timeZoneGetSystemTimeZoneID(javaHome: V)(using Site, Fixed): Option[V] = None
   def vmGetNanoTimeAdjustment(offsetInSeconds: V)(using Site, Fixed): Option[V] = None
   // java.lang.ProcessHandleImpl: the processes of the host
   def processHandleInitNative()(using Site, Fixed): Option[V] = None
@@ -644,6 +687,46 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/String.endsWith($Str)Z")(a => stringEndsWith(a(0), a(1))),
     op(s"java/lang/String.valueOf($Obj)$Str")(a => stringValueOfObject(a(0))),
     op(s"java/lang/Object.toString()$Str")(a => objectToString(a(0))),
+    op(s"java/lang/Object.equals($Obj)Z")(a => objectEquals(a(0), a(1))),
+    op(s"java/lang/Enum.equals($Obj)Z")(a => enumEquals(a(0), a(1))),
+    op(s"java/lang/String.trim()$Str")(a => stringTrim(a(0))),
+    op(s"java/lang/String.replace(CC)$Str")(a => stringReplaceChar(a(0), a(1), a(2))),
+    op(s"java/lang/String.replace(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)$Str")(a => stringReplace(a(0), a(1), a(2))),
+    op(s"java/lang/String.charAt(I)C")(a => stringCharAt(a(0), a(1))),
+    op(s"java/lang/String.indexOf(I)I")(a => stringIndexOfChar(a(0), a(1))),
+    op(s"java/lang/String.indexOf($Str)I")(a => stringIndexOf(a(0), a(1))),
+    op(s"java/lang/String.contains(Ljava/lang/CharSequence;)Z")(a => stringContains(a(0), a(1))),
+    op(s"java/lang/String.equalsIgnoreCase($Str)Z")(a => stringEqualsIgnoreCase(a(0), a(1))),
+    op(s"java/lang/String.split($Str)[$Str")(a => stringSplit(a(0), a(1))),
+    op(s"java/lang/String.split(${Str}I)[$Str")(a => stringSplit(a(0), a(1), a(2))),
+    op(s"java/lang/String.toCharArray()[C")(a => stringToCharArray(a(0))),
+    op(s"java/lang/String.getBytes()[B")(a => stringGetBytes(a(0))),
+    op(s"java/lang/Integer.toString(I)$Str")(a => primitiveToString(a(0), IntegerType)),
+    op(s"java/lang/Long.toString(J)$Str")(a => primitiveToString(a(0), LongType)),
+    op(s"java/lang/Short.toString(S)$Str")(a => primitiveToString(a(0), ShortType)),
+    op(s"java/lang/Byte.toString(B)$Str")(a => primitiveToString(a(0), ByteType)),
+    op(s"java/lang/Character.toString(C)$Str")(a => primitiveToString(a(0), CharType)),
+    op(s"java/lang/Boolean.toString(Z)$Str")(a => primitiveToString(a(0), BooleanType)),
+    op(s"java/lang/Float.toString(F)$Str")(a => primitiveToString(a(0), FloatType)),
+    op(s"java/lang/Double.toString(D)$Str")(a => primitiveToString(a(0), DoubleType)),
+    op(s"java/lang/Integer.toString()$Str")(a => boxToString(a(0))),
+    op(s"java/lang/Long.toString()$Str")(a => boxToString(a(0))),
+    op(s"java/lang/Short.toString()$Str")(a => boxToString(a(0))),
+    op(s"java/lang/Byte.toString()$Str")(a => boxToString(a(0))),
+    op(s"java/lang/Character.toString()$Str")(a => boxToString(a(0))),
+    op(s"java/lang/Boolean.toString()$Str")(a => boxToString(a(0))),
+    op(s"java/lang/Float.toString()$Str")(a => boxToString(a(0))),
+    op(s"java/lang/Double.toString()$Str")(a => boxToString(a(0))),
+    op(s"java/lang/Integer.toBinaryString(I)$Str")(a => unsignedToString(a(0), IntegerType, 1)),
+    op(s"java/lang/Integer.toOctalString(I)$Str")(a => unsignedToString(a(0), IntegerType, 3)),
+    op(s"java/lang/Integer.toHexString(I)$Str")(a => unsignedToString(a(0), IntegerType, 4)),
+    op(s"java/lang/Long.toBinaryString(J)$Str")(a => unsignedToString(a(0), LongType, 1)),
+    op(s"java/lang/Long.toOctalString(J)$Str")(a => unsignedToString(a(0), LongType, 3)),
+    op(s"java/lang/Long.toHexString(J)$Str")(a => unsignedToString(a(0), LongType, 4)),
+    op(s"java/lang/Enum.<init>(${Str}I)V")(a => enumInit(a(0), a(1), a(2))),
+    op(s"java/lang/Enum.name()$Str")(a => enumName(a(0))),
+    op(s"java/lang/Enum.toString()$Str")(a => enumToString(a(0))),
+    op(s"java/lang/Enum.ordinal()I")(a => enumOrdinal(a(0))),
 
     op(s"java/io/PrintStream.print(Z)V")(a => printStreamPrintBoolean(a(0), a(1))),
     op(s"java/io/PrintStream.print(C)V")(a => printStreamPrintChar(a(0), a(1))),
@@ -666,6 +749,8 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/io/PrintStream.println($Obj)V")(a => printStreamPrintlnObject(a(0), a(1))),
     op(s"java/io/PrintStream.write(I)V")(a => printStreamWrite(a(0), a(1))),
     op(s"java/io/PrintStream.flush()V")(a => printStreamFlush(a(0))),
+    op(s"java/io/PrintStream.printf($Str[$Obj)Ljava/io/PrintStream;")(a => printStreamFormat(a(0), a(1), a(2))),
+    op(s"java/io/PrintStream.format($Str[$Obj)Ljava/io/PrintStream;")(a => printStreamFormat(a(0), a(1), a(2))),
 
     op(s"java/lang/invoke/MethodHandles.lookup()Ljava/lang/invoke/MethodHandles$$Lookup;")(_ => methodHandlesLookup()),
 
@@ -679,6 +764,9 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"jdk/internal/misc/VM.initialize()V")(_ => vmInitialize()),
     op(s"jdk/internal/misc/VM.getNanoTimeAdjustment(J)J")(a => vmGetNanoTimeAdjustment(a(0))),
     op(s"java/lang/ProcessHandleImpl.initNative()V")(_ => processHandleInitNative()),
+    op(s"java/net/InetAddress.init()V")(_ => inetAddressInit()),
+    op(s"java/io/ObjectStreamClass.initNative()V")(_ => objectStreamClassInitNative()),
+    op(s"java/util/TimeZone.getSystemTimeZoneID($Str)$Str")(a => timeZoneGetSystemTimeZoneID(a(0))),
     op(s"java/lang/ProcessHandleImpl.getCurrentPid0()J")(_ => processHandleGetCurrentPid0()),
     op(s"java/lang/ProcessHandleImpl.isAlive0(J)J")(a => processHandleIsAlive0(a(0))),
     op(s"java/lang/ProcessHandleImpl.parent0(JJ)J")(a => processHandleParent0(a(0), a(1))),

@@ -588,6 +588,14 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   override def printStreamPrintString(out: Value, s: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, String.valueOf(hostString(s)), false)
   override def printStreamPrintObject(out: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, stringValueOf(obj), false)
   override def printStreamPrintln(out: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, "", true)
+  // printf and format: the bytecode of PrintStream.format writes to the underlying stream, which System.out and
+  // System.err of the interpreter do not have (the output would be lost). The string is formatted by String.format
+  // (the bytecode of the Formatter, in the same locale as PrintStream.format), which calls the methods of the arguments.
+  override def printStreamFormat(out: Value, format: Value, args: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if !sysOut.contains(out) && !sysErr.contains(out) then None
+    else
+      val text = invokeStatic(ClassType.String, "format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;", Seq(format, args))
+      print(out, hostString(text), false).map(_ => out)
   override def printStreamPrintlnBoolean(out: Value, b: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, (int(b) != 0).toString, true)
   override def printStreamPrintlnChar(out: Value, c: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, int(c).toChar.toString, true)
   override def printStreamPrintlnInt(out: Value, i: Value)(using site: Site, fixed: Fixed): Option[Value] = print(out, int(i).toString, true)
@@ -776,6 +784,11 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
     val seconds = now.getEpochSecond - offsetInSeconds.asInt64
     Some(Value.Int64(if math.abs(seconds) > (1L << 32) then -1 else seconds * 1000000000L + now.getNano))
   override def processHandleInitNative()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def inetAddressInit()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def objectStreamClassInitNative()(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  // the JVM that runs the program on the host determines the same time zone
+  override def timeZoneGetSystemTimeZoneID(javaHome: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(newString(java.util.TimeZone.getDefault.getID))
   override def processHandleGetCurrentPid0()(using site: Site, fixed: Fixed): Option[Value] = Some(Value.Int64(ProcessHandle.current.pid))
   private def startTime(p: ProcessHandle): Long =
     p.info.startInstant.map[Long](_.toEpochMilli).orElse(0L)

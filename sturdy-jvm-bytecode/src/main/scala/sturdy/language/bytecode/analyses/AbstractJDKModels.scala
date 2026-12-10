@@ -284,7 +284,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   def writeLibraryFields(args: Seq[Value]): Unit = args.foreach:
     case Value.ReferenceValue(r) =>
       r.objects.filter(o => sites(o).exists(isProgramAllocation)).foreach(_.fields.foreach: (ident, addr) =>
-        if project.isLibraryType(ident.declaringClass) then store.write(addr, topOf(ident.fieldType)))
+        if project.isLibraryType(ident.declaringClass) && !isModelInitialized(ident) then store.write(addr, topOf(ident.fieldType)))
     case _ => ()
 
   private def isProgramAllocation(site: Site): Boolean = site match
@@ -1951,3 +1951,266 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   override def stringBuilderLength(sb: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(sb)(b => int(decided(builderContents(b))(_.exact.map(_.length)))))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // identity: Object.equals and Enum.equals compare the references (AbstractRefEqOps)
+
+  private def identical(obj: Value, other: Value)(using Site): Value =
+    nonNull(obj)(o => AbstractInterpreter.AbstractRefEqOps.equ(o.asRef, other.asRef) match
+      case BoolConst(b) => bool(Some(b))
+      case _ => bool(None))
+
+  override def objectEquals(obj: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(identical(obj, other))
+  override def enumEquals(e: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(identical(e, other))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // the methods of String that compute strings, characters, indices and arrays from the patterns of the strings. The
+  // concrete interpreter executes their bytecode (the case conversions use the root locale, ConcreteJDKModels).
+
+  // whether a CharSequence argument is a string or null: the methods are not modeled for other objects (e.g., a
+  // CharSequence of the program, whose methods the library method calls)
+  private def isStringArgument(v: Value): Boolean =
+    val r = v.asRef
+    !r.unknown && r.arrays.isEmpty && r.objects.forall(o => o.cls.thisType == ClassType.String)
+
+  // the exact strings of the content, if all patterns are exact
+  private def exactStrings(c: Content): Option[Seq[String]] =
+    val exact = c.flatMap(_.exact)
+    Option.when(exact.size == c.size && exact.nonEmpty)(exact)
+
+  // the result of a pattern-wise function on the strings: exact strings are computed by the host (the class library of
+  // the analysis is the one of the concrete interpreter)
+  private def mapPatterns(c: Content)(exact: String => String)(affix: StringPattern.Affix => StringPattern): Value =
+    strings(normalized(c.map:
+      case Exact(v) => StringPattern.exactly(exact(v))
+      case a: StringPattern.Affix => affix(a)))
+
+  private def isAscii(s: String): Boolean = s.forall(_ < 128)
+
+  // trim removes the leading and trailing characters <= ' '. A prefix that starts with another character is not cut
+  // at the start, only at its end (if the string is the prefix itself); the same holds for a suffix.
+  override def stringTrim(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => mapPatterns(c)(_.trim): a =>
+      val p = if a.start.nonEmpty && a.start.head > ' ' then a.start.reverse.dropWhile(_ <= ' ').reverse else ""
+      val x = if a.end.nonEmpty && a.end.last > ' ' then a.end.dropWhile(_ <= ' ') else ""
+      StringPattern.affix(p, x)))
+
+  // the case conversion of ASCII characters does not depend on the context (unlike, e.g., the final sigma), so the
+  // conversions of an ASCII prefix and suffix are a prefix and a suffix of the result
+  private def convertCase(s: Value, f: String => String)(using Site): Value =
+    onString(s)(c => mapPatterns(c)(f)(a => if isAscii(a.start) && isAscii(a.end) then StringPattern.affix(f(a.start), f(a.end)) else Top))
+
+  override def stringToLowerCase(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(convertCase(s, _.toLowerCase(java.util.Locale.ROOT)))
+
+  override def stringToUpperCase(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(convertCase(s, _.toUpperCase(java.util.Locale.ROOT)))
+
+  // the replacement of characters is local: it applies to the prefix and the suffix
+  override def stringReplaceChar(s: Value, oldChar: Value, newChar: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s): c =>
+      (constantInt(oldChar), constantInt(newChar)) match
+        case (Some(o), Some(n)) =>
+          mapPatterns(c)(_.replace(o.toChar, n.toChar))(a => StringPattern.affix(a.start.replace(o.toChar, n.toChar), a.end.replace(o.toChar, n.toChar)))
+        case _ => strings(Seq(Top)))
+
+  override def stringReplace(s: Value, target: Value, replacement: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Option.when(isStringArgument(target) && isStringArgument(replacement)):
+      onString(s)(c => onString(target)(t => onString(replacement)(r =>
+        (exactStrings(c), exactStrings(t), exactStrings(r)) match
+          case (Some(ss), Some(ts), Some(rs)) => strings(normalized(for x <- ss; y <- ts; z <- rs yield StringPattern.exactly(x.replace(y, z))))
+          case _ => strings(Seq(Top)))))
+
+  // charAt: the character of an index within the prefix (or of an exact string); other indices may be out of bounds
+  override def stringCharAt(s: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s): c =>
+      val i = constantInt(index)
+      val results: Seq[(Option[Option[Int]], Boolean)] = c.map: p =>
+        (p, i) match
+          case (Exact(v), Some(k)) => if k >= 0 && k < v.length then (Some(Some(v(k).toInt)), false) else (None, true)
+          case (_, Some(k)) if k < 0 => (None, true)
+          case (_, Some(k)) if k < p.prefix.length => (Some(Some(p.prefix(k).toInt)), false)
+          case _ => (Some(None), true)
+      val found = results.flatMap(_._1)
+      val chars = found.distinct
+      val result = int(if chars.size == 1 then chars.head else None)
+      if found.isEmpty then throwClass(StringIndexOutOfBoundsException)
+      else if results.exists(_._2) then mayThrow(result, StringIndexOutOfBoundsException)
+      else result)
+
+  // the first occurrence in the prefix is the first occurrence in the string
+  private def indexIn(p: StringPattern, f: String => Int): Option[Int] = p match
+    case Exact(v) => Some(f(v))
+    case _ => Some(f(p.prefix)).filter(_ >= 0)
+
+  override def stringIndexOfChar(s: Value, ch: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => constantInt(ch) match
+      case Some(k) => int(decided(c)(p => indexIn(p, _.indexOf(k))))
+      case None => topInt))
+
+  override def stringIndexOf(s: Value, str: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(c => onString(str)(d => int(decided(for p <- c; q <- d yield (p, q))(pq => pq._2.exact.flatMap(t => indexIn(pq._1, _.indexOf(t))))))))
+
+  // contains: decided for exact strings, and for strings whose prefix or suffix contains the sequence
+  override def stringContains(s: Value, cs: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Option.when(isStringArgument(cs)):
+      onString(s)(c => onString(cs)(d => bool(decided(for p <- c; q <- d yield (p, q))((p, q) => q.exact.flatMap: t =>
+        p match
+          case Exact(v) => Some(v.contains(t))
+          case _ => Option.when(p.prefix.contains(t) || p.suffix.contains(t))(true)))))
+
+  // equalsIgnoreCase: decided for exact strings; null and objects that are not strings are never equal
+  override def stringEqualsIgnoreCase(s: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s): c =>
+      val o = other.asRef
+      val decisions: Seq[Option[Boolean]] = o.objects.toSeq.flatMap(ob => stringPattern(ob) match
+        case Some(q) => c.map(p => for a <- p.exact; b <- q.exact yield a.equalsIgnoreCase(b))
+        case None => Seq(if ob.cls.thisType == ClassType.String then None else Some(false))) ++
+        Option.when(o.maybeNull || o.arrays.nonEmpty)(Some(false)) ++ Option.when(o.unknown)(None)
+      bool(if decisions.nonEmpty && decisions.forall(_.isDefined) && decisions.distinct.size == 1 then decisions.head else None))
+
+  private val PatternSyntaxException = ClassType("java/util/regex/PatternSyntaxException")
+  private val StringArrayType = ArrayType(ClassType.String)
+
+  // split: an array of strings, allocated at the call site (the concrete interpreter allocates it in the library).
+  // For exact strings, a known regular expression and a known limit, the host computes the parts; otherwise the
+  // parts are any strings and the regular expression may be invalid.
+  private def split(s: Value, regex: Value, limit: Option[Option[Int]])(using site: Site): Value =
+    onString(s)(c => onString(regex): d =>
+      val exact = for ss <- exactStrings(c); rs <- exactStrings(d); l <- limit.getOrElse(Some(0)) yield
+        for x <- ss; r <- rs yield
+          try Right(x.split(r, l).toSeq) catch case _: java.util.regex.PatternSyntaxException => Left(())
+      exact match
+        case Some(results) =>
+          val parts = results.collect { case Right(p) => p }
+          val arrays = parts.map(p => () => interp.makeArrayOfLength(site)(arrayAlloc(site),
+            if p.isEmpty then strings(Seq(Top)) else strings(normalized(p.map(StringPattern.exactly))), StringArrayType, Some(p.size)))
+          val all = if arrays.isEmpty then Seq() else Seq(() => alternatives(arrays))
+          alternatives(all ++ Option.when(parts.size < results.size)(() => throwClass(PatternSyntaxException)))
+        case None =>
+          mayThrow(interp.makeArrayOfLength(site)(arrayAlloc(site), strings(Seq(Top)), StringArrayType, None), PatternSyntaxException))
+
+  override def stringSplit(s: Value, regex: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(split(s, regex, None))
+
+  override def stringSplit(s: Value, regex: Value, limit: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(split(s, regex, Some(constantInt(limit))))
+
+  // toCharArray: a new array of the length of the string (allocated in the library)
+  override def stringToCharArray(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s): c =>
+      val chars = exactStrings(c).map(_.flatMap(_.toSeq).distinct)
+      val element = chars match
+        case Some(Seq(ch)) => Value.Int32(int32(ch.toInt))
+        case _ => topInt
+      interp.makeArrayOfLength(site)(arrayAlloc(site), element, ArrayType(CharType), decided(c)(_.exact.map(_.length))))
+
+  override def stringGetBytes(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onString(s)(_ => interp.makeArrayOfLength(site)(arrayAlloc(site), topInt, ArrayType(ByteType), None)))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // the strings of primitive values and boxes
+
+  override def primitiveToString(v: Value, t: BaseType)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(strings(primitiveString(v, t)))
+
+  // the value of a box: boxes of the models (Site.BoxedConstant, Site.Box) and boxes that the program allocates
+  // (`new Integer(i)`) have the field value
+  private def boxString(o: AbstractObject): Content =
+    directString(o).getOrElse(ReflectionLookup.unwrappedTypes.get(o.cls.thisType) match
+      case Some(bt) =>
+        val field = FieldIdent(o.cls.thisType, "value", bt)
+        primitiveString(o.fields.get(field).flatMap(a => store.read(a).toOption).getOrElse(Value.TopValue), bt)
+      case None => Seq(Top))
+
+  override def boxToString(box: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(box): b =>
+      val r = b.asRef
+      strings(normalized(r.objects.toSeq.flatMap(boxString) ++ Option.when(r.unknown || r.arrays.nonEmpty)(Top))))
+
+  override def unsignedToString(v: Value, t: BaseType, bits: Int)(using site: Site, fixed: Fixed): Option[Value] =
+    val radix = 1 << bits
+    Some(strings((t, v) match
+      case (IntegerType, Value.Int32(IntConst(i))) => Seq(StringPattern.exactly(java.lang.Integer.toUnsignedString(i, radix)))
+      case (LongType, Value.Int64(LongConst(l))) => Seq(StringPattern.exactly(java.lang.Long.toUnsignedString(l, radix)))
+      case _ => Seq(Top)))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.lang.Enum: the constructor initializes the fields name and ordinal of the constant (they are fields with heap
+  // cells, see AbstractInterpreter.Instance.keepsField), which are final: library methods without a model do not
+  // write them (writeLibraryFields). The name is never null.
+
+  private val EnumType = ClassType("java/lang/Enum")
+  private val EnumName = FieldIdent(EnumType, "name", ClassType.String)
+  private val EnumOrdinal = FieldIdent(EnumType, "ordinal", IntegerType)
+
+  // the fields that only modeled library methods write
+  def isModelInitialized(ident: FieldIdent): Boolean = ident == EnumName || ident == EnumOrdinal
+
+  override def enumInit(e: Value, name: Value, ordinal: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    e.asRef.objects.foreach: o =>
+      o.fields.get(EnumName).foreach(store.write(_, name))
+      o.fields.get(EnumOrdinal).foreach(store.write(_, ordinal))
+    Some(void)
+
+  // the value of a field of the enum constants, unknown for unknown objects and objects without the field
+  private def enumField(e: Value, ident: FieldIdent)(using Site): Value =
+    nonNull(e): x =>
+      val r = x.asRef
+      val alts = r.objects.toSeq.map(o => () => o.fields.get(ident).flatMap(a => store.read(a).toOption).getOrElse(topOf(ident.fieldType))) ++
+        Option.when(r.unknown || r.arrays.nonEmpty)(() => topOf(ident.fieldType))
+      if alts.isEmpty then topOf(ident.fieldType) else alternatives(alts)
+
+  // the name: the strings of the field (the default null of the field before the constructor ran is not a name, and
+  // values that are not strings are any string)
+  private def enumNameOf(e: Value)(using Site): Value =
+    val r = enumField(e, EnumName).asRef
+    val names = r.objects.filter(o => stringPattern(o).isDefined)
+    val other = r.unknown || r.arrays.nonEmpty || names.size < r.objects.size
+    val known = Option.when(names.nonEmpty)(() => Value.ReferenceValue(AbstractReference(names, Set(), false, false)))
+    val alts = known.toSeq ++ Option.when(other || names.isEmpty)(() => strings(Seq(Top)))
+    alternatives(alts)
+
+  override def enumName(e: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumNameOf(e))
+  override def enumToString(e: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumNameOf(e))
+  override def enumOrdinal(e: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumField(e, EnumOrdinal))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.io.PrintStream: printing has no effect on the program, except that print(Object) and println(Object) call
+  // toString of the object (String.valueOf), print(char[]) throws a NullPointerException for null, and printf and
+  // format call toString of the arguments and may throw an IllegalFormatException (a subclass of it). The calls of
+  // print methods on unknown objects (e.g., System.out, a static field of a library class) use the models too
+  // (AbstractInterpreter.Instance.summarizedLibraryMethod). Streams of classes of the program are not modeled.
+
+  private def onPrintStream(out: Value)(f: => Value): Option[Value] =
+    if out.asRef.objects.exists(isProgramObject) then None else Some(f)
+
+  private def printChars(out: Value, chars: Value)(using Site): Option[Value] = onPrintStream(out)(nonNull(chars)(_ => void))
+  private def printObject(out: Value, obj: Value)(using Site, Fixed): Option[Value] = onPrintStream(out) { valueOf(obj); void }
+
+  override def printStreamPrintBoolean(out: Value, b: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintChar(out: Value, c: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintInt(out: Value, i: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintLong(out: Value, l: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintFloat(out: Value, f: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintDouble(out: Value, d: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintChars(out: Value, chars: Value)(using site: Site, fixed: Fixed): Option[Value] = printChars(out, chars)
+  override def printStreamPrintString(out: Value, s: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintObject(out: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] = printObject(out, obj)
+  override def printStreamPrintln(out: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintlnBoolean(out: Value, b: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintlnChar(out: Value, c: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintlnInt(out: Value, i: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintlnLong(out: Value, l: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintlnFloat(out: Value, f: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintlnDouble(out: Value, d: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintlnChars(out: Value, chars: Value)(using site: Site, fixed: Fixed): Option[Value] = printChars(out, chars)
+  override def printStreamPrintlnString(out: Value, s: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamPrintlnObject(out: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] = printObject(out, obj)
+  override def printStreamWrite(out: Value, b: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+  override def printStreamFlush(out: Value)(using site: Site, fixed: Fixed): Option[Value] = onPrintStream(out)(void)
+
+  override def printStreamFormat(out: Value, format: Value, args: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onPrintStream(out):
+      nonNull(format): _ =>
+        args.asRef.arrays.foreach(a => store.read(a.elements).toOption.foreach(valueOf))
+        alternatives(Seq(() => Value.ReferenceValue(out.asRef.copy(maybeNull = false)), () => interp.throwUnknownException()))

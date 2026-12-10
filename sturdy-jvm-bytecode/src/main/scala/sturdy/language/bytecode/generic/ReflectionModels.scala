@@ -33,6 +33,12 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   def classForName(name: V, initialize: V, loader: V)(using Site, Fixed): Option[V] = None
   def classForName0(name: V, initialize: V, loader: V)(using Site, Fixed): Option[V] = None
   def classForName0(name: V, initialize: V, loader: V, caller: V)(using Site, Fixed): Option[V] = None
+  // the natives of the class loaders that find classes by their binary names (null if there is none): the class of
+  // the boot loader (ClassLoader.findBootstrapClass), and the class that a loader has loaded (findLoadedClass0)
+  def classLoaderFindBootstrapClass(name: V)(using Site, Fixed): Option[V] = None
+  def classLoaderFindLoadedClass0(loader: V, name: V)(using Site, Fixed): Option[V] = None
+  // the protection domain of a class (AccessController.getProtectionDomain, as Class.getProtectionDomain0)
+  def accessControllerGetProtectionDomain(cls: V)(using Site, Fixed): Option[V] = None
   def classGetPrimitiveClass(name: V)(using Site, Fixed): Option[V] = None
   def classDesiredAssertionStatus0(cls: V)(using Site, Fixed): Option[V] = None
   def classGetName(cls: V)(using Site, Fixed): Option[V] = None
@@ -192,6 +198,9 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
     op(s"$Class.forName(${Str}ZLjava/lang/ClassLoader;)$Cls")(a => classForName(a(0), a(1), a(2))),
     op(s"$Class.forName0(${Str}ZLjava/lang/ClassLoader;)$Cls")(a => classForName0(a(0), a(1), a(2))),
     op(s"$Class.forName0(${Str}ZLjava/lang/ClassLoader;$Cls)$Cls")(a => classForName0(a(0), a(1), a(2), a(3))),
+    op(s"java/lang/ClassLoader.findBootstrapClass($Str)$Cls")(a => classLoaderFindBootstrapClass(a(0))),
+    op(s"java/lang/ClassLoader.findLoadedClass0($Str)$Cls")(a => classLoaderFindLoadedClass0(a(0), a(1))),
+    op(s"java/security/AccessController.getProtectionDomain($Cls)Ljava/security/ProtectionDomain;")(a => accessControllerGetProtectionDomain(a(0))),
     op(s"$Class.getPrimitiveClass($Str)$Cls")(a => classGetPrimitiveClass(a(0))),
     op(s"$Class.desiredAssertionStatus0($Cls)Z")(a => classDesiredAssertionStatus0(a(0))),
     op(s"$Class.getName()$Str")(a => classGetName(a(0))),

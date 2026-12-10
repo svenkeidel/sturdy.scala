@@ -2148,4 +2148,102 @@ public class JDKModelTargets {
         Set<Item> items = new HashSet<>(List.of(new Item(4), new Item(2)));
         return java.util.Collections.min(items).value() * 10 + java.util.Collections.max(items).value();
     }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // strings computed by the methods of String, the strings of primitive values and boxes, enums, identity and printing
+
+    public static int stringTrim() {
+        String exact = ("  a" + zero + " ").trim();
+        String kept = ("x" + opaque("y") + "z").trim();
+        String cut = (" x" + opaque("y") + "z ").trim();
+        return (exact.equals("a0") ? 1 : 0) + (kept.startsWith("x") && kept.endsWith("z") ? 2 : 0) + (cut.equals("xyz") ? 4 : 0) +
+            ("".trim().isEmpty() ? 8 : 0);
+    }
+    public static int stringCaseConversion() {
+        String upper = ("Pre" + opaque("x")).toUpperCase();
+        return ("AbC".toLowerCase().equals("abc") ? 1 : 0) + ("aBc".toUpperCase().equals("ABC") ? 2 : 0) +
+            (upper.startsWith("PRE") ? 4 : 0) + (("İx" + zero).toLowerCase().length() > 2 ? 8 : 0);
+    }
+    public static int stringReplace() {
+        String chars = "a-b-" + opaque("c-");
+        int npe = 0;
+        try { "abc".replace(null, "x"); } catch (NullPointerException e) { npe = 8; }
+        return ("a-b".replace('-', '+').equals("a+b") ? 1 : 0) + (chars.replace('-', '+').startsWith("a+b+") ? 2 : 0) +
+            ("aXbX".replace("X", "yy").length() == 6 ? 4 : 0) + npe;
+    }
+    public static int stringCharAt() {
+        int oob = 0;
+        try { "abc".charAt(zero + 3); } catch (StringIndexOutOfBoundsException e) { oob = 100; }
+        try { opaque("").charAt(0); } catch (StringIndexOutOfBoundsException e) { oob += 1000; }
+        return "abc".charAt(1) - 'a' + ("pre" + opaque("q")).charAt(2) - 'e' + oob;
+    }
+    public static int stringIndexOf() {
+        String s = "ab" + opaque("bc");
+        return "hello".indexOf('l') + "hello".indexOf("lo") * 10 + s.indexOf('b') * 100 + (s.contains("ab") ? 1000 : 0) +
+            ("ABC".equalsIgnoreCase("abc") ? 10000 : 0) + ("x".equalsIgnoreCase(null) ? 100000 : 0) + (s.contains(new StringBuilder("cb")) ? 1000000 : 0);
+    }
+    public static int stringSplit() {
+        String[] parts = "a,b,,c".split(",");
+        String[] limited = "a,b,c".split(",", 2);
+        String[] unknown = (opaque("y,x") + ",z").split(",");
+        int invalid = 0;
+        try { "a(b".split("("); } catch (java.util.regex.PatternSyntaxException e) { invalid = 1000; }
+        return parts.length + limited.length * 10 + unknown.length * 100 + invalid + (parts[3].equals("c") ? 10000 : 0) +
+            (unknown[1].length() == 1 ? 100000 : 0);
+    }
+    public static int stringArrays() {
+        char[] chars = ("x" + opaque("yz")).toCharArray();
+        byte[] bytes = "ab".getBytes();
+        return "abc".toCharArray().length + chars[0] - 'x' + chars.length * 10 + bytes.length * 100 + bytes[1];
+    }
+    public static int primitiveStrings() {
+        Integer box = 7;
+        Object b = Boolean.TRUE;
+        return (Integer.toString(12).equals("12") ? 1 : 0) + (Long.toString(3L).equals("3") ? 2 : 0) + (Boolean.toString(true).equals("true") ? 4 : 0) +
+            (Character.toString('c').equals("c") ? 8 : 0) + (Double.toString(1.5).equals("1.5") ? 16 : 0) + (box.toString().equals("7") ? 32 : 0) +
+            (b.toString().equals("true") ? 64 : 0) + (Integer.toHexString(255).equals("ff") ? 128 : 0) + (Long.toBinaryString(5L).equals("101") ? 256 : 0) +
+            (Integer.toHexString(-1).length() == 8 ? 512 : 0) + (Integer.toOctalString(zero + 8).equals("10") ? 1024 : 0) +
+            (Short.toString((short) 4).equals("4") ? 2048 : 0) + (Float.toString(0.5f).equals("0.5") ? 4096 : 0);
+    }
+
+    enum Hue { RED, GREEN, BLUE }
+
+    enum Form {
+        CIRCLE, SQUARE;
+        @Override public String toString() { return "shape " + ordinal(); }
+    }
+
+    public static int enumNames() {
+        Hue c = Hue.values()[zero + 1];
+        int code;
+        switch (c) {
+            case RED: code = 1; break;
+            case GREEN: code = 2; break;
+            default: code = 3;
+        }
+        return (Hue.GREEN.name().equals("GREEN") ? 1 : 0) + (Hue.BLUE.toString().equals("BLUE") ? 2 : 0) + Hue.BLUE.ordinal() * 4 +
+            (c.equals(Hue.GREEN) ? 16 : 0) + (Form.SQUARE.toString().equals("shape 1") ? 32 : 0) + code * 100 +
+            (Hue.valueOf("RED") == Hue.RED ? 1000 : 0) + (c.name().length() == 5 ? 10000 : 0);
+    }
+    public static int objectEquals() {
+        Plain p = new Plain();
+        Object other = new Plain();
+        return (p.equals(p) ? 1 : 0) + (p.equals(other) ? 2 : 0) + (p.equals(null) ? 4 : 0);
+    }
+
+    static final class Counted {
+        static int calls = 0;
+        @Override public String toString() { calls++; return "counted"; }
+    }
+
+    public static int printStreams() {
+        Counted.calls = 0;
+        System.out.println(new Counted());
+        System.out.print((Object) new Counted());
+        System.out.println();
+        java.io.PrintStream out = System.out.printf("%s %d%n", new Counted(), 3);
+        int npe = 0;
+        try { System.out.println((char[]) null); } catch (NullPointerException e) { npe = 100; }
+        return Counted.calls + (out == System.out ? 10 : 0) + npe;
+    }
 }
