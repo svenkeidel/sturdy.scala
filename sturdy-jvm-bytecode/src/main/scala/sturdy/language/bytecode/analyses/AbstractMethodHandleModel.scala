@@ -1253,6 +1253,33 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
     else if setter then memberHandle(HandleKind.PutField(f), descriptor(Seq(refc, t), VoidType), false)
     else memberHandle(HandleKind.GetField(f), descriptor(Seq(refc), t), false)
 
+  // the constant handle of an ldc instruction: the handle of the member it refers to, as the corresponding lookup of the
+  // class of the instruction finds it (None if the member cannot be resolved)
+  def constantHandle(handle: org.opalj.br.MethodHandle)(using site: Site): Option[Value] =
+    val caller = site match
+      case Site.Instruction(m, _) => Some(m.classFile.thisType)
+      case _ => None
+    handle match
+      case h: FieldAccessMethodHandle =>
+        val setter = h.isInstanceOf[FieldWriteAccessMethodHandle]
+        findField(h.declaringClassType, h.name, h.fieldType).map(f => fieldHandle(f, h.declaringClassType, setter))
+      case NewInvokeSpecialMethodHandle(ct: ClassType, d) =>
+        project.classFile(ct).flatMap(_.findMethod("<init>", d)).map(m => methodHandle(m, HandleMode.Constructor, None))
+      case InvokeStaticMethodHandle(ct: ClassType, _, n, d) =>
+        resolveMethod(ct, n, d).filter(_.isStatic).map(m => methodHandle(m, HandleMode.Static, None))
+      case InvokeSpecialMethodHandle(ct: ClassType, _, n, d) =>
+        (resolveMethod(ct, n, d).filter(m => !m.isStatic && m.name != "<init>"), caller) match
+          case (Some(m), Some(c)) if m.isPrivate =>
+            Some(memberHandle(HandleKind.Invoke(m, HandleMode.Virtual), descriptor(c +: m.parameterTypes, m.returnType), m.isVarargs))
+          case (Some(m), Some(c)) =>
+            Some(memberHandle(HandleKind.Invoke(m, HandleMode.Special(c)), descriptor(c +: m.parameterTypes, m.returnType), m.isVarargs))
+          case _ => None
+      case h: MethodCallMethodHandle => h.receiverType match
+        case ct: ClassType => resolveMethod(ct, h.name, h.methodDescriptor).filter(m => !m.isStatic && m.name != "<init>")
+          .map(m => methodHandle(m, virtualMode(ct), Some(receiverType(ct, m, caller.map(c => (c, PRIVATE))))))
+        case _ => None
+      case null => None
+
   override def lookupFindGetter(lookup: Value, refc: Value, name: Value, tpe: Value, isStatic: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
     Some(findFieldHandle(lookup, refc, name, tpe, isStatic, setter = false))
   override def lookupFindSetter(lookup: Value, refc: Value, name: Value, tpe: Value, isStatic: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
