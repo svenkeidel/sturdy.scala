@@ -3,7 +3,7 @@ import sbt._
 import java.nio.charset.StandardCharsets
 import scala.sys.process._
 
-// Preparation of the JDKs that the Qualitas projects (sturdy-jvm-bytecode/src/test/resources/qualitas, QUALITAS.md)
+// Preparation of the JDKs that the Qualitas projects (sturdy-jvm-bytecode/src/test/resources/qualitas, QualitasCallGraphs.md)
 // are analyzed and compared with.
 //
 // The dynamic call graphs of the projects were recorded in the Docker image of JCG (https://github.com/svenkeidel/JCG),
