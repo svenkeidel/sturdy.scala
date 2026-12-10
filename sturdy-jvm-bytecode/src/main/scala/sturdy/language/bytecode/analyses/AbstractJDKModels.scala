@@ -1047,17 +1047,26 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // toString, equals and hashCode of collections, maps and entries call the methods of their contents (the elements,
   // or the keys and the values): the methods of the objects of the program are called (callBack), the contents that
-  // are collections, maps or entries of the model are visited recursively (each container once per call, the contents
-  // of a summary may contain the container itself). The results are unknown.
-  private val visiting = scala.collection.mutable.Set[AbstractObject]()
+  // are collections, maps or entries of the model are visited recursively. Each container is visited once per call of
+  // the outermost model (the contents of a summary may contain the container itself, and the containers that the
+  // contents of several containers share would otherwise be visited once per path); visiting it again would call the
+  // same methods with the same arguments. The results are unknown.
+  private val visited = scala.collection.mutable.Set[AbstractObject]()
+  private var visitDepth = 0
 
   private def visit(o: AbstractObject)(f: => Unit): Unit =
-    if !visiting.contains(o) then
-      visiting += o
-      try f finally visiting -= o
+    if !visited.contains(o) then
+      visited += o
+      visitDepth += 1
+      try f
+      finally
+        visitDepth -= 1
+        if visitDepth == 0 then visited.clear()
 
-  private def contents(o: AbstractObject)(using Site): Seq[Value] =
-    Seq(Slot.Elements, Slot.Values).flatMap(read(selfOf(o), _))
+  // the contents (elements, keys and values) of a container, joined
+  private def contents(o: AbstractObject)(using Site): Option[Value] = joined(Seq(Slot.Elements, Slot.Values).flatMap(read(selfOf(o), _)))
+
+  private def joined(vs: Seq[Value]): Option[Value] = vs.reduceOption((a, b) => alternatives(Seq(() => a, () => b)))
 
   private def containersOf(v: Value): Seq[AbstractObject] = v match
     case Value.ReferenceValue(r) => r.objects.toSeq.filter(isContainer)
@@ -1088,7 +1097,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     // and the comparator of sorted collections)
     read(selfOf(o), Slot.Elements).foreach(e => others.foreach(compareKey(_, e)))
     others.flatMap(c => read(selfOf(c), Slot.Elements)).foreach(compareKey(o, _))
-    val theirs = others.flatMap(contents) ++ Option.when(other.asRef.unknown)(unknownValue)
+    val theirs = joined(others.flatMap(contents) ++ Option.when(other.asRef.unknown)(unknownValue))
     for mine <- contents(o); t <- theirs do equalValues(mine, t)
   private def nothing(c: Value): Option[Value] = container(c)(_ => void)
 
