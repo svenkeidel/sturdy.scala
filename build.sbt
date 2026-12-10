@@ -37,7 +37,6 @@ lazy val root = (project in file("."))
   .aggregate(
     sturdy_core,
     sturdy_apron,
-    sturdy_apron_bench,
     sturdy_tip,
     sturdy_wasm,
     sturdy_tutorial,
@@ -90,19 +89,6 @@ lazy val sturdy_apron: Project = (project in file("sturdy-apron"))
     javaOptions += s"-Djava.library.path=${(ThisBuild / baseDirectory).value}",
     Compile / compile  := ((Compile / compile) dependsOn copyApronBinaries).value,
     assembly / assemblyJarName := "sturdy-apron.jar"
-  )
-
-lazy val sturdy_apron_bench: Project = (project in file("sturdy-apron-bench"))
-  .dependsOn(sturdy_apron % "compile->compile; test->test")
-  .enablePlugins(JmhPlugin)
-  .settings(
-    javaOptions += s"-Djava.library.path=${(ThisBuild / baseDirectory).value}",
-    Jmh / sourceDirectory := (Test / sourceDirectory).value,
-    Jmh / classDirectory := (Test / classDirectory).value,
-    Jmh / dependencyClasspath := (Test / dependencyClasspath).value,
-    // rewire tasks, so that 'bench/Jmh/run' automatically invokes 'bench/Jmh/compile' (otherwise a clean 'bench/Jmh/run' would fail)
-    Jmh / compile := (Jmh / compile).dependsOn(Test / compile).value,
-    Jmh / run := (Jmh / run).dependsOn(Jmh / compile).evaluated
   )
 
 lazy val sturdy_tip = (project in file("sturdy-tip"))
