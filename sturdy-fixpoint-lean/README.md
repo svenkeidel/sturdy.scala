@@ -220,7 +220,8 @@ Before the fixes below, `StackedFrames` was unsound; the counterexamples are in
   whenever something grew, `IteratesAtBottom`). In Scala, `Topmost` repeats the bottom call while
   `someComponentIsLooping`; at the bottom of the stack this is the propagated `looping` of the model, since `topmost`
   never iterates inner frames. `StackedFrames` marks its entries stable itself (the markers that `Topmost` calls are
-  empty), and has no restarts. The analysis of JVM bytecode uses `StackedFrames` with `Opts` 15.
+  empty), and has no restarts. (The analysis of JVM bytecode no longer offers `StackedFrames`: the former `Opts` 15 was removed, as it does not
+  finish the first round on javacc.)
 
 Differences to the Scala implementation: instances are identified by a counter instead of the stack height; the
 out-state of a recurrent call is not joined with the current out-state; `looping` is saved and restored per frame

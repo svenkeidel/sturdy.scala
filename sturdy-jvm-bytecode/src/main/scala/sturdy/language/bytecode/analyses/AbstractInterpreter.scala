@@ -704,13 +704,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           fix.filter[FixIn, FixOut](_.isInstanceOf[FixIn.Jump],
             // the outputs of non-recursive fixpoint nodes (join points and method entries) are cached: otherwise the
             // analysis recomputes the rest of a method each time it reaches a join point in the same state
-            { // with Opts.stackedFrames, the stack StackedFrames, which supports none of the options of StackedStates
-              if Opts.stackedFrames && (Opts.cacheAcrossRounds || Opts.restartFrames || Opts.joinLoops) then
-                throw IllegalArgumentException("STURDY_OPTS: 15 (StackedFrames) excludes 5, 8 and 10")
-              val stackConfig =
-                if Opts.stackedFrames then fix.StackConfig.StackedCfgNodes()
-                else StackedStates(storeNonrecursiveOutput = true,
-                  readTracker = if Opts.cacheAcrossRounds then readTracker else null)
+            { val stackConfig = StackedStates(storeNonrecursiveOutput = true,
+                readTracker = if Opts.cacheAcrossRounds then readTracker else null)
               val combinator: fix.Combinator[FixIn, FixOut] & fix.iter.StackOptions[FixIn] =
                 if Opts.topmost then fix.iter.topmost[FixIn, FixOut, Unit](stackConfig)
                 else fix.iter.innermost[FixIn, FixOut, Unit](stackConfig)

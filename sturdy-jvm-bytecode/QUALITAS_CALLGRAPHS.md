@@ -758,9 +758,10 @@ proguard (1,800 s limit; every run is still in round 1):
 
 ### `StackedFrames` with `innermost` and `topmost`
 
-`Opts` 15 makes the analysis use the stack `StackedFrames` (`StackConfig.StackedCfgNodes`) instead of `StackedStates`.
-It works with `innermost`, or with `topmost` when 14 is also set. `StackedFrames` keeps one in-cache and one
+The former switch 15 (removed after these measurements) made the analysis use the stack `StackedFrames`
+(`StackConfig.StackedCfgNodes`) instead of `StackedStates`, with `innermost`, or with `topmost` when 14 was also set. `StackedFrames` keeps one in-cache and one
 out-cache entry per fixpoint node, shared by all calls of the node, and supports none of the switches 5, 8 and 10.
+As it does not finish the first round on javacc, the switch was removed.
 Soundness: `Frames.innermost_sound` and `Frames.topmost_sound` in sturdy-fixpoint-lean.
 
 javacc, 1,800 s limit, two runs at a time, precision and recall computed with JCG
