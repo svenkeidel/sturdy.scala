@@ -968,7 +968,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       else if mth.isNative || project.isLibraryType(mth.classFile.thisType) then
         // a library method without a model may add anything to the collections that it gets, and write the fields
         // that library classes declare in the objects of the program
-        args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
+        if !LibraryResults.keepsArguments(mth.classFile.thisType) then
+          args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
         models.writeLibraryFields(args)
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
           case None =>

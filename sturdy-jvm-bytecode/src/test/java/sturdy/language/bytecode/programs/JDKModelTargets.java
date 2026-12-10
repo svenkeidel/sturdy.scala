@@ -2246,4 +2246,84 @@ public class JDKModelTargets {
         try { System.out.println((char[]) null); } catch (NullPointerException e) { npe = 100; }
         return Counted.calls + (out == System.out ? 10 : 0) + npe;
     }
+
+    static final class Eq {
+        static int equalsCalls = 0, hashCalls = 0;
+        final int v;
+        Eq(int v) { this.v = v; }
+        @Override public boolean equals(Object o) { equalsCalls++; return o instanceof Eq && ((Eq) o).v == v; }
+        @Override public int hashCode() { hashCalls++; return v; }
+        int value() { return v; }
+    }
+
+    // toString of collections, maps and entries calls toString of the contents, which stay known
+    public static int collectionStrings() {
+        Counted.calls = 0;
+        java.util.List<Counted> list = new java.util.ArrayList<>();
+        list.add(new Counted());
+        java.util.Map<String, Counted> map = new java.util.HashMap<>();
+        map.put("k", new Counted());
+        java.util.List<java.util.List<Counted>> nested = new java.util.ArrayList<>();
+        nested.add(list);
+        String s = list.toString() + map.toString() + nested + map.entrySet().iterator().next();
+        return Counted.calls * 100 + s.length() + (list.get(0).toString().equals("counted") ? 1000 : 0) +
+            (map.get("k").toString().length() == 7 ? 10000 : 0);
+    }
+
+    // equals and hashCode of collections, maps and entries call equals and hashCode of the contents
+    public static int collectionEquality() {
+        Eq.equalsCalls = 0;
+        Eq.hashCalls = 0;
+        java.util.List<Eq> a = new java.util.ArrayList<>(java.util.List.of(new Eq(1), new Eq(2)));
+        java.util.List<Eq> b = new java.util.LinkedList<>();
+        b.add(new Eq(1));
+        b.add(new Eq(2));
+        java.util.Set<Eq> s1 = new java.util.HashSet<>(a);
+        java.util.Set<Eq> s2 = new java.util.HashSet<>(b);
+        java.util.Map<Eq, Eq> m1 = new java.util.HashMap<>();
+        m1.put(new Eq(3), new Eq(4));
+        java.util.Map<Eq, Eq> m2 = new java.util.TreeMap<>((x, y) -> x.v - y.v);
+        m2.put(new Eq(3), new Eq(4));
+        java.util.List<java.util.List<Eq>> n1 = new java.util.ArrayList<>();
+        n1.add(a);
+        java.util.List<java.util.List<Eq>> n2 = new java.util.ArrayList<>();
+        n2.add(b);
+        int r = (a.equals(b) ? 1 : 0) + (s1.equals(s2) ? 2 : 0) + (m1.equals(m2) ? 4 : 0) + (n1.equals(n2) ? 8 : 0) +
+            (a.equals(null) ? 16 : 0) + (a.hashCode() == b.hashCode() ? 32 : 0) + (m1.hashCode() == m2.hashCode() ? 64 : 0);
+        java.util.Map.Entry<Eq, Eq> e = m1.entrySet().iterator().next();
+        r += (e.equals(m2.entrySet().iterator().next()) ? 128 : 0) + (e.hashCode() != 0 ? 256 : 0);
+        return r + (Eq.equalsCalls > 0 ? 1000 : 0) + (Eq.hashCalls > 0 ? 2000 : 0) + a.get(1).value() * 10000 + b.get(0).value() * 100000;
+    }
+
+    // EnumMap: the constructors and put with the type of the keys
+    public static int enumMaps() {
+        java.util.EnumMap<Hue, Eq> map = new java.util.EnumMap<>(Hue.class);
+        map.put(Hue.RED, new Eq(5));
+        java.util.Map<Hue, Eq> view = map;
+        view.put(Hue.GREEN, new Eq(6));
+        java.util.EnumMap<Hue, Eq> copy = new java.util.EnumMap<>(map);
+        int npe = 0;
+        try { new java.util.EnumMap<Hue, Eq>((Class<Hue>) null); } catch (NullPointerException ex) { npe = 1000; }
+        return map.get(Hue.RED).value() + copy.get(Hue.GREEN).value() * 10 + copy.size() * 100 + npe;
+    }
+
+    enum Planet {
+        MERCURY { int moons() { return 0; } }, EARTH { int moons() { return 1; } }, MARS { int moons() { return 2; } };
+        abstract int moons();
+    }
+
+    // EnumSet: the factories, whose elements are the constants of the enum
+    public static int enumSets() {
+        int r = 0;
+        for (Planet p : java.util.EnumSet.allOf(Planet.class)) r += p.moons();
+        java.util.EnumSet<Planet> none = java.util.EnumSet.noneOf(Planet.class);
+        none.add(Planet.MARS);
+        for (Planet p : none) r += p.moons() * 10;
+        for (Planet p : java.util.EnumSet.of(Planet.EARTH, Planet.MARS)) r += p.moons() * 100;
+        for (Planet p : java.util.EnumSet.range(Planet.MERCURY, Planet.EARTH)) r += p.moons() * 1000;
+        for (Planet p : java.util.EnumSet.copyOf(java.util.List.of(Planet.MARS))) r += p.moons() * 10000;
+        int npe = 0;
+        try { java.util.EnumSet.of((Planet) null); } catch (NullPointerException e) { npe = 100000; }
+        return r + npe;
+    }
 }

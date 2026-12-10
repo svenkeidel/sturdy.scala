@@ -1044,6 +1044,52 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private def cloned(c: Value)(using Site): Option[Value] = onContainer(c)(o => Option.when(!isView(o))(cloneObject(o)))
 
   private def unknownInt(c: Value): Option[Value] = container(c)(_ => topInt)
+
+  // toString, equals and hashCode of collections, maps and entries call the methods of their contents (the elements,
+  // or the keys and the values): the methods of the objects of the program are called (callBack), the contents that
+  // are collections, maps or entries of the model are visited recursively (each container once per call, the contents
+  // of a summary may contain the container itself). The results are unknown.
+  private val visiting = scala.collection.mutable.Set[AbstractObject]()
+
+  private def visit(o: AbstractObject)(f: => Unit): Unit =
+    if !visiting.contains(o) then
+      visiting += o
+      try f finally visiting -= o
+
+  private def contents(o: AbstractObject)(using Site): Seq[Value] =
+    Seq(Slot.Elements, Slot.Values).flatMap(read(selfOf(o), _))
+
+  private def containersOf(v: Value): Seq[AbstractObject] = v match
+    case Value.ReferenceValue(r) => r.objects.toSeq.filter(isContainer)
+    case _ => Seq()
+
+  private def stringOfContents(o: AbstractObject)(using Site, Fixed): Value =
+    visit(o)(contents(o).foreach(valueOf))
+    interp.computedString(StringPattern.Top)
+
+  private def hashOf(v: Value)(using Site, Fixed): Unit =
+    callBack(v, ClassType.Object, "hashCode", "()I", Seq())
+    containersOf(v).foreach(hashContents)
+
+  private def hashContents(o: AbstractObject)(using Site, Fixed): Unit = visit(o)(contents(o).foreach(hashOf))
+
+  // the library compares in both directions (e.g., AbstractList.equals calls equals of its elements, AbstractSet.equals
+  // calls contains of the other set) and hashes the elements of hash-based collections
+  private def equalValues(a: Value, b: Value)(using Site, Fixed): Unit =
+    callBack(a, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(b))
+    callBack(b, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(a))
+    hashOf(a)
+    hashOf(b)
+    containersOf(a).foreach(o => equalContents(o, b))
+
+  private def equalContents(o: AbstractObject, other: Value)(using Site, Fixed): Unit = visit(o):
+    val others = containersOf(other)
+    // each collection looks up the elements (keys) of the other one (contains, get: hashCode and equals, or compareTo
+    // and the comparator of sorted collections)
+    read(selfOf(o), Slot.Elements).foreach(e => others.foreach(compareKey(_, e)))
+    others.flatMap(c => read(selfOf(c), Slot.Elements)).foreach(compareKey(o, _))
+    val theirs = others.flatMap(contents) ++ Option.when(other.asRef.unknown)(unknownValue)
+    for mine <- contents(o); t <- theirs do equalValues(mine, t)
   private def nothing(c: Value): Option[Value] = container(c)(_ => void)
 
   override def collectionAdd(c: Value, e: Value)(using site: Site, fixed: Fixed): Option[Value] = adds(c, e, topInt)
@@ -1134,7 +1180,13 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   override def collectionClone(c: Value)(using site: Site, fixed: Fixed): Option[Value] = cloned(c)
   override def collectionSize(c: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(c)
-  override def collectionHashCode(c: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(c)
+  override def collectionHashCode(c: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    hashContents(o)
+    topInt
+  override def collectionToString(c: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c)(stringOfContents)
+  override def collectionEquals(c: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    equalContents(o, other)
+    topInt
   override def collectionIsEmpty(c: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(c)
   override def vectorCapacity(vector: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(vector)
   override def stackEmpty(stack: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(stack)
@@ -1223,7 +1275,33 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def navigableMapDescendingMap(map: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(map, ViewKind.Map, NavigableMapType)
   override def mapClone(map: Value)(using site: Site, fixed: Fixed): Option[Value] = cloned(map)
   override def mapSize(map: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(map)
-  override def mapHashCode(map: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(map)
+  override def mapHashCode(map: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map): o =>
+    hashContents(o)
+    topInt
+  override def mapToString(map: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map)(stringOfContents)
+  override def mapEquals(map: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = container(map): o =>
+    equalContents(o, other)
+    topInt
+  // the constructor gets the constants of the enum (its static method values), and throws a NullPointerException for
+  // classes that are not enums
+  override def enumMapInit(map: Value, keyType: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    container(map)(_ => nonNull(keyType): k =>
+      val r = k.asRef
+      val enums = r.objects.toSeq.map(o => classObjectType(o).flatMap:
+        case ct: ClassType => project.classFile(ct).filter(_.isEnumDeclaration)
+          .flatMap(_.findMethod("values", MethodDescriptor(s"()[L${ct.fqn};")))
+        case _ => None)
+      enums.flatten.filterNot(m => project.isLibraryType(m.classFile.thisType)).foreach: m =>
+        interp.ensureInitialization(m)(m.classFile.thisType)
+        interp.invoke(m, Seq())
+      if r.unknown || r.arrays.nonEmpty || enums.exists(_.isEmpty) then mayThrow(void, ClassType.NullPointerException) else void)
+  override def entryToString(entry: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry)(stringOfContents)
+  override def entryEquals(entry: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry): o =>
+    equalContents(o, other)
+    topInt
+  override def entryHashCode(entry: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry): o =>
+    hashContents(o)
+    topInt
   override def mapIsEmpty(map: Value)(using site: Site, fixed: Fixed): Option[Value] = unknownInt(map)
   override def mapClear(map: Value)(using site: Site, fixed: Fixed): Option[Value] = nothing(map)
 
@@ -1519,6 +1597,81 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       values(s).foreach(v => write(c, Slot.Values, Value.ReferenceValue(v.asRef.copy(maybeNull = false))))
       alternatives(Seq(() => c) ++ Option.when(elements.isDefined)(() => throwClass(ClassType.NullPointerException)) ++
         Option.when(hashed && elements.isDefined)(() => throwClass(IllegalArgumentException)))
+
+  // the factories of other libraries (Guava): a collection or map of the class allocated at the call site, with the
+  // elements of the source (an array, a collection, map, view or iterator of the model). For a source that may be an
+  // object of the program (whose iterator the factory calls back) there is no model.
+  private def newContainer(cls: ClassType, source: Option[Value], slots: Seq[Slot])(using site: Site, fixed: Fixed): Option[Value] =
+    if source.exists(_.asRef.objects.exists(isProgramObject)) then None
+    else
+      val c = interp.createObject(cls)
+      Some(source match
+        case None => c
+        case Some(src) => nonNull(src): s =>
+          val self = c.asRef.objects.head
+          slots.foreach(slot => read(s, slot).foreach: e =>
+            if slot == Slot.Elements && (isSorted(self) || isHashed(self)) then compareKey(self, e)
+            write(c, slot, e))
+          c)
+
+  override def newCollection(cls: ClassType, source: Option[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    newContainer(cls, source, Seq(Slot.Elements))
+  override def newMap(cls: ClassType, source: Option[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    newContainer(cls, source, Seq(Slot.Elements, Slot.Values))
+
+  // EnumSet: a set of the model (allocated at the call site, Site.LibraryView(Owned), mutable) whose elements are the
+  // given constants, or the constants of the enum (the elements of the array that its static method values returns,
+  // unknown for enums of the library and unknown classes). EnumSet does not call methods of its elements.
+  // (the concrete class of the JDK for enums with at most 64 constants: the methods of EnumSet are abstract)
+  private val EnumSetType = ClassType("java/util/RegularEnumSet")
+
+  private def enumSet(elements: Seq[Value])(using Site): Value =
+    val c = owned(EnumSetType)
+    elements.foreach(write(c, Slot.Elements, _))
+    c
+
+  // the constants of the enums that the class objects represent, and whether the class may be no enum
+  private def enumConstants(cls: Value)(using site: Site, fixed: Fixed): (Seq[Value], Boolean) =
+    val r = cls.asRef
+    val perObject = r.objects.toSeq.map(o => classObjectType(o) match
+      case Some(ct: ClassType) => project.classFile(ct) match
+        case Some(cf) if cf.isEnumDeclaration && !project.isLibraryType(ct) =>
+          cf.findMethod("values", MethodDescriptor(s"()[L${ct.fqn};")) match
+            case Some(m) =>
+              interp.ensureInitialization(m)(ct)
+              (read(interp.invoke(m, Seq()), Slot.Elements).toSeq, false)
+            case None => (Seq(unknownValue), true)
+        case Some(cf) if cf.isEnumDeclaration => (Seq(unknownValue), false)
+        case _ => (Seq(), true)
+      case _ => (Seq(unknownValue), true))
+    (perObject.flatMap(_._1) ++ Option.when(r.unknown || r.arrays.nonEmpty)(unknownValue),
+      perObject.exists(_._2) || r.unknown || r.arrays.nonEmpty)
+
+  private def enumSetOfType(elementType: Value, all: Boolean)(using Site, Fixed): Value =
+    nonNull(elementType): t =>
+      val (constants, mayNotBeEnum) = enumConstants(t)
+      mayThrow(enumSet(if all then constants else Seq()), (if mayNotBeEnum then Seq(ClassType.ClassCastException) else Seq())*)
+
+  override def enumSetAllOf(elementType: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumSetOfType(elementType, all = true))
+  override def enumSetNoneOf(elementType: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumSetOfType(elementType, all = false))
+  override def enumSetOf(elements: Seq[Value], rest: Option[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val restElements = rest.flatMap(a => read(a, Slot.Elements)).toSeq
+    val nonNullElements = (elements ++ restElements).map(e => Value.ReferenceValue(e.asRef.copy(maybeNull = false)))
+    val mayBeNull = elements.exists(_.asRef.mayBeNull) || restElements.exists(_.asRef.mayBeNull) || rest.exists(_.asRef.mayBeNull)
+    Some(if mayBeNull then mayThrow(enumSet(nonNullElements), ClassType.NullPointerException) else enumSet(nonNullElements))
+  // the constants between from and to: the constants of the enum of from (which may be a subclass of the enum, for
+  // constants with a body)
+  override def enumSetRange(from: Value, to: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(from)(f => nonNull(to): t =>
+      val enums = f.asRef.objects.toSeq.flatMap(o => Iterator.iterate(Option(o.cls))(_.flatMap(_.superclassType).flatMap(project.classFile))
+        .takeWhile(_.isDefined).flatten.find(_.superclassType.contains(ClassType("java/lang/Enum"))))
+      val constants = enums.distinct.flatMap(cf => enumConstants(interp.classObject(cf.thisType))._1) ++
+        Option.when(f.asRef.unknown || enums.size < f.asRef.objects.size)(unknownValue)
+      mayThrow(enumSet(constants :+ f :+ t), IllegalArgumentException, ClassType.ClassCastException)))
+  // the elements of the collection: an IllegalArgumentException for an empty collection that is no EnumSet
+  override def enumSetCopyOf(c: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(c)(s => mayThrow(enumSet(read(s, Slot.Elements).toSeq.map(e => Value.ReferenceValue(e.asRef.copy(maybeNull = false)))),
+      IllegalArgumentException, ClassType.NullPointerException, ClassType.ClassCastException)))
 
   override def listOf(elements: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] = Some(immutable(ListType, elements, hashed = false))
   override def setOf(elements: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] = Some(immutable(SetType, elements, hashed = true))

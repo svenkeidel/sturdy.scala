@@ -87,7 +87,8 @@ class JDKModelsTest extends AnyFunSuite:
     // the analysis models methods of java.lang.invoke whose bytecode the concrete interpreter executes
     val analysisMethodHandles = sturdy.language.bytecode.analyses.AbstractMethodHandleModel(RecordingAnalysis(project, globalHeap = false), null, null)
     for (name, i) <- interfaces :+ ("AbstractMethodHandleModel" -> analysisMethodHandles) do
-      val missing = i.modeledMethods.filterNot(k => exists(k) || versionSpecific.contains(k))
+      // the models of the collection factories of Guava (not on the class path of the tests)
+      val missing = i.modeledMethods.filterNot(k => exists(k) || versionSpecific.contains(k) || k.startsWith("com/google/common/collect/"))
       assert(missing.isEmpty, s"$name has operations for methods that are not in the JDK: ${missing.toSeq.sorted.mkString(", ")}")
 
   for m <- targets do

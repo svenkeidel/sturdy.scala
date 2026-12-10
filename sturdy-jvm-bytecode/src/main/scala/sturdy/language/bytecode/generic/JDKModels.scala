@@ -318,6 +318,16 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   // the factories of the immutable collections and maps (List.of, Set.of, Map.of, Map.ofEntries, Map.entry, copyOf):
   // the elements are the arguments, or the elements of the array of the varargs overload
   def listOf(elements: Seq[V])(using Site, Fixed): Option[V] = None
+  // the factories of collections of java.util of other libraries (Guava's Lists, Sets and Maps): a new collection
+  // or map of the class with the elements of the source (an array, iterable or iterator), or the entries of the map
+  def newCollection(cls: ClassType, source: Option[V])(using Site, Fixed): Option[V] = None
+  def newMap(cls: ClassType, source: Option[V])(using Site, Fixed): Option[V] = None
+  // the factories of EnumSet
+  def enumSetAllOf(elementType: V)(using Site, Fixed): Option[V] = None
+  def enumSetNoneOf(elementType: V)(using Site, Fixed): Option[V] = None
+  def enumSetOf(elements: Seq[V], rest: Option[V])(using Site, Fixed): Option[V] = None
+  def enumSetRange(from: V, to: V)(using Site, Fixed): Option[V] = None
+  def enumSetCopyOf(c: V)(using Site, Fixed): Option[V] = None
   def listOfArray(elements: V)(using Site, Fixed): Option[V] = None
   def listCopyOf(c: V)(using Site, Fixed): Option[V] = None
   def setOf(elements: Seq[V])(using Site, Fixed): Option[V] = None
@@ -360,6 +370,9 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def collectionSize(c: V)(using Site, Fixed): Option[V] = None
   def collectionIsEmpty(c: V)(using Site, Fixed): Option[V] = None
   def collectionHashCode(c: V)(using Site, Fixed): Option[V] = None
+  // toString and equals of AbstractCollection, AbstractList, AbstractSet and the collections that override them
+  def collectionToString(c: V)(using Site, Fixed): Option[V] = None
+  def collectionEquals(c: V, o: V)(using Site, Fixed): Option[V] = None
   def collectionClear(c: V)(using Site, Fixed): Option[V] = None
   // the methods that call functions of the program on the elements: Collection.removeIf, Iterable.forEach (also of
   // Iterable.forEach above), List.replaceAll, List.sort, Collection.toArray(IntFunction)
@@ -449,6 +462,10 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def mapSize(map: V)(using Site, Fixed): Option[V] = None
   def mapIsEmpty(map: V)(using Site, Fixed): Option[V] = None
   def mapHashCode(map: V)(using Site, Fixed): Option[V] = None
+  def mapToString(map: V)(using Site, Fixed): Option[V] = None
+  def mapEquals(map: V, o: V)(using Site, Fixed): Option[V] = None
+  // the constructor of EnumMap with the class of the keys
+  def enumMapInit(map: V, keyType: V)(using Site, Fixed): Option[V] = None
   def mapClear(map: V)(using Site, Fixed): Option[V] = None
   def mapReplace(map: V, key: V, value: V)(using Site, Fixed): Option[V] = None
   def mapReplace(map: V, key: V, oldValue: V, newValue: V)(using Site, Fixed): Option[V] = None
@@ -503,6 +520,9 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def enumerationNextElement(e: V)(using Site, Fixed): Option[V] = None
   def entryGetKey(entry: V)(using Site, Fixed): Option[V] = None
   def entryGetValue(entry: V)(using Site, Fixed): Option[V] = None
+  def entryToString(entry: V)(using Site, Fixed): Option[V] = None
+  def entryEquals(entry: V, o: V)(using Site, Fixed): Option[V] = None
+  def entryHashCode(entry: V)(using Site, Fixed): Option[V] = None
   def entrySetValue(entry: V, value: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
@@ -820,6 +840,12 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/util/Collections.max($Coll)$Obj")(a => collectionsMax(a(0))),
     op(s"java/util/Collections.min($Coll)$Obj")(a => collectionsMin(a(0))),
     op(s"java/util/List.of([$Obj)Ljava/util/List;")(a => listOfArray(a(0))),
+    op(s"java/util/EnumSet.allOf(Ljava/lang/Class;)Ljava/util/EnumSet;")(a => enumSetAllOf(a(0))),
+    op(s"java/util/EnumSet.noneOf(Ljava/lang/Class;)Ljava/util/EnumSet;")(a => enumSetNoneOf(a(0))),
+    op(s"java/util/EnumSet.of(Ljava/lang/Enum;[Ljava/lang/Enum;)Ljava/util/EnumSet;")(a => enumSetOf(Seq(a(0)), Some(a(1)))),
+    op(s"java/util/EnumSet.range(Ljava/lang/Enum;Ljava/lang/Enum;)Ljava/util/EnumSet;")(a => enumSetRange(a(0), a(1))),
+    op(s"java/util/EnumSet.copyOf($Coll)Ljava/util/EnumSet;")(a => enumSetCopyOf(a(0))),
+    op(s"java/util/EnumSet.copyOf(Ljava/util/EnumSet;)Ljava/util/EnumSet;")(a => enumSetCopyOf(a(0))),
     op(s"java/util/List.copyOf($Coll)Ljava/util/List;")(a => listCopyOf(a(0))),
     op(s"java/util/Set.of([$Obj)Ljava/util/Set;")(a => setOfArray(a(0))),
     op(s"java/util/Set.copyOf($Coll)Ljava/util/Set;")(a => setCopyOf(a(0))),
@@ -867,6 +893,8 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"javax/xml/xpath/XPathFactory.newInstance($Str${Str}Ljava/lang/ClassLoader;)Ljavax/xml/xpath/XPathFactory;")(a => xPathFactoryNewInstance(a(0), a(1), a(2))),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader()Lorg/xml/sax/XMLReader;")(_ => xmlReaderFactoryCreateXMLReader()),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader($Str)Lorg/xml/sax/XMLReader;")(a => xmlReaderFactoryCreateXMLReader(a(0))),
+  ) ++ guavaFactories ++ (1 to 5).map(n =>
+    op(s"java/util/EnumSet.of(${"Ljava/lang/Enum;" * n})Ljava/util/EnumSet;")(a => enumSetOf(a.take(n), None))
   ) ++ (0 to 10).flatMap(n => Seq(
     op(s"java/util/List.of(${Obj * n})Ljava/util/List;")(a => listOf(a.take(n))),
     op(s"java/util/Set.of(${Obj * n})Ljava/util/Set;")(a => setOf(a.take(n))),
@@ -936,7 +964,10 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     Family(Seq(ClassType("java/util/Map$Entry")), Map(
       op("getKey", s"()$Obj")(a => entryGetKey(a(0))),
       op("getValue", s"()$Obj")(a => entryGetValue(a(0))),
-      op("setValue", s"($Obj)$Obj")(a => entrySetValue(a(0), a(1))))),
+      op("setValue", s"($Obj)$Obj")(a => entrySetValue(a(0), a(1))),
+      op("toString", s"()$Str")(a => entryToString(a(0))),
+      op("equals", s"($Obj)Z")(a => entryEquals(a(0), a(1))),
+      op("hashCode", "()I")(a => entryHashCode(a(0))))),
     Family(Seq(ClassType("java/util/Iterator"), ClassType("java/util/Enumeration")), Map(
       op("hasNext", "()Z")(a => iteratorHasNext(a(0))),
       op("next", s"()$Obj")(a => iteratorNext(a(0))),
@@ -968,6 +999,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("size", "()I")(a => mapSize(a(0))),
       op("isEmpty", "()Z")(a => mapIsEmpty(a(0))),
       op("hashCode", "()I")(a => mapHashCode(a(0))),
+      op("toString", s"()$Str")(a => mapToString(a(0))),
+      op("equals", s"($Obj)Z")(a => mapEquals(a(0), a(1))),
+      op("<init>", "(Ljava/lang/Class;)V")(a => enumMapInit(a(0), a(1))),
+      op("<init>", "(Ljava/util/EnumMap;)V")(a => containerInitFromMap(a(0), a(1))),
+      op("put", s"(Ljava/lang/Enum;$Obj)$Obj")(a => mapPut(a(0), a(1), a(2))),
       op("clear", "()V")(a => mapClear(a(0))),
       op("clone", s"()$Obj")(a => mapClone(a(0))),
       op("replace", s"($Obj$Obj)$Obj")(a => mapReplace(a(0), a(1), a(2))),
@@ -1013,6 +1049,8 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("size", "()I")(a => collectionSize(a(0))),
       op("isEmpty", "()Z")(a => collectionIsEmpty(a(0))),
       op("hashCode", "()I")(a => collectionHashCode(a(0))),
+      op("toString", s"()$Str")(a => collectionToString(a(0))),
+      op("equals", s"($Obj)Z")(a => collectionEquals(a(0), a(1))),
       op("clear", "()V")(a => collectionClear(a(0))),
       op("clone", s"()$Obj")(a => collectionClone(a(0))),
       op("forEach", "(Ljava/util/function/Consumer;)V")(a => iterableForEach(a(0), a(1))),
@@ -1074,6 +1112,30 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("elements", "()Ljava/util/Enumeration;")(a => vectorElements(a(0))),
       op("capacity", "()I")(a => vectorCapacity(a(0))))),
   )
+
+  // the factories of Guava (com.google.common.collect) that return collections and maps of java.util
+  private lazy val guavaFactories: Seq[(String, Op)] =
+    val G = "com/google/common/collect"
+    val Iter = "Ljava/lang/Iterable;"
+    val Itor = "Ljava/util/Iterator;"
+    def coll(owner: String, name: String, cls: String, sources: Seq[String]): Seq[(String, Op)] =
+      op(s"$G/$owner.$name()L$cls;")(_ => newCollection(ClassType(cls), None)) +:
+        sources.map(src => op(s"$G/$owner.$name($src)L$cls;")(a => newCollection(ClassType(cls), Some(a(0)))))
+    def map(name: String, cls: String, withSource: Boolean): Seq[(String, Op)] =
+      op(s"$G/Maps.$name()L$cls;")(_ => newMap(ClassType(cls), None)) +:
+        Option.when(withSource)(op(s"$G/Maps.$name(Ljava/util/Map;)L$cls;")(a => newMap(ClassType(cls), Some(a(0))))).toSeq
+    coll("Lists", "newArrayList", "java/util/ArrayList", Seq(s"[$Obj", Iter, Itor)) ++
+      coll("Lists", "newLinkedList", "java/util/LinkedList", Seq(Iter)) ++
+      coll("Sets", "newHashSet", "java/util/HashSet", Seq(s"[$Obj", Iter, Itor)) ++
+      coll("Sets", "newLinkedHashSet", "java/util/LinkedHashSet", Seq(Iter)) ++
+      Seq(op(s"$G/Lists.newArrayListWithCapacity(I)Ljava/util/ArrayList;")(_ => newCollection(ClassType("java/util/ArrayList"), None)),
+        op(s"$G/Lists.newArrayListWithExpectedSize(I)Ljava/util/ArrayList;")(_ => newCollection(ClassType("java/util/ArrayList"), None)),
+        op(s"$G/Sets.newHashSetWithExpectedSize(I)Ljava/util/HashSet;")(_ => newCollection(ClassType("java/util/HashSet"), None)),
+        op(s"$G/Sets.newLinkedHashSetWithExpectedSize(I)Ljava/util/LinkedHashSet;")(_ => newCollection(ClassType("java/util/LinkedHashSet"), None)),
+        op(s"$G/Maps.newHashMapWithExpectedSize(I)Ljava/util/HashMap;")(_ => newMap(ClassType("java/util/HashMap"), None)),
+        op(s"$G/Maps.newLinkedHashMapWithExpectedSize(I)Ljava/util/LinkedHashMap;")(_ => newMap(ClassType("java/util/LinkedHashMap"), None))) ++
+      map("newHashMap", "java/util/HashMap", true) ++ map("newLinkedHashMap", "java/util/LinkedHashMap", true) ++
+      map("newTreeMap", "java/util/TreeMap", false) ++ map("newIdentityHashMap", "java/util/IdentityHashMap", false)
 
   // the methods of java.util.Stack (it has no subclasses in the JDK), which override the methods of Deque with the
   // same names

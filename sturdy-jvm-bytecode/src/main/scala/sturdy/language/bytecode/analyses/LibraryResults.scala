@@ -63,3 +63,13 @@ object LibraryResults:
       case None => methods.get(cls.fqn).exists(_.contains(name)) ||
         // Objects.toString(Object) returns "null" for null (toString(Object, String) returns the default)
         (cls.fqn == "java/util/Objects" && name == "toString" && descriptor.parametersCount == 1))
+
+  // the classes of immutable values whose methods do not change the collections, maps and string builders that they
+  // get (they only read them, e.g., String.join, String.contentEquals, Integer.equals): a call of one of their methods
+  // without a model does not make the contents of its arguments unknown (AbstractJDKModels.makeUnknown)
+  private val keepsArgumentClasses: Set[String] = Set(
+    "java/lang/String", "java/lang/Integer", "java/lang/Long", "java/lang/Short", "java/lang/Byte", "java/lang/Double",
+    "java/lang/Float", "java/lang/Boolean", "java/lang/Character", "java/math/BigInteger", "java/math/BigDecimal",
+    "java/util/UUID")
+
+  def keepsArguments(cls: ClassType): Boolean = keepsArgumentClasses.contains(cls.fqn)
