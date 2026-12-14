@@ -146,6 +146,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
 
   // records the reads of the global state of the computations (Opts.cacheAcrossRounds), or null
   var readTracker: ReadTracker = null
+  private def redundancy: RedundancyTracker = if (readTracker == null) null else readTracker.redundancy
 
   // With Opts.restartFrames (sturdy-fixpoint-lean, Iteration.lean, `Restart`): the nodes (e.g., method entries) whose
   // frames are restarted instead of unfolded, or null. If such a node is requested with an in-state that its active
@@ -198,6 +199,10 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     outCache.foreach((k, e) => keyOf(e) = k)
     outCache.foreach((k, e) => e.dependencies.foreach(d => keyOf.get(d).foreach(dk => callers.getOrElseUpdate(dk, mutable.ArrayBuffer()) += k)))
     var todo = outCache.iterator.filter((_, e) => !e.isStable || (e.reads.reads & changed).nonEmpty).map(_._1).toList
+    if (redundancy != null) todo.foreach { k =>
+      val e = outCache(k)
+      redundancy.removed(k._1, k._2, if (!e.isStable) "unstable" else "read a changed cell")
+    }
     val visited = mutable.HashSet[(Dom, state.In)]() ++= todo
     var removed = 0
     while (todo.nonEmpty) {
@@ -208,7 +213,10 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         onRemove(k._1, k._2)
       }
       if (calleeKeys != null) calleeKeys.remove(k)
-      callers.get(k).foreach(_.foreach(c => if (visited.add(c)) todo = c :: todo))
+      callers.get(k).foreach(_.foreach(c => if (visited.add(c)) {
+        if (redundancy != null) redundancy.removed(c._1, c._2, "called a removed entry")
+        todo = c :: todo
+      }))
     }
     removed
 
@@ -305,6 +313,13 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     val stateFrame = (dom, widenedIn)
     if (calleeKeys != null && stackHeight > 0)
       calleeKeys.getOrElseUpdate(frameKeys(stackHeight - 1), mutable.HashSet()) += stateFrame
+    // the cache entry before the computation (for the RedundancyTracker)
+    val entryBefore: String = if (redundancy == null) null else outCache.get(stateFrame) match
+      case None => "none"
+      case Some(e) => e.stability match
+        case Stability.Stable => "stable"
+        case Stability.Unstable => "unstable"
+        case Stability.Outdated => "outdated"
     if (storeIntermediateOutput && iterate) {
       Profiler.addData("fix_invalidate", 1)(_ + 1)
       outCache.get(stateFrame) match
@@ -331,6 +346,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
             if (trackDeps && !entry.isStable && entry.depSet != null && stackHeight > 0)
               frameDepSets(stackHeight - 1) |= entry.depSet
             if (readTracker != null) readTracker.reuse(entry.reads)
+            if (redundancy != null) redundancy.reused(dom, widenedIn, result, out)
             return PushResult.Skip(result, Some(out))
           }
         }
@@ -362,6 +378,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         // push call to stack
         Profiler.addData("fix_push", 1)(_ + 1)
         if (readTracker != null) readTracker.begin()
+        if (redundancy != null) redundancy.begin(dom, widenedIn, entryBefore, iterate)
         val info = new FrameInstanceInfo(stackHeight)
         stack.put(stateFrame, info)
         if (trackDeps) {
@@ -402,9 +419,11 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
             if (Fixpoint.DEBUG)
               println(s"${stackHeightIndent}POP RECURRENT  $stateFrame")
             fire(FixpointControlEvent.Recurrent(stateFrame))
+            if (redundancy != null) redundancy.reused(stateFrame._1, stateFrame._2, null, null)
             PushResult.Skip(TrySturdy(throw RecurrentCall(stateFrame)), None)
           case Some(out@OutCacheEntry(res, previousOut)) =>
             if (readTracker != null) readTracker.reuse(out.reads)
+            if (redundancy != null) redundancy.reused(stateFrame._1, stateFrame._2, res, previousOut)
             if (Fixpoint.DEBUG)
               println(s"${stackHeightIndent}POP RECURRENT  $stateFrame <- $res:$previousOut")
             fire(FixpointControlEvent.Recurrent(stateFrame))
@@ -423,6 +442,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       throw new IllegalStateException(s"Pop must delete a previously pushed frame but did not $stateFrame")
     val deps = popDependencyStack()
     val frameReads = if (readTracker != null) readTracker.end() else null
+    if (redundancy != null) redundancy.end(complete = restartHeight < 0, result, out)
 
     val newStackHeight = stackHeight - 1
     if (tracked(dom)) activeByNode.get(dom) match

@@ -31,6 +31,9 @@ final class ReadTracker:
   // repeats a write of a reused result, or null
   var replay: (Any, Any) => Unit = null
 
+  // diagnostics: measures the redundant computations of the fixpoint (see RedundancyTracker), or null
+  var redundancy: RedundancyTracker = null
+
   private def idOf(key: Any): Int = ids.getOrElseUpdate(key, ids.size)
 
   // the current round, the keys that it read (also outside of computations of nodes and through reused results), the
@@ -50,6 +53,7 @@ final class ReadTracker:
     roundReads.clear()
     roundGrown.clear()
     _dirty = false
+    if redundancy != null then redundancy.startRound(round)
 
   /** Whether a computation of the current round may have read a value that differs from its value at the end of the
    * round. */
@@ -68,6 +72,7 @@ final class ReadTracker:
    * at the ends of two rounds instead; such growths after a read are only counted (`untrackedGrowths`). */
   def grew(key: Any, tracked: Boolean = true): Unit = ids.get(key) match
     case Some(id) =>
+      if redundancy != null then redundancy.grew(id)
       if (roundReads.contains(id)) {
         if (tracked) {
           _dirty = true
@@ -81,6 +86,17 @@ final class ReadTracker:
   /** The current computation reads the key. */
   def read(key: Any): Unit =
     val id = idOf(key)
+    if redundancy != null then redundancy.read(id)
+    roundReads += id
+    collectors match
+      case c :: _ => c.reads += id
+      case Nil => ()
+
+  /** The current computation reads the key, whose current value is `value` (for RedundancyTracker: keys whose state is
+   * rebuilt in every round, see `grew`). */
+  def readValue(key: Any, value: => Any): Unit =
+    val id = idOf(key)
+    if redundancy != null then redundancy.readValue(id, value)
     roundReads += id
     collectors match
       case c :: _ => c.reads += id

@@ -33,7 +33,8 @@ import scala.jdk.CollectionConverters.*
 // Usage: Test/runMain sturdy.language.bytecode.QualitasCallGraphs <out-dir> <project>...
 // Output in <out-dir>: <project>-callgraph.csv.gz (the call graph, JCG format), <project>.meta.tsv (status), and the
 // diagnostics <project>.visited.tsv, <project>.receivers.tsv and <project>.entries.tsv.
-// Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME.
+// Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME, STURDY_REDUNDANCY
+// (=1: <project>.redundancy.tsv, the computations of the fixpoint that repeat an earlier one with the same inputs).
 object QualitasCallGraphs:
   val root: File = File("./sturdy-jvm-bytecode/src/test/resources/qualitas")
   val timeoutSeconds: Int = sys.env.get("CG_TIMEOUT").map(_.toInt).getOrElse(600)
@@ -101,6 +102,7 @@ object QualitasCallGraphs:
     val receivers = mutable.HashMap[(Method, Int), Receiver]()
 
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
+      if redundancy != null then redundancy.instruction()
       if mth != null then
         visited.getOrElseUpdate(mth, mutable.BitSet()) += pc
         if traceMethod != null && mth.toJava.contains(traceMethod) then
@@ -189,6 +191,10 @@ object QualitasCallGraphs:
         val visited = interp.toSeq.flatMap(_.visited.toSeq.map((m, pcs) => (show(m), pcs.mkString(","))))
         val receivers = interp.toSeq.flatMap(_.receivers.toSeq.map { case ((m, pc), r) =>
           Seq(show(m), pc, r.declared, r.unknown, r.maybeNull, r.onlyNull, r.objects, r.views).mkString("\t") })
+        // STURDY_REDUNDANCY=1: the redundant computations of the fixpoint (fix.RedundancyTracker)
+        interp.foreach(i => if i.redundancy != null then
+          val w = PrintWriter(File(out, s"$p.redundancy.tsv"))
+          try i.redundancy.report(w) finally w.close())
         val entries = interp.toSeq.flatMap(_.entries.toSeq.sortBy(-_._2).take(300).map((m, n) => s"$n\t${show(m)}"))
         val ew = PrintWriter(File(out, s"$p.entries.tsv"))
         try

@@ -688,6 +688,23 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // round read a value that a later write of the round grew (ReadTracker.dirty), also without Opts.cacheAcrossRounds.
     private val readTracker: fix.ReadTracker =
       if globalHeap && (Opts.cacheAcrossRounds || Opts.endWithoutConfirmingRound) then fix.ReadTracker() else null
+    // diagnostics (STURDY_REDUNDANCY=1, needs Opts.cacheAcrossRounds): the computations of fixpoint nodes that repeat
+    // an earlier computation of the same node with the same in-state and the same observed inputs (see
+    // fix.RedundancyTracker); count the evaluated instructions with `redundancy.instruction()`
+    val redundancy: fix.RedundancyTracker =
+      if readTracker != null && Opts.cacheAcrossRounds && sys.env.get("STURDY_REDUNDANCY").contains("1") then
+        val t = fix.RedundancyTracker(
+          {
+            case FixIn.Jump(_, mth) => mth.toJava
+            case d => d.toString
+          },
+          {
+            case FixIn.Jump(0, _) => true
+            case _ => false
+          })
+        readTracker.redundancy = t
+        t
+      else null
     // the iteration strategy (Opts.topmost: topmost, otherwise innermost) with the options of StackedStates
     private var iteration: fix.iter.StackOptions[FixIn] = null
 
@@ -824,8 +841,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     class GlobalTable[S, E](prefix: String)(using Join[E], Widen[E], sturdy.values.Finite[S]) extends JoinableDecidableSymbolTable[Unit, S, E]:
       private def global = globalClassState
       override def get(key: Unit, symbol: S): JOptionC[E] =
-        if global && readTracker != null then readTracker.read((prefix, symbol))
-        super.get(key, symbol)
+        val entry = super.get(key, symbol)
+        // the tables are rebuilt in every round: the redundancy diagnostics compare the values read
+        if global && readTracker != null then readTracker.readValue((prefix, symbol), entry)
+        entry
       override def set(key: Unit, symbol: S, newEntry: E): JOptionC[Unit] =
         if !global then super.set(key, symbol, newEntry)
         else
