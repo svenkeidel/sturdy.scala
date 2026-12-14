@@ -2109,7 +2109,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     Some(nonNull(sb)(b => int(decided(builderContents(b))(_.exact.map(_.length)))))
 
   // -------------------------------------------------------------------------------------------------------------
-  // identity: Object.equals and Enum.equals compare the references (AbstractRefEqOps)
+  // identity: Object.equals and Enum.equals only throw for a null receiver; their boolean is the unit value
 
   private def identical(obj: Value, other: Value)(using Site): Value =
     nonNull(obj)(_ => unknownBoolean)

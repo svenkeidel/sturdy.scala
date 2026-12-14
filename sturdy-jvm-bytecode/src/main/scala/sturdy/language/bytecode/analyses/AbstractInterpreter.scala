@@ -101,12 +101,14 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   // well: its fields are the fields that the classes of the program declare.
   final case class AbstractCollection(oid: AddrSet, cls: ClassFile, elements: AddrSet, comparator: AddrSet,
                                       fields: Map[FieldIdent, AddrSet] = Map()) extends AbstractObject:
+    override val hashCode: Int = MurmurHash3.productHash(this)
     override def toString: String = s"${cls.thisType.toJava}[collection]@${oid.addrs.mkString(",")}"
 
   // a map of the JDK (HashMap, TreeMap, ConcurrentHashMap, Hashtable, Properties, ...): its keys, its values and the
   // comparator of a sorted map are summarized by one abstract location each per allocation site (Addr.Contents)
   final case class AbstractMap(oid: AddrSet, cls: ClassFile, keys: AddrSet, values: AddrSet, comparator: AddrSet,
                                fields: Map[FieldIdent, AddrSet] = Map()) extends AbstractObject:
+    override val hashCode: Int = MurmurHash3.productHash(this)
     override def toString: String = s"${cls.thisType.toJava}[map]@${oid.addrs.mkString(",")}"
 
   // the kind of container that an object allocated at a site of the class is (AbstractInterpreter.Instance.containerKind)
@@ -125,17 +127,44 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   // the number of elements of an array that a model allocates. The models of reflection and method handles need it
   // for the arrays of parameter types and of arguments.
   case class AbstractArray(aid: AddrSet, elements: AddrSet, arrayType: ArrayType, knownLength: Option[Int]):
+    override val hashCode: Int = MurmurHash3.productHash(this)
     def length: I32 = topI32
     override def toString: String = s"${arrayType.toJava}[${knownLength.getOrElse("?")}]@${aid.addrs.mkString(",")}"
 
-  case class AbstractReference(objects: Set[AbstractObject], arrays: Set[AbstractArray], maybeNull: Boolean, unknown: Boolean):
-    private val cachedHash: Int = MurmurHash3.productHash(this)
-    override def hashCode: Int = cachedHash
+  // The interners that give the abstract objects and arrays of the analyzed project their ids, by which references
+  // store them in bitsets (IdSet). An Instance for another project replaces them, such that the interners do not keep
+  // the objects of the projects analyzed before alive. The sets of a reference always belong to the interners at the
+  // time the reference is created (AbstractReference.apply): the operations on sets of the same interner work on the
+  // words of the bitsets, the others are correct but slower (the sets of references created before the replacement,
+  // or of analyses of different projects that run at the same time).
+  final class Interners(val project: AnyRef):
+    val objects: Interner[AbstractObject] = Interner()
+    val arrays: Interner[AbstractArray] = Interner()
+  @volatile private var currentInterners = Interners(null)
+  def interners: Interners = currentInterners
+  def useInternersOf(project: AnyRef): Unit = synchronized {
+    if currentInterners.project ne project then currentInterners = Interners(project)
+  }
+
+  // the abstract objects and arrays that a reference may point to, as bitsets of their ids (see Interners)
+  final class AbstractReference private (val objects: IdSet[AbstractObject], val arrays: IdSet[AbstractArray],
+                                         val maybeNull: Boolean, val unknown: Boolean):
+    private var cachedHash = 0
+    private var hashed = false
+    override def hashCode: Int =
+      if !hashed then
+        cachedHash = MurmurHash3.finalizeHash(MurmurHash3.mix(MurmurHash3.mix(MurmurHash3.mix(
+          MurmurHash3.mix(0x52454652, objects.hashCode), arrays.hashCode), maybeNull.hashCode), unknown.hashCode), 4)
+        hashed = true
+      cachedHash
     override def equals(o: Any): Boolean = o match
       case that: AbstractReference =>
-        (this eq that) || (cachedHash == that.cachedHash && maybeNull == that.maybeNull &&
-          unknown == that.unknown && objects == that.objects && arrays == that.arrays)
+        (this eq that) || (maybeNull == that.maybeNull && unknown == that.unknown &&
+          objects == that.objects && arrays == that.arrays)
       case _ => false
+    def copy(objects: IterableOnce[AbstractObject] = this.objects, arrays: IterableOnce[AbstractArray] = this.arrays,
+             maybeNull: Boolean = this.maybeNull, unknown: Boolean = this.unknown): AbstractReference =
+      AbstractReference(objects, arrays, maybeNull, unknown)
     def isDefinitelyNull: Boolean = maybeNull && objects.isEmpty && arrays.isEmpty && !unknown
     def isDefinitelyNonNull: Boolean = !maybeNull && !unknown
     def mayBeNull: Boolean = maybeNull || unknown
@@ -144,6 +173,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       val parts = objects.toSeq.map(_.toString) ++ arrays.toSeq.map(_.toString) ++
         (if maybeNull then Seq("null") else Seq()) ++ (if unknown then Seq("?") else Seq())
       parts.mkString("{", ", ", "}")
+
+  object AbstractReference:
+    def apply(objects: IterableOnce[AbstractObject], arrays: IterableOnce[AbstractArray], maybeNull: Boolean, unknown: Boolean): AbstractReference =
+      val is = interners
+      new AbstractReference(IdSet.from(is.objects, objects), IdSet.from(is.arrays, arrays), maybeNull, unknown)
 
   override type RefValue = AbstractReference
 
@@ -175,11 +209,14 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     PlainObject(PowersetAddr(Addr.Object(Site.ComputedString(pattern))), stringClass, Map())
 
   // arrays with the same allocation site and type are merged, joining their lengths
-  private def normalizeArrays(arrays: Set[AbstractArray]): Set[AbstractArray] =
+  private def normalizeArrays(arrays: Iterable[AbstractArray]): Set[AbstractArray] =
     arrays.groupBy(a => (a.aid, a.elements, a.arrayType)).map { case ((aid, elements, arrayType), as) =>
       val length = as.map(_.knownLength).reduce((l1, l2) => if l1 == l2 then l1 else None)
       AbstractArray(aid, elements, arrayType, length)
     }.toSet
+
+  private def sameArraySite(a1: AbstractArray, a2: AbstractArray): Boolean =
+    a1.arrayType == a2.arrayType && a1.aid == a2.aid && a1.elements == a2.elements
 
   given combineRef[W <: Widening]: Combine[RefValue, W] with
     override def apply(v1: RefValue, v2: RefValue): MaybeChanged[RefValue] =
@@ -189,10 +226,17 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         return MaybeChanged.Unchanged(v1)
       // the computed strings of v1 are normalized already: only new computed strings of v2 need a normalization
       val objects = v1.objects ++ v2.objects
-      val newComputed = v2.objects.exists(o => isComputedString(o) && !v1.objects.contains(o))
+      val newComputed = (objects ne v1.objects) && (v2.objects -- v1.objects).exists(isComputedString)
+      // the arrays of v1 are normalized already: only a new array of v2 with the site and type of another one needs a
+      // normalization
+      val newArrays = v2.arrays -- v1.arrays
+      val arrays =
+        if newArrays.isEmpty then v1.arrays
+        else if newArrays.size == 1 && !v1.arrays.exists(a => sameArraySite(a, newArrays.head)) then v1.arrays ++ newArrays
+        else normalizeArrays(v1.arrays ++ newArrays)
       val joined = AbstractReference(
         if newComputed then mergeComputedStrings(objects) else objects,
-        normalizeArrays(v1.arrays ++ v2.arrays),
+        arrays,
         v1.maybeNull || v2.maybeNull,
         v1.unknown || v2.unknown)
       MaybeChanged(joined, v1)
@@ -644,6 +688,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   // in rounds (analyze, inRounds). With globalHeap = false, the heap is flow-sensitive and part of the states of the
   // fixpoint algorithm.
   class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = true) extends GenericInstance:
+    useInternersOf(proj)
     // Whether the store is a global state that only grows (its updates are weak). A global store is not part of the
     // states of the effect stack: not of the in- and out-states of fixpoint nodes, not of the states of jumps,
     // returns and exceptions, and not of the joins of alternative computations, whose writes accumulate in the
