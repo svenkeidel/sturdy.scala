@@ -85,6 +85,10 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     def dep: Int = if (depSet == null || depSet.isEmpty) Int.MaxValue else depSet.head
     // with a ReadTracker: the parts of the global state that the computations of this entry read, and their writes
     var reads: ReadTracker.Collected = ReadTracker.empty
+    // increases whenever the result or output of the entry changes (Opts.reviveOutdated)
+    var version: Int = 0
+    // with Opts.reviveOutdated: the direct inputs of the latest computation of the entry (see revive), or null
+    var inputs: Inputs = null
     def isStable: Boolean = stability eq Stability.Stable
     def mayReadEntry: Boolean = (stability eq Stability.Stable) || storeIntermediateOutput && (stability eq Stability.Unstable)
     override def toString: String = s"OutCacheEntry($dom, $in, $stability) = $result:$out"
@@ -147,6 +151,111 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   // records the reads of the global state of the computations (Opts.cacheAcrossRounds), or null
   var readTracker: ReadTracker = null
   private def redundancy: RedundancyTracker = if (readTracker == null) null else readTracker.redundancy
+
+  // Opts.reviveOutdated: an outdated cache entry (its computation depended on a frame that iterated or was abandoned)
+  // is used again instead of being recomputed if a computation of its node now would observe the same inputs as its
+  // latest computation did. The analysis is deterministic, so that computation would compute the same result: using
+  // the entry is equivalent to recomputing it (up to the stack widening of the in-states of the nodes it calls, which
+  // depends on the active frames; the cache ignores this for every entry it reads).
+  //
+  // The direct inputs of a computation (`Inputs`) are the cells of the global state it read (ReadTracker ids, with the
+  // version of the cell at the first read), and the answers to its requests of nodes (`Callee`): the cache entry and
+  // its version that a cache read or a recurrent call returned, no entry for a recurrent call without result, and for
+  // a computed callee its entry after the computation (the result of the computation must be the result of the entry;
+  // otherwise the inputs are not recorded). Inputs of nested computations are checked through their entries. An
+  // entry is revived (`revive`) if every cell has its version, and every callee would give the same answer now: the
+  // same entry with the same version, which is an active frame (a recurrent call), a readable entry, or an outdated
+  // entry that can be revived itself (a cycle of such entries is revived together). Like a recomputation, a revived
+  // entry is unstable, depends on the active frames it called and on the dependencies of the unstable entries it read,
+  // and makes the recurrent calls of its computation (so that an active frame whose result it read iterates if that
+  // result grows). The class tables of Opts.globalClassState are rebuilt in every round, so only entries of the
+  // current round are revived.
+  private val reviving: Boolean = sturdy.util.Opts.reviveOutdated
+  final class Callee(val key: (Dom, state.In), val entry: OutCacheEntry, val version: Int)
+  final class Inputs(val reads: Array[Long], val callees: Array[Callee], val round: Int)
+  private final class FrameInputs:
+    val reads: mutable.LongMap[Int] = mutable.LongMap()
+    val callees: mutable.ArrayBuffer[Callee] = mutable.ArrayBuffer()
+    var unknown: Boolean = false
+  private val frameInputs: mutable.ArrayBuffer[FrameInputs] = mutable.ArrayBuffer()
+  private var readHookInstalled = false
+  private def recordReads: Boolean = reviving && readTracker != null
+  private def currentInputs: FrameInputs = if (recordReads && stackHeight > 0) frameInputs(stackHeight - 1) else null
+  private def recordCallee(key: (Dom, state.In), entry: OutCacheEntry): Unit =
+    val fi = currentInputs
+    if (fi != null) fi.callees += Callee(key, entry, if (entry == null) 0 else entry.version)
+
+  // revives the outdated entry if a computation of its node would observe the same inputs (see above)
+  private def revive(top: OutCacheEntry): Boolean =
+    val round = readTracker.currentRound
+    val candidates = mutable.LinkedHashSet[OutCacheEntry]()
+    val failed = mutable.HashSet[OutCacheEntry]()
+    def answers(c: Callee): Boolean =
+      val cur = outCache.get(c.key).orNull
+      if (cur ne c.entry) false
+      else if (cur == null) stack.contains(c.key)
+      else if (cur.version != c.version) false
+      else if (stack.contains(c.key) || cur.mayReadEntry) true
+      else if (cur.stability eq Stability.Outdated) valid(cur)
+      else false
+    def valid(e: OutCacheEntry): Boolean =
+      if (candidates.contains(e)) true // a cycle: revived together
+      else if (failed.contains(e)) false
+      else {
+        val in = e.inputs
+        val ok = in != null && in.round == round && {
+          candidates += e
+          var i = 0
+          var ok = true
+          while (ok && i < in.reads.length) {
+            val r = in.reads(i)
+            ok = readTracker.version((r >>> 32).toInt) == r.toInt
+            i += 1
+          }
+          i = 0
+          while (ok && i < in.callees.length) {
+            ok = answers(in.callees(i))
+            i += 1
+          }
+          ok
+        }
+        if (!ok) { candidates -= e; failed += e }
+        ok
+      }
+    if (!valid(top)) {
+      Profiler.addData("fix_revive_failed", 1)(_ + 1)
+      false
+    } else {
+      // the dependencies of the revived entries: the active frames they called and the dependencies of the unstable
+      // entries they read (the same for all of them, which over-approximates the dependencies within a cycle)
+      val deps = mutable.BitSet()
+      val recurrentHeights = mutable.BitSet()
+      candidates.foreach(e => e.inputs.callees.foreach { c =>
+        stack.get(c.key) match
+          case Some(info) =>
+            val h = info.frameIdWithInStateOfCache.get
+            deps += h
+            recurrentHeights += h
+          case None =>
+            val cur = outCache(c.key)
+            if (!candidates.contains(cur) && !cur.isStable && cur.depSet != null) deps |= cur.depSet
+      })
+      candidates.foreach { e =>
+        e.stability = Stability.Unstable
+        if (trackDeps) {
+          e.depSet = if (deps.isEmpty) null else deps.clone()
+          deps.foreach(d => dependents(d) += e)
+        }
+      }
+      // the recurrent calls of the computations (see recurrent)
+      recurrentHeights.foreach { h =>
+        corecurrentCalls += h
+        dependOn(h)
+      }
+      addParentDependency(top)
+      Profiler.addData("fix_revived", candidates.size)(_ + candidates.size)
+      true
+    }
 
   // With Opts.restartFrames (sturdy-fixpoint-lean, Iteration.lean, `Restart`): the nodes (e.g., method entries) whose
   // frames are restarted instead of unfolded, or null. If such a node is requested with an in-state that its active
@@ -307,6 +416,14 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       return PushResult.Skip(TrySturdy(throw RecurrentCall((dom, in))), None)
     }
 
+    if (recordReads && !readHookInstalled) {
+      readHookInstalled = true
+      readTracker.onRead = id =>
+        if (stackHeight > 0) {
+          val fi = frameInputs(stackHeight - 1)
+          if (!fi.reads.contains(id)) fi.reads(id) = readTracker.version(id)
+        }
+    }
     val widenedIn0 = inStateWidening.push(dom, in).get
     // with Opts.joinedInStates, every node is computed in the widening of all in-states it was requested with
     val widenedIn = if (sturdy.util.Opts.joinedInStates) summarizeIn(dom, widenedIn0) else widenedIn0
@@ -332,6 +449,8 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       case None =>
         if (readPriorOutput) {
           val outEntry = outCache.get(stateFrame)
+          if (recordReads && !iterate && outEntry.exists(_.stability eq Stability.Outdated))
+            revive(outEntry.get)
           if (Fixpoint.DEBUG_PRIOR_OUTPUT && outEntry.isDefined)
             println(s"${stackHeightIndent}FOUND PRIOR OUTPUT $stateFrame <- $outEntry")
           if (outEntry.exists(_.mayReadEntry)) {
@@ -347,6 +466,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
               frameDepSets(stackHeight - 1) |= entry.depSet
             if (readTracker != null) readTracker.reuse(entry.reads)
             if (redundancy != null) redundancy.reused(dom, widenedIn, result, out)
+            recordCallee(stateFrame, entry)
             return PushResult.Skip(result, Some(out))
           }
         }
@@ -397,6 +517,9 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         if (calleeKeys != null) {
           if (frameKeys.length > stackHeight) frameKeys(stackHeight) = stateFrame else frameKeys += stateFrame
         }
+        if (recordReads) {
+          if (frameInputs.length > stackHeight) frameInputs(stackHeight) = FrameInputs() else frameInputs += FrameInputs()
+        }
         stackHeight += 1
         fire(FixpointControlEvent.BeginFixpoint(stateFrame))
         PushResult.Continue(Some(widenedIn))
@@ -420,10 +543,12 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
               println(s"${stackHeightIndent}POP RECURRENT  $stateFrame")
             fire(FixpointControlEvent.Recurrent(stateFrame))
             if (redundancy != null) redundancy.reused(stateFrame._1, stateFrame._2, null, null)
+            recordCallee(stateFrame, null)
             PushResult.Skip(TrySturdy(throw RecurrentCall(stateFrame)), None)
           case Some(out@OutCacheEntry(res, previousOut)) =>
             if (readTracker != null) readTracker.reuse(out.reads)
             if (redundancy != null) redundancy.reused(stateFrame._1, stateFrame._2, res, previousOut)
+            recordCallee(stateFrame, out)
             if (Fixpoint.DEBUG)
               println(s"${stackHeightIndent}POP RECURRENT  $stateFrame <- $res:$previousOut")
             fire(FixpointControlEvent.Recurrent(stateFrame))
@@ -442,7 +567,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       throw new IllegalStateException(s"Pop must delete a previously pushed frame but did not $stateFrame")
     val deps = popDependencyStack()
     val frameReads = if (readTracker != null) readTracker.end() else null
-    if (redundancy != null) redundancy.end(complete = restartHeight < 0, result, out)
+    if (redundancy != null) redundancy.end(dom, complete = restartHeight < 0, result, out)
 
     val newStackHeight = stackHeight - 1
     if (tracked(dom)) activeByNode.get(dom) match
@@ -507,6 +632,22 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
 
     if (frameReads != null)
       outCache.get(stateFrame).foreach(e => e.reads = e.reads.merge(frameReads))
+    if (recordReads) {
+      val fi = frameInputs(newStackHeight)
+      val entry = outCache.get(stateFrame).orNull
+      if (entry != null)
+        entry.inputs =
+          if (fi.unknown) null
+          else Inputs(fi.reads.iterator.map((id, v) => (id << 32) | (v.toLong & 0xffffffffL)).toArray, fi.callees.toArray, readTracker.currentRound)
+      // the caller receives the result of the computation if it is final (the frame is not iterated again): it is an
+      // input of the caller if it is the result of the entry
+      if (newStackHeight > 0 && !updatedResult.isInstanceOf[PopResult.Unstable]) {
+        val parent = frameInputs(newStackHeight - 1)
+        if (entry != null && (entry.result.eq(result) || entry.result == result) && (entry.out.asInstanceOf[AnyRef].eq(out.asInstanceOf[AnyRef]) || entry.out == out))
+          parent.callees += Callee(stateFrame, entry, entry.version)
+        else parent.unknown = true
+      }
+    }
     if (trackDeps) {
       val h = newStackHeight
       val grown = isCorecurrent && updatedResult.isInstanceOf[PopResult.Unstable]
@@ -555,6 +696,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       outCacheEntry.stability = Stability.Unstable
       outCacheEntry.result = result
       outCacheEntry.out = out
+      outCacheEntry.version += 1
       if (storeIntermediateOutput) {
         outCacheEntry.dependencies ++= deps
         addParentDependency(outCacheEntry)
@@ -574,6 +716,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         outCacheEntry.stability = Stability.Unstable
         outCacheEntry.result = newResult
         outCacheEntry.out = newOut
+        outCacheEntry.version += 1
         if (storeIntermediateOutput) {
           outCacheEntry.dependencies ++= deps
           addParentDependency(outCacheEntry)

@@ -102,7 +102,6 @@ object QualitasCallGraphs:
     val receivers = mutable.HashMap[(Method, Int), Receiver]()
 
     override def eval(inst: Instruction, mth: Method, pc: Int)(using Fixed): Unit =
-      if redundancy != null then redundancy.instruction()
       if mth != null then
         visited.getOrElseUpdate(mth, mutable.BitSet()) += pc
         if traceMethod != null && mth.toJava.contains(traceMethod) then

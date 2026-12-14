@@ -34,6 +34,20 @@ final class ReadTracker:
   // diagnostics: measures the redundant computations of the fixpoint (see RedundancyTracker), or null
   var redundancy: RedundancyTracker = null
 
+  // called with the id of every key that is read (Opts.reviveOutdated, see StackedStates.revive), or null
+  var onRead: Int => Unit = null
+
+  // the version of each key (by id): the number of times it grew (keys that grew before they were first read have
+  // version 0)
+  private var versions: Array[Int] = new Array[Int](1024)
+  def version(id: Int): Int = if id < versions.length then versions(id) else 0
+  private def increaseVersion(id: Int): Unit =
+    if id >= versions.length then versions = java.util.Arrays.copyOf(versions, math.max(versions.length * 2, id + 1))
+    versions(id) += 1
+
+  /** The current round (1 for the first). */
+  def currentRound: Int = round
+
   private def idOf(key: Any): Int = ids.getOrElseUpdate(key, ids.size)
 
   // the current round, the keys that it read (also outside of computations of nodes and through reused results), the
@@ -72,6 +86,7 @@ final class ReadTracker:
    * at the ends of two rounds instead; such growths after a read are only counted (`untrackedGrowths`). */
   def grew(key: Any, tracked: Boolean = true): Unit = ids.get(key) match
     case Some(id) =>
+      increaseVersion(id)
       if redundancy != null then redundancy.grew(id)
       if (roundReads.contains(id)) {
         if (tracked) {
@@ -87,6 +102,7 @@ final class ReadTracker:
   def read(key: Any): Unit =
     val id = idOf(key)
     if redundancy != null then redundancy.read(id)
+    if onRead != null then onRead(id)
     roundReads += id
     collectors match
       case c :: _ => c.reads += id
@@ -97,6 +113,7 @@ final class ReadTracker:
   def readValue(key: Any, value: => Any): Unit =
     val id = idOf(key)
     if redundancy != null then redundancy.readValue(id, value)
+    if onRead != null then onRead(id)
     roundReads += id
     collectors match
       case c :: _ => c.reads += id

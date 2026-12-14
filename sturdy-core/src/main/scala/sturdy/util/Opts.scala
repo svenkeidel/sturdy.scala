@@ -33,6 +33,9 @@ package sturdy.util
 //      Rounds.lean, `roundsEarly`)
 //  14  the constant analysis of JVM bytecode iterates with `topmost` instead of `innermost` (fix.iter.Topmost, with the
 //      same options 4, 5, 6, 8 and 11; proven sound in Iteration.lean for every strategy)
+//  16  with 5 (a ReadTracker), an outdated cache entry is used again instead of being recomputed if its computation
+//      would observe the same inputs: the cells of the global state it read have the same versions, and the nodes it
+//      called have the same answers (StackedStates.revive)
 object Opts:
   val default: Set[Int] = Set(4, 5, 6, 7, 8, 11, 13)
 
@@ -56,5 +59,6 @@ object Opts:
   final val trimLibraryFields: Boolean = enabled(12)
   final val endWithoutConfirmingRound: Boolean = enabled(13)
   final val topmost: Boolean = enabled(14)
+  final val reviveOutdated: Boolean = enabled(16)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")
