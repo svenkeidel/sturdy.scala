@@ -757,3 +757,76 @@ rounds, so they cannot be revived).
   16; recall 0.431 to 0.573). Their call graphs differ with how far the analysis got in 600 s, in both directions
   (batik-1.7: recall 0.814 to 0.716; proguard-7.9.1: 0.244 to 0.289).
 * lucene no longer crashes (`Timeout(1)`, recall 0.640 in both configurations).
+
+### 2026-12-14 21:30 UTC: reusing cache entries across rounds (switches 17 and 18)
+
+Commit `7140e41`. Switches: default 4, 5, 6, 7, 8, 11, 13 plus 16 against plus 16 and 17, 18, or both. The seven
+projects that complete; 600 s per project, two configurations at a time on 4 cores (5 GB each).
+
+**Changes** (`StackedStates`, see `JAVA_ANALYSIS.md`):
+
+* Switch 17: the entries that `invalidateReads` removes between rounds are kept as outdated tombstones and revived like
+  the outdated entries of 16 when a later round requests them (cache entries now also record the class-table values
+  they read, which are compared with the current values).
+* Switch 18: `invalidateReads` keeps a stable entry that read a changed cell if its direct reads still have their
+  current versions and values and its callees are unchanged.
+* Also: a revived entry that depends on no active frame is stable (before, it stayed unstable and was removed at the
+  end of the round, with its callers). This does not change 16 measurably.
+
+**A soundness problem, and its fix.** The first version of 17 + 18 lost the edges of
+`AxionSequencesMetaTableUpdater.<clinit>` in axion (4 rounds instead of 6). An entry replays the class-table writes of
+*all* its computations when it is reused (`ReadTracker.reuse`; they accumulate over its iterations). An earlier
+iteration had initialized the class, but its latest computation did not call the static initializer. Reused in a later
+round, the entry marked the class as initialized, and nothing computed the initializer again; its tombstone was dropped
+at the end, with its edges. Without 17/18, such an entry is removed because its transitive reads include the cells the
+initializer read. Entries that write to the class tables are now never revived across rounds or kept as current.
+(Writes to these tables are frequent; e.g. the class-initialization state is also written by methods that only read it,
+in the `MaybeUninitialized` case, so a check per written key was not reliable.)
+
+**Redundant method computations** (javacc-8.1.0, `STURDY_REDUNDANCY=1`, method entries only):
+
+| | Method computations | Redundant | Redundant, repeating an earlier round |
+|---|---|---|---|
+| + 16 | 12,940 | 1,694 | 1,691 |
+| + 16, 17 | 12,493 | 1,465 | 1,462 |
+| + 16, 18 | 13,983 | 1,395 | 1,392 |
+| + 16, 17, 18 | 13,833 | 1,417 | 1,414 |
+
+Why revivals of tombstones fail (javacc-8.1.0, 16 + 17, `STURDY_REVIVE_DEBUG=1`): a cell it read grew (953), a callee
+was computed again with a different out-state or result, or is gone. Most entries that read a changed cell read it
+before it grew, so their recorded versions are outdated, and a computation in the next round does observe different
+inputs; it just computes the same result. Entries that are redundant by the fingerprint of the earlier measurement
+compare the inputs of a different computation of the same node (the fingerprint matches any earlier computation, the
+revival only the latest one).
+
+Switch 18 removes redundant computations but adds more computations: the kept entries change the order of
+evaluation, and more entries are outdated within the rounds (2,438 to 3,175) and removed between them (1,245 to
+1,450, plus 273 callers of removed entries).
+
+**Time** (completed projects; each pair of configurations ran at the same time):
+
+| Project | + 16 | + 16, 17 | + 16, 18 | + 16, 17, 18 |
+|---|---|---|---|---|
+| jasml-0.10 | 10 s | 11 s | 11 s | 10 s |
+| freemind-1.0.1 | 6 s | 6 s | 7 s | 8 s |
+| javacc-5.0 | 28 s | 26 s | 33 s | 30 s |
+| xerces-2.10.0 | 19 s | 19 s | 21 s | 21 s |
+| axion-1.0-M2 | 33 s | 39 s | 38 s | 46 s |
+| javacc-8.1.0 | 109 s | 105 s | 96 s | 95 s |
+| xerces-2.12.2 | 352 s | 341 s | 298 s | 292 s |
+| **total** | **557 s** | **547 s** | **504 s** | **502 s** |
+
+The same configuration varies by about 15 % between runs (+ 16 on xerces-2.12.2: 300 s, 352 s, 348 s). A second pair
+of + 16 against + 16, 17, 18: javacc-8.1.0 95 s against 93 s, xerces-2.12.2 348 s against 309 s (−11 %).
+
+* No configuration misses an edge of the default configuration, except at the sites that trigger static
+  initializers (which depend on the order of evaluation, as before). A few configurations have up to 3 more edges
+  (e.g. `StringBuffer.charAt` resolved to `AbstractStringBuilder.charAt` in `XSSimpleTypeDecl.normalize`): edges of
+  in-states that the order of evaluation leaves in the cache, also with 16 alone in some runs.
+* The number of rounds changes with 18 (jasml 3 to 4, freemind 4 to 5, xerces-2.12.2 7 to 8): reused results of
+  earlier rounds that read cells that grew before the reuse make a round dirty (switch 13), so it needs a confirming
+  round.
+* Conclusion: reusing entries across rounds saves at most about 10 % on the largest completed project and nothing on
+  the others, so 17 and 18 stay off. The remaining redundancy is mostly not avoidable by reuse: an entry whose inputs
+  are the same as in an earlier round is usually not the one that was removed, but the same node computed again after
+  its inputs changed and then changed back to an earlier state within the round's iteration.

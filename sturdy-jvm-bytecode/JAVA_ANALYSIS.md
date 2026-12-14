@@ -290,12 +290,15 @@ The switches (below) refine this:
   kept as outdated entries (`removed`) and revived like the outdated entries of switch 16 when a later round requests
   them. A callee that was computed again (a new entry) gives the same answer if its result and out-state are equal.
   A removed entry that is computed again is replaced (its call-graph edges are removed then); removed entries that no
-  round used again are removed after the final round (`dropRemoved`). A revived entry is reused like a kept one, so it
-  replays the writes of its computations to the class tables.
+  round used again are removed after the final round (`dropRemoved`). Entries that write to the class tables are
+  removed as before: a reused entry replays the table writes of all its computations, also of earlier iterations whose
+  callees are no longer in the cache, and would, e.g., mark a class as initialized without the computation of its
+  static initializer (and its call-graph edges) in the cache.
 * **Keeping current entries** (switch 18): between rounds, `invalidateReads` keeps a stable entry that read a cell
   that grew in the round if its computation read the cell after it grew: the recorded versions and table values of
-  its direct reads are still current, and its callees are the same entries at the same versions. (Its callers are
-  still removed with the callees that are removed.)
+  its direct reads are still current, its callees are the same entries at the same versions, and it writes nothing to
+  the class tables (see 17). Its callers are still removed with the callees that are removed, also through the callees
+  recorded for 16. Both 17 and 18 are off: they save little (see the measurement of 2026-12-14 in the Qualitas results).
 * **`topmost`** (switch 14): iterates only on the call at the bottom of the stack and repeats the whole run if any
   frame was looping, with the same restarts and stability options. It needs fewer rounds but is slower on large
   programs, so `innermost` is the default.
