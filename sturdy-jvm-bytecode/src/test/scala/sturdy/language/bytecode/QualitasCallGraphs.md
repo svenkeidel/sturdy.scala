@@ -795,9 +795,8 @@ in the `MaybeUninitialized` case, so a check per written key was not reliable.)
 Why revivals of tombstones fail (javacc-8.1.0, 16 + 17, `STURDY_REVIVE_DEBUG=1`): a cell it read grew (953), a callee
 was computed again with a different out-state or result, or is gone. Most entries that read a changed cell read it
 before it grew, so their recorded versions are outdated, and a computation in the next round does observe different
-inputs; it just computes the same result. Entries that are redundant by the fingerprint of the earlier measurement
-compare the inputs of a different computation of the same node (the fingerprint matches any earlier computation, the
-revival only the latest one).
+inputs; it just computes the same result. Note that the redundancy tracker matches a computation against *any*
+earlier computation of the same node and in-state, while a revival compares it with the latest one only.
 
 Switch 18 removes redundant computations but adds more computations: the kept entries change the order of
 evaluation, and more entries are outdated within the rounds (2,438 to 3,175) and removed between them (1,245 to
@@ -827,6 +826,5 @@ of + 16 against + 16, 17, 18: javacc-8.1.0 95 s against 93 s, xerces-2.12.2 348 
   earlier rounds that read cells that grew before the reuse make a round dirty (switch 13), so it needs a confirming
   round.
 * Conclusion: reusing entries across rounds saves at most about 10 % on the largest completed project and nothing on
-  the others, so 17 and 18 stay off. The remaining redundancy is mostly not avoidable by reuse: an entry whose inputs
-  are the same as in an earlier round is usually not the one that was removed, but the same node computed again after
-  its inputs changed and then changed back to an earlier state within the round's iteration.
+  the others, so 17 and 18 stay off. Not determined: how many of the remaining redundant computations (about 1,400 on
+  javacc-8.1.0) match an older computation of the node rather than its latest one, which a revival cannot see.
