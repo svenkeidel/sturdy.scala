@@ -487,7 +487,7 @@ For reading the results of older runs, the default changed as follows:
 | 2026-12-08 13:33 | `4657358f` | 4, 5, 7, 8, 11 |
 | 2026-12-09 14:09 | `225e312d` | 4, 5, 7, 8, 11, 13 |
 | 2026-12-10 10:27 | `02aef3e6` | 4, 5, 6, 7, 8, 11, 13 |
-| 2026-12-14 23:59 | `7e888d83` | 4, 5, 6, 7, 8, 11, 13, 16 |
+| 2026-12-14 14:03 | `7e888d83` | 4, 5, 6, 7, 8, 11, 13, 16 |
 
 ## Known performance problems and possible next steps
 
