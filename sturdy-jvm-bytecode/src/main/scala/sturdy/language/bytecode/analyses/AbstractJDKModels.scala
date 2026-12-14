@@ -2054,7 +2054,6 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private def strings(c: Content): Value = interp.computedStrings(if c.isEmpty then Seq(Top) else c)
 
 
-  private def int(i: Option[Int]): Value = Value.Int32(i.map(int32).getOrElse(topI32))
 
   // the decision of all patterns, if they agree
   private def decided[P, A](c: Seq[P])(f: P => Option[A]): Option[A] =
@@ -2171,14 +2170,17 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // toString of a string returns the string itself
   override def stringToString(s: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nonNull(s)(r => r))
 
+  // the numeric results of the string models: numbers are abstracted by the unit domains (see abstractions.Numbers),
+  // which cannot represent a length, hash code or index, so the patterns are not inspected (only the exceptions are
+  // decided)
   override def stringLength(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s)(c => int(decided(c)(_.exact.map(_.length)))))
+    Some(nonNull(s)(_ => topInt))
 
   override def stringIsEmpty(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(s)(_ => unknownBoolean))
 
   override def stringHashCode(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s)(c => int(decided(c)(_.exact.map(_.hashCode)))))
+    Some(nonNull(s)(_ => topInt))
 
   // String.equals: the argument may be any object or null
   override def stringEquals(s: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -2293,8 +2295,9 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def stringBuilderToString(sb: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(sb)(b => strings(builderContents(b))))
 
+  // the contents of the builder are not read: the length is the unit int (see stringLength)
   override def stringBuilderLength(sb: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(sb)(b => int(decided(builderContents(b))(_.exact.map(_.length)))))
+    Some(nonNull(sb)(_ => topInt))
 
   // -------------------------------------------------------------------------------------------------------------
   // identity: Object.equals and Enum.equals only throw for a null receiver; their boolean is the unit value
@@ -2363,35 +2366,28 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
           case (Some(ss), Some(ts), Some(rs)) => strings(normalized(for x <- ss; y <- ts; z <- rs yield StringPattern.exactly(x.replace(y, z))))
           case _ => strings(Seq(Top)))))
 
-  // charAt: the character of an index within the prefix (or of an exact string); other indices may be out of bounds
+  // charAt: an index within the prefix (or within an exact string) is in bounds, other indices may be out of bounds.
+  // The character is the unit int (see stringLength).
   override def stringCharAt(s: Value, index: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onString(s): c =>
       val i = constantInt(index)
-      val results: Seq[(Option[Option[Int]], Boolean)] = c.map: p =>
+      // whether the index may be in bounds, and whether it may be out of bounds
+      val outcomes: Seq[(Boolean, Boolean)] = c.map: p =>
         (p, i) match
-          case (Exact(v), Some(k)) => if k >= 0 && k < v.length then (Some(Some(v(k).toInt)), false) else (None, true)
-          case (_, Some(k)) if k < 0 => (None, true)
-          case (_, Some(k)) if k < p.prefix.length => (Some(Some(p.prefix(k).toInt)), false)
-          case _ => (Some(None), true)
-      val found = results.flatMap(_._1)
-      val chars = found.distinct
-      val result = int(if chars.size == 1 then chars.head else None)
-      if found.isEmpty then throwClass(StringIndexOutOfBoundsException)
-      else if results.exists(_._2) then mayThrow(result, StringIndexOutOfBoundsException)
-      else result)
+          case (Exact(v), Some(k)) => if k >= 0 && k < v.length then (true, false) else (false, true)
+          case (_, Some(k)) if k < 0 => (false, true)
+          case (_, Some(k)) if k < p.prefix.length => (true, false)
+          case _ => (true, true)
+      if !outcomes.exists(_._1) then throwClass(StringIndexOutOfBoundsException)
+      else if outcomes.exists(_._2) then mayThrow(topInt, StringIndexOutOfBoundsException)
+      else topInt)
 
-  // the first occurrence in the prefix is the first occurrence in the string
-  private def indexIn(p: StringPattern, f: String => Int): Option[Int] = p match
-    case Exact(v) => Some(f(v))
-    case _ => Some(f(p.prefix)).filter(_ >= 0)
-
+  // indexOf: the index is the unit int (see stringLength)
   override def stringIndexOfChar(s: Value, ch: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s)(c => constantInt(ch) match
-      case Some(k) => int(decided(c)(p => indexIn(p, _.indexOf(k))))
-      case None => topInt))
+    Some(nonNull(s)(_ => topInt))
 
   override def stringIndexOf(s: Value, str: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s)(c => onString(str)(d => int(decided(for p <- c; q <- d yield (p, q))(pq => pq._2.exact.flatMap(t => indexIn(pq._1, _.indexOf(t))))))))
+    Some(nonNull(s)(_ => nonNull(str)(_ => topInt)))
 
   override def stringContains(s: Value, cs: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Option.when(isStringArgument(cs))(nonNull(s)(_ => nonNull(cs)(_ => unknownBoolean)))
@@ -2426,14 +2422,10 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def stringSplit(s: Value, regex: Value, limit: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(split(s, regex, Some(constantInt(limit))))
 
-  // toCharArray: a new array of the length of the string (allocated in the library)
+  // toCharArray: a new array of the length of the string (allocated in the library), if all patterns agree on it
+  // (array lengths are tracked, see AbstractArray.knownLength); the characters are the unit int
   override def stringToCharArray(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s): c =>
-      val chars = exactStrings(c).map(_.flatMap(_.toSeq).distinct)
-      val element = chars match
-        case Some(Seq(ch)) => Value.Int32(int32(ch.toInt))
-        case _ => topInt
-      interp.makeArrayOfLength(site)(arrayAlloc(site), element, ArrayType(CharType), decided(c)(_.exact.map(_.length))))
+    Some(onString(s)(c => interp.makeArrayOfLength(site)(arrayAlloc(site), topInt, ArrayType(CharType), decided(c)(_.exact.map(_.length)))))
 
   override def stringGetBytes(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onString(s)(_ => interp.makeArrayOfLength(site)(arrayAlloc(site), topInt, ArrayType(ByteType), None)))

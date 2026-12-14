@@ -163,8 +163,10 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
 * **Strings**: `concat`, `substring`, `valueOf`, `trim`, case conversions, `replace`, `split`, `toCharArray`,
   `getBytes`, the `toString` methods of primitives and boxes, `toHexString`, and string builders compute patterns.
   The models of methods that return a boolean (`isEmpty`, `equals`, `startsWith`, `endsWith`, `contains`,
-  `equalsIgnoreCase`, ...) return the unit boolean and only decide their exceptions, because the unit domain cannot
-  represent a decision. `String.valueOf(obj)` and `Object.toString` call the program's `toString` and `hashCode`.
+  `equalsIgnoreCase`, ...) or a number (`length`, `hashCode`, `indexOf`, `charAt`, the `length` of builders) return
+  the unit value and only decide their exceptions (`charAt` by the index and the prefixes of the patterns), because
+  the unit domains cannot represent a decision or a number. `toCharArray` keeps the length of the array if the
+  patterns agree on it (array lengths are tracked separately). `String.valueOf(obj)` and `Object.toString` call the program's `toString` and `hashCode`.
 * **Enums**: the constructor stores name and ordinal, and `name`, `toString` and `ordinal` read them.
 * **Printing**: `print`, `println`, `printf` and `format` of `PrintStream`, also on unknown receivers such as
   `System.out`; `print(Object)` calls the program's `toString`.
@@ -188,8 +190,9 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
 interpreter in `ReflectionLookup`):
 
 * `getName`, `getSimpleName`, `getSuperclass`, `getComponentType` and `cast` of known classes are exact. The boolean
-  queries (`isInstance`, `isAssignableFrom`, `isInterface`, `isArray`, `isPrimitive`, ...) only decide their
-  exceptions and return the unit boolean.
+  queries (`isInstance`, `isAssignableFrom`, `isInterface`, `isArray`, `isPrimitive`, ...) and the numeric ones
+  (`getModifiers`, `getParameterCount`, the access flags of classes) only decide their exceptions and return the unit
+  value, without an alternative per reflective object.
 * `Class.getEnumConstants` returns a copy of the array that `values()` of the enum of the program returns, `null` for
   classes that are no enums, and an unknown array for the enums of the library.
 * `Class.forName`, `getMethod`, `getDeclaredMethod`, `getField` and `getDeclaredField` resolve names that are string
@@ -212,3 +215,5 @@ enumerate the positions of their int arguments within the handle's arity), `Cons
 `CallSite.getTarget`. Lambdas of `LambdaMetafactory` are views of the functional interface whose method calls the
 implementation handle, with the arguments cast to the instantiated method type. An unknown handle calls every
 compatible member of the program. The access methods of `VarHandle` may throw the JDK's runtime exceptions.
+`MethodType.parameterCount`, `hasPrimitives` and `Lookup.lookupModes` return the unit value of their type without
+an alternative per method type or lookup.

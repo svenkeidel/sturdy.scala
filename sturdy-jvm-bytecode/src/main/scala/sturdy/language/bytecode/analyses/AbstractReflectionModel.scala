@@ -126,11 +126,18 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
   // of onClass without a fork per class object. The class objects yield `known` (the unknown boolean by default),
   // other objects, arrays and unknown objects yield unknownResult, and null a NullPointerException.
   private def classBool(v: Value)(known: => Value = Value.Int32(topI32))(using Site): Value =
+    reflectiveUnit(v, BooleanType)(classObjectType(_).isDefined)(known)
+
+  // the result of a reflective operation whose result type is abstracted by a unit domain (booleans and numbers, see
+  // abstractions.Numbers): the reflective objects are not inspected, the outcomes are those of onReflective without a
+  // fork per object. The objects for which `isKnown` holds yield `known` (the unit value of the result type by
+  // default), other objects, arrays and unknown objects yield unknownResult, and null a NullPointerException.
+  private def reflectiveUnit(v: Value, resultType: Type)(isKnown: AbstractObject => Boolean)(known: => Value = topOf(resultType))(using Site): Value =
     val r = ref(v)
-    val alts = Option.when(r.objects.exists(classObjectType(_).isDefined))(() => known) ++
-      Option.when(r.unknown || r.arrays.nonEmpty || r.objects.exists(classObjectType(_).isEmpty))(() => unknownResult(BooleanType)) ++
+    val alts = Option.when(r.objects.exists(isKnown))(() => known) ++
+      Option.when(r.unknown || r.arrays.nonEmpty || r.objects.exists(!isKnown(_)))(() => unknownResult(resultType)) ++
       Option.when(r.maybeNull)(() => npe)
-    if alts.isEmpty then unknownResult(BooleanType) else alternatives(alts.toSeq)
+    if alts.isEmpty then unknownResult(resultType) else alternatives(alts.toSeq)
 
   private def member(o: AbstractObject): Option[ClassMember] = objectSite(o) match
     case Some(Site.ReflectiveMember(m)) => Some(m)
@@ -438,7 +445,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
   override def classIsEnum(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(classBool(cls)())
   override def reflectionGetClassAccessFlags(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, IntegerType)(t => int(classAccessFlags(t))))
+    Some(reflectiveUnit(cls, IntegerType)(classObjectType(_).isDefined)())
   override def classGetSuperclass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ClassType.Class):
       case _: ArrayType => classObject(ClassType.Object)
@@ -608,12 +615,9 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
       case (_, f: Field) => classObject(f.classFile.thisType)
       case _ => topOf(ClassType.Class))
   override def memberGetModifiers(member: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onReflective(member, IntegerType)(this.member):
-      case (_, m: Method) => int(methodModifiers(m))
-      case (_, f: Field) => int(fieldModifiers(f))
-      case _ => topOf(IntegerType))
+    Some(reflectiveUnit(member, IntegerType)(this.member(_).isDefined)())
   override def executableGetParameterCount(executable: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onMethod(executable, IntegerType)((_, m) => int(m.parameterTypes.size)))
+    Some(reflectiveUnit(executable, IntegerType)(this.member(_).exists(_.isInstanceOf[Method]))())
   override def methodGetReturnType(method: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onMethod(method, ClassType.Class)((_, m) => classObject(m.returnType)))
   override def fieldGetType(field: Value)(using site: Site, fixed: Fixed): Option[Value] =

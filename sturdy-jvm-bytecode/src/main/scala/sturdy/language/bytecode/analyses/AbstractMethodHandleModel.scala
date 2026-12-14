@@ -125,6 +125,17 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
 
   // the variants of onRef, onClass, onString and onMethodType with the alternatives for unknown values first (for
   // blocks)
+  // the result of an operation whose result type is abstracted by a unit domain (booleans and numbers, see
+  // abstractions.Numbers): the objects are not inspected, the outcomes are those of onRef without a fork per object.
+  // The objects for which `isKnown` holds yield the unit value of the result type, other objects, arrays and unknown
+  // objects yield unknownResult, and null a NullPointerException.
+  private def unitResult(v: Value, resultType: Type)(isKnown: AbstractObject => Boolean)(using Site): Value =
+    val r = ref(v)
+    val alts = Option.when(r.objects.exists(isKnown))(() => topOf(resultType)) ++
+      Option.when(r.unknown || r.arrays.nonEmpty || r.objects.exists(!isKnown(_)))(() => unknownResult(resultType)) ++
+      Option.when(r.mayBeNull)(() => npe)
+    if alts.isEmpty then unknownResult(resultType) else alternatives(alts.toSeq)
+
   private def onRefOr(v: Value, unknown: => Value, isNull: => Value)(obj: AbstractObject => Value): Value = onRef(v)(obj)(unknown)(isNull)
   private def onClassOr(v: Value, unknown: => Value)(f: Type => Value)(using Site): Value = onClass(v)(f)(unknown)
   private def onStringOr(v: Value, unknown: => Value)(f: String => Value)(using Site): Value = onString(v)(f)(unknown)
@@ -318,7 +329,8 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
       case Some(n) if 0 <= n && n <= 255 => methodTypeObject(descriptor(Seq.fill(n)(ClassType.Object), ClassType.Object))
       case Some(_) => throwClass(IllegalArgument)
       case None => mayThrow(unknownObject, IllegalArgument))),
-    op(s"$MT.parameterCount()I")(a => mtOp(d => int(d.parametersCount), IntegerType)(a(0))),
+    // numbers and booleans are abstracted by unit domains (see abstractions.Numbers): the method type is not inspected
+    op(s"$MT.parameterCount()I")(a => Some(unitResult(a(0), IntegerType)(methodTypeOf(_).isDefined))),
     op(s"$MT.returnType()$Cls")(a => mtOp(d => interp.classObject(d.returnType), ClassType.Class)(a(0))),
     op(s"$MT.parameterType(I)$Cls")(a => mtOp(d => indexed(a(1), d.parametersCount)(k => interp.classObject(d.parameterType(k))), ClassType.Class)(a(0))),
     op(s"$MT.changeReturnType($Cls)$MTD")(a => mtOp(d => onClass(a(1))(t => methodTypeObject(descriptor(d.parameterTypes, t)))(unknownObject), MethodTypeClass)(a(0))),
@@ -336,8 +348,7 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
     op(s"$MT.unwrap()$MTD")(a => mapTypes(a(0), unwrap)),
     op(s"$MT.erase()$MTD")(a => mapTypes(a(0), erase)),
     op(s"$MT.generic()$MTD")(a => mapTypes(a(0), _ => ClassType.Object)),
-    // booleans are abstracted by the unit domain (see abstractions.Numbers): the method type is not inspected
-    op(s"$MT.hasPrimitives()Z")(a => mtOp(_ => topOf(BooleanType), BooleanType)(a(0))),
+    op(s"$MT.hasPrimitives()Z")(a => Some(unitResult(a(0), BooleanType)(methodTypeOf(_).isDefined))),
     op(s"$MT.toMethodDescriptorString()$Str")(a => mtOp(d => interp.makeStringObj(d.toJVMDescriptor), ClassType.String)(a(0))),
     op(s"$MT.toString()$Str")(a => mtOp(d => interp.makeStringObj(d.parameterTypes.map(simpleName).mkString("(", ",", ")") + simpleName(d.returnType)), ClassType.String)(a(0))),
 
@@ -345,9 +356,8 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
     op(s"java/lang/invoke/MethodHandles$$Lookup.lookupClass()$Cls")(a => Some(onRef(a(0))(o => lookupOf(o) match
       case Some((c, _)) => interp.classObject(c)
       case None => unknownResult(ClassType.Class))(unknownResult(ClassType.Class))(npe))),
-    op(s"java/lang/invoke/MethodHandles$$Lookup.lookupModes()I")(a => Some(onRef(a(0))(o => lookupOf(o) match
-      case Some((_, m)) => int(m)
-      case None => unknownResult(IntegerType))(unknownResult(IntegerType))(npe))),
+    // the modes are the unit int (see parameterCount)
+    op(s"java/lang/invoke/MethodHandles$$Lookup.lookupModes()I")(a => Some(unitResult(a(0), IntegerType)(lookupOf(_).isDefined))),
     op(s"java/lang/invoke/MethodHandle.type()$MTD")(a => Some(onRef(a(0))(o => handleOf(o) match
       case Some(Site.MethodHandleObject(_, Some(d), _, _)) => methodTypeObject(d)
       case _ => unknownResult(MethodTypeClass))(unknownResult(MethodTypeClass))(npe))),
