@@ -6,8 +6,12 @@ Source: `JDKModelsTest.scala` (object `JDKModelTargets`, class `JDKModelsTest`),
 
 ## What the suite tests
 
-The targets are the public static methods of `src/test/java/sturdy/language/bytecode/programs/JDKModelTargets.java`,
-one or more per model of a JDK method (or per exception case of a model). A typical target stores objects of the
+The targets are the public static methods of `src/test/java/sturdy/language/bytecode/programs/JDKModelTargets.java`
+and `ModelTargets.java` (test names `ModelTargets.<target>`), one or more per model of a JDK method (or per exception
+case of a model). `JDKModelTargets` also has targets for the summaries of frequently called JDK methods (exceptions,
+`String.format`, boxes, `Math`, `Thread`, `Arrays`, `Objects`, executors, ...); `ModelTargets` applies the operations
+that no other target applied, so that every model and summary has a test (checked by
+[`ModelCoverageTest`](ModelCoverageTest.md)). A typical target stores objects of the
 program in a library data structure, gets them back and calls a method of the program on them. Other targets
 exercise the reflection API, method handles and lambdas, var handles, `Unsafe`, threads, the file system, child
 processes, proxies, string builders, the XML parsers and `ServiceLoader`.
@@ -23,6 +27,11 @@ For each target there are two tests:
    runs with the global heap and with the flow-sensitive heap.
 2. **The concrete interpreter against the JVM.** The concrete interpreter, which is the reference of the first test,
    must return the same result as the JVM.
+
+A target that calls a native or library method that the concrete interpreter cannot run (e.g., `System.setOut0`, pipes,
+`FileChannel.map`) cannot be a target; its operation is listed as untested in `ModelCoverageTest`. The result of a
+target must not depend on behavior that the concrete interpreter does not reproduce (e.g., `wait` outside of a
+`synchronized` block, which the JVM rejects).
 
 A further test checks that the interfaces of the models (`JDKModels`, `ReflectionModels`, `UnsafeModels`,
 `VarHandleModels`) cover disjoint sets of JDK methods, and that every operation names a method of the JDK.
@@ -84,3 +93,16 @@ Commit `da24f068` (documented in `217f9e1b`). Switches: default 4, 5, 7, 8, 11.
 Commits `bb708ba9` (11 new targets for the models of strings, enums, identity, printing and class-loader natives),
 `aa81a4c0` (JDK 25 natives in both interpreters) and `4784b593` (the JDK 25 stack walker, `sleep` and reference
 natives are version-specific). Switches: default 4, 5, 6, 7, 8, 11, 13. No results are documented for these commits.
+
+### 2026-12-14: models prompted by NJR-1; ModelCoverageTest
+
+Not yet committed at the time of the run (on `claude/relaxed-cerf-hbzyi7`). Switches: default 4, 5, 6, 7, 8, 11, 13.
+
+* New models: `Arrays.copyOf`/`copyOfRange`, `Vector.copyInto`, `Properties`, `Class.getEnumConstants`, `EnumSet`
+  of the JDK's classes, program subclasses of containers calling overridden methods, comparisons in both directions,
+  `toString` of views, `AtomicReference`, `AbstractMap.SimpleEntry`, `requireNonNull` with a supplier,
+  `DriverAction.deregister`; summaries of about 1,800 frequently called JDK methods (`commonSummary`).
+* New targets: 27 in `JDKModelTargets` and 53 in `ModelTargets`.
+* An earlier run of the six suites had 23 failing tests (6 unsound models or summaries, and 5 targets that the
+  concrete interpreter cannot run); after the fixes all tests of the suite pass (results of the full run below).
+

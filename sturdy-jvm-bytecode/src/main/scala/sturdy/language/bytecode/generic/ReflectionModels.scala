@@ -64,6 +64,8 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   def classGetClassFileVersion0(cls: V)(using Site, Fixed): Option[V] = None
   def classGetEnclosingMethod0(cls: V)(using Site, Fixed): Option[V] = None
   def classGetEnumConstantsShared(cls: V)(using Site, Fixed): Option[V] = None
+  // Class.getEnumConstants: a copy of the constants of the enum (null if the class is no enum)
+  def classGetEnumConstants(cls: V)(using Site, Fixed): Option[V] = None
   def classNewInstance(cls: V)(using Site, Fixed): Option[V] = None
   def classGetNestHost0(cls: V)(using Site, Fixed): Option[V] = None
   def classGetPermittedSubclasses0(cls: V)(using Site, Fixed): Option[V] = None
@@ -228,6 +230,7 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
     op(s"$Class.getClassFileVersion0()I")(a => classGetClassFileVersion0(a(0))),
     op(s"$Class.getEnclosingMethod0()[$Obj")(a => classGetEnclosingMethod0(a(0))),
     op(s"$Class.getEnumConstantsShared()[$Obj")(a => classGetEnumConstantsShared(a(0))),
+    op(s"$Class.getEnumConstants()[$Obj")(a => classGetEnumConstants(a(0))),
     op(s"$Class.newInstance()$Obj")(a => classNewInstance(a(0))),
     op(s"$Class.getNestHost0()$Cls")(a => classGetNestHost0(a(0))),
     op(s"$Class.getPermittedSubclasses0()$ClsArr")(a => classGetPermittedSubclasses0(a(0))),

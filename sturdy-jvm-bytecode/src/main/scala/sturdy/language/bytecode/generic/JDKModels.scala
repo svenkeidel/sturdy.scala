@@ -98,6 +98,17 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def suppliedThreadLocalInitialValue(threadLocal: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
+  // java.util.concurrent.atomic.AtomicReference
+
+  def atomicReferenceInit(ref: V, value: Option[V])(using Site, Fixed): Option[V] = None
+  def atomicReferenceGet(ref: V)(using Site, Fixed): Option[V] = None
+  def atomicReferenceSet(ref: V, value: V)(using Site, Fixed): Option[V] = None
+  def atomicReferenceCompareAndSet(ref: V, expected: V, value: V)(using Site, Fixed): Option[V] = None
+  def atomicReferenceGetAndSet(ref: V, value: V)(using Site, Fixed): Option[V] = None
+  def atomicReferenceUpdate(ref: V, function: V, x: Option[V], returnsNew: Boolean)(using Site, Fixed): Option[V] = None
+  def atomicReferenceToString(ref: V)(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
   // java.lang.ref.Reference and its subclasses (SoftReference, WeakReference, PhantomReference)
 
   def referenceInit(reference: V, referent: V)(using Site, Fixed): Option[V] = None
@@ -302,11 +313,18 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def objectsRequireNonNull(obj: V)(using Site, Fixed): Option[V] = None
   // requireNonNull(Object, String) and requireNonNull(Object, Supplier)
   def objectsRequireNonNull(obj: V, message: V)(using Site, Fixed): Option[V] = None
+  // requireNonNull(obj, Supplier<String>): the supplier is called if obj is null
+  def objectsRequireNonNullSupplier(obj: V, supplier: V)(using Site, Fixed): Option[V] = None
   def objectsRequireNonNullElse(obj: V, defaultObj: V)(using Site, Fixed): Option[V] = None
   // the overloads of Arrays.fill for each component type
   def arraysFill(array: V, value: V)(using Site, Fixed): Option[V] = None
   def arraysFill(array: V, fromIndex: V, toIndex: V, value: V)(using Site, Fixed): Option[V] = None
   def arraysAsList(array: V)(using Site, Fixed): Option[V] = None
+  // Arrays.copyOf and copyOfRange (for every component type; the variants with a Class give the type of the copy)
+  def arraysCopyOf(original: V, newLength: V)(using Site, Fixed): Option[V] = None
+  def arraysCopyOf(original: V, newLength: V, newType: V)(using Site, Fixed): Option[V] = None
+  def arraysCopyOfRange(original: V, from: V, to: V)(using Site, Fixed): Option[V] = None
+  def arraysCopyOfRange(original: V, from: V, to: V, newType: V)(using Site, Fixed): Option[V] = None
   def collectionsUnmodifiableCollection(c: V)(using Site, Fixed): Option[V] = None
   def collectionsSynchronizedCollection(c: V)(using Site, Fixed): Option[V] = None
   def collectionsUnmodifiableList(list: V)(using Site, Fixed): Option[V] = None
@@ -455,6 +473,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def vectorRemoveAllElements(vector: V)(using Site, Fixed): Option[V] = None
   def vectorElements(vector: V)(using Site, Fixed): Option[V] = None
   def vectorCapacity(vector: V)(using Site, Fixed): Option[V] = None
+  def vectorCopyInto(vector: V, array: V)(using Site, Fixed): Option[V] = None
   def stackPush(stack: V, e: V)(using Site, Fixed): Option[V] = None
   def stackPop(stack: V)(using Site, Fixed): Option[V] = None
   def stackPeek(stack: V)(using Site, Fixed): Option[V] = None
@@ -518,6 +537,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def dictionaryKeys(dictionary: V)(using Site, Fixed): Option[V] = None
   def dictionaryElements(dictionary: V)(using Site, Fixed): Option[V] = None
   def hashtableContains(table: V, value: V)(using Site, Fixed): Option[V] = None
+  // java.util.Properties: the property of a key (the value if it is a string), with a default value; setProperty puts
+  // the property and returns the previous value
+  def propertiesGetProperty(props: V, key: V)(using Site, Fixed): Option[V] = None
+  def propertiesGetProperty(props: V, key: V, defaultValue: V)(using Site, Fixed): Option[V] = None
+  def propertiesSetProperty(props: V, key: V, value: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // java.util.Iterator, ListIterator, Enumeration and Map.Entry
@@ -536,6 +560,8 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def enumerationNextElement(e: V)(using Site, Fixed): Option[V] = None
   def entryGetKey(entry: V)(using Site, Fixed): Option[V] = None
   def entryGetValue(entry: V)(using Site, Fixed): Option[V] = None
+  def simpleEntryInit(entry: V, key: V, value: V)(using Site, Fixed): Option[V] = None
+  def simpleEntryInitFrom(entry: V, other: V)(using Site, Fixed): Option[V] = None
   def entryToString(entry: V)(using Site, Fixed): Option[V] = None
   def entryEquals(entry: V, o: V)(using Site, Fixed): Option[V] = None
   def entryHashCode(entry: V)(using Site, Fixed): Option[V] = None
@@ -618,18 +644,33 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
 
   override def modeledMethods: Set[String] = methodOps.keySet ++ stackOps.keySet
 
-  override protected def resolve(mth: Method): Option[Op] =
+  // the operations of the families for the methods that a class of the JDK in the family declares (the families of
+  // collections and maps share the operations of the constructors)
+  override def operationKeys: Set[String] = modeledMethods ++ Set(RegisterNativesKey) ++
+    families.flatMap: f =>
+      val classes = f.types.flatMap(t => modelProject.classHierarchy.allSubtypes(t, reflexive = true)).flatMap(modelProject.classFile)
+      f.ops.keySet.filter((name, desc) => classes.exists(_.findMethod(name, MethodDescriptor(desc)).exists(m => !m.isStatic && (m.isPublic || m.isProtected)))).map(familyKey(f, _))
+
+  // the key of the operation of a family for the method with the name and descriptor
+  private def familyKey(f: Family, key: (String, String)): String = s"${f.types.head.fqn}.${key._1}${key._2}"
+
+  private val RegisterNativesKey = "*.registerNatives()V"
+
+  override protected def resolve(mth: Method): Option[(String, Op)] =
     val cls = mth.classFile.thisType
     val key = (mth.name, mth.descriptor.toJVMDescriptor)
     val fullKey = MethodModels.key(mth)
-    methodOps.get(fullKey).orElse(stackOps.get(fullKey))
-      .orElse(Option.when(mth.isNative && key == ("registerNatives", "()V"))(_ => registerNatives(cls)))
+    methodOps.get(fullKey).orElse(stackOps.get(fullKey)).map(fullKey -> _)
+      .orElse(Option.when(mth.isNative && key == ("registerNatives", "()V"))(RegisterNativesKey -> ((_ => registerNatives(cls)): Op)))
       .orElse:
         // the methods of the classes of the JDK that implement or extend the interfaces and classes of the families
         if mth.isStatic || !modelProject.isLibraryType(cls) then None
-        else families.iterator.filter(f => f.types.exists(isLibrarySubtype(cls, _))).flatMap(_.ops.get(key)).nextOption()
+        else families.iterator.filter(f => f.types.exists(isLibrarySubtype(cls, _)))
+          .flatMap(f => f.ops.get(key).map(familyKey(f, key) -> _)).nextOption()
 
   private val Coll = "Ljava/util/Collection;"
+
+  private val AtomicRef = "java/util/concurrent/atomic/AtomicReference"
 
   // the methods of a class or interface of the JDK, by their declaring class, name and descriptor
   protected lazy val methodOps: Map[String, Op] = Map(
@@ -702,6 +743,25 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/ThreadLocal.initialValue()$Obj")(a => threadLocalInitialValue(a(0))),
     op(s"java/lang/ThreadLocal.withInitial(Ljava/util/function/Supplier;)Ljava/lang/ThreadLocal;")(a => threadLocalWithInitial(a(0))),
     op(s"java/lang/ThreadLocal$$SuppliedThreadLocal.initialValue()$Obj")(a => suppliedThreadLocalInitialValue(a(0))),
+
+    op(s"java/util/AbstractMap$$SimpleEntry.<init>($Obj$Obj)V")(a => simpleEntryInit(a(0), a(1), a(2))),
+    op(s"java/util/AbstractMap$$SimpleEntry.<init>(Ljava/util/Map$$Entry;)V")(a => simpleEntryInitFrom(a(0), a(1))),
+    op(s"java/util/AbstractMap$$SimpleImmutableEntry.<init>($Obj$Obj)V")(a => simpleEntryInit(a(0), a(1), a(2))),
+    op(s"java/util/AbstractMap$$SimpleImmutableEntry.<init>(Ljava/util/Map$$Entry;)V")(a => simpleEntryInitFrom(a(0), a(1))),
+    op(s"$AtomicRef.<init>()V")(a => atomicReferenceInit(a(0), None)),
+    op(s"$AtomicRef.<init>($Obj)V")(a => atomicReferenceInit(a(0), Some(a(1)))),
+    op(s"$AtomicRef.toString()$Str")(a => atomicReferenceToString(a(0))),
+    op(s"$AtomicRef.getAndUpdate(Ljava/util/function/UnaryOperator;)$Obj")(a => atomicReferenceUpdate(a(0), a(1), None, false)),
+    op(s"$AtomicRef.updateAndGet(Ljava/util/function/UnaryOperator;)$Obj")(a => atomicReferenceUpdate(a(0), a(1), None, true)),
+    op(s"$AtomicRef.getAndAccumulate(${Obj}Ljava/util/function/BinaryOperator;)$Obj")(a => atomicReferenceUpdate(a(0), a(2), Some(a(1)), false)),
+    op(s"$AtomicRef.accumulateAndGet(${Obj}Ljava/util/function/BinaryOperator;)$Obj")(a => atomicReferenceUpdate(a(0), a(2), Some(a(1)), true)))
+    ++ Seq("get", "getPlain", "getOpaque", "getAcquire").map(n => op(s"$AtomicRef.$n()$Obj")(a => atomicReferenceGet(a(0))))
+    ++ Seq("set", "lazySet", "setPlain", "setOpaque", "setRelease").map(n => op(s"$AtomicRef.$n($Obj)V")(a => atomicReferenceSet(a(0), a(1))))
+    ++ Seq("compareAndSet", "weakCompareAndSet", "weakCompareAndSetPlain", "weakCompareAndSetVolatile", "weakCompareAndSetAcquire",
+      "weakCompareAndSetRelease").map(n => op(s"$AtomicRef.$n($Obj$Obj)Z")(a => atomicReferenceCompareAndSet(a(0), a(1), a(2))))
+    ++ Seq("compareAndExchange", "compareAndExchangeAcquire", "compareAndExchangeRelease")
+      .map(n => op(s"$AtomicRef.$n($Obj$Obj)$Obj")(a => atomicReferenceGetAndSet(a(0), a(2))))
+    ++ Seq(op(s"$AtomicRef.getAndSet($Obj)$Obj")(a => atomicReferenceGetAndSet(a(0), a(1)))) ++ Seq(
 
     op(s"java/lang/ref/Reference.get0()$Obj")(a => referenceGet0(a(0))),
     op(s"java/lang/ref/Reference.refersTo0($Obj)Z")(a => referenceRefersTo0(a(0), a(1))),
@@ -841,7 +901,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
 
     op(s"java/util/Objects.requireNonNull($Obj)$Obj")(a => objectsRequireNonNull(a(0))),
     op(s"java/util/Objects.requireNonNull($Obj$Str)$Obj")(a => objectsRequireNonNull(a(0), a(1))),
-    op(s"java/util/Objects.requireNonNull(${Obj}Ljava/util/function/Supplier;)$Obj")(a => objectsRequireNonNull(a(0), a(1))),
+    op(s"java/util/Objects.requireNonNull(${Obj}Ljava/util/function/Supplier;)$Obj")(a => objectsRequireNonNullSupplier(a(0), a(1))),
     op(s"java/util/Objects.requireNonNullElse($Obj$Obj)$Obj")(a => objectsRequireNonNullElse(a(0), a(1))),
     op(s"java/util/Arrays.asList([$Obj)Ljava/util/List;")(a => arraysAsList(a(0))),
     op(s"java/util/Collections.unmodifiableCollection($Coll)$Coll")(a => collectionsUnmodifiableCollection(a(0))),
@@ -939,7 +999,16 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op(s"$cls.append(${t.toJVMTypeName})L$cls;")(a => stringBuilderAppend(a(0), a(1), t)))
   ) ++ Seq("Z", "B", "C", "S", "I", "J", "F", "D", Obj).flatMap(t => Seq(
     op(s"java/util/Arrays.fill([$t$t)V")(a => arraysFill(a(0), a(1))),
-    op(s"java/util/Arrays.fill([${t}II$t)V")(a => arraysFill(a(0), a(1), a(2), a(3)))))
+    op(s"java/util/Arrays.fill([${t}II$t)V")(a => arraysFill(a(0), a(1), a(2), a(3))),
+    op(s"java/util/Arrays.copyOf([${t}I)[$t")(a => arraysCopyOf(a(0), a(1))),
+    op(s"java/util/Arrays.copyOfRange([${t}II)[$t")(a => arraysCopyOfRange(a(0), a(1), a(2))))
+  ) ++ Seq(
+    op(s"java/util/Arrays.copyOf([${Obj}I$Cls)[$Obj")(a => arraysCopyOf(a(0), a(1), a(2))),
+    op(s"java/util/Arrays.copyOfRange([${Obj}II$Cls)[$Obj")(a => arraysCopyOfRange(a(0), a(1), a(2), a(3))),
+    op(s"java/util/Vector.copyInto([$Obj)V")(a => vectorCopyInto(a(0), a(1))),
+    op(s"java/util/Properties.getProperty($Str)$Str")(a => propertiesGetProperty(a(0), a(1))),
+    op(s"java/util/Properties.getProperty($Str$Str)$Str")(a => propertiesGetProperty(a(0), a(1), a(2))),
+    op(s"java/util/Properties.setProperty($Str$Str)$Obj")(a => propertiesSetProperty(a(0), a(1), a(2))))
 
   // a family of methods: the methods of the classes of the JDK that are subtypes of one of the types, by their name
   // and descriptor

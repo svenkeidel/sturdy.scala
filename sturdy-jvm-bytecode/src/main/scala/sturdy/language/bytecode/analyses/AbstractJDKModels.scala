@@ -365,6 +365,9 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     v.asRef.objects.foreach(o => store.write(fieldAddr(o, Backing), backingValue))
     v
 
+  // an entry of the map (e.g., the argument of removeEldestEntry that LinkedHashMap.put passes)
+  def entryOf(map: Value)(using site: Site): Value = view(ViewKind.Entry, map, EntryType)
+
   // a collection with its own contents, allocated at the call site
   private def owned(cls: ClassType)(using site: Site): Value =
     interp.createObject(cls)(using Site.LibraryView(ViewKind.Owned, site))
@@ -432,6 +435,55 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       val tl = interp.createObject(SuppliedThreadLocalType)
       tl.asRef.objects.foreach(o => store.write(fieldAddr(o, ThreadLocalSupplier), s))
       tl)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.concurrent.atomic.AtomicReference: the value is stored at a synthetic field of the object (the analyzed
+  // program has a single thread, so a compareAndSet may or may not succeed, and the functions of updateAndGet and
+  // accumulateAndGet are called once). An unknown receiver holds an unknown value, and the values that the program
+  // stores in it become unknown.
+
+  private val AtomicReferenceType = ClassType("java/util/concurrent/atomic/AtomicReference")
+  private val AtomicValue = FieldIdent(AtomicReferenceType, "$value", ClassType.Object)
+
+  private def atomicValue(ref: Value)(using Site): Value =
+    val r = ref.asRef
+    alternatives(r.objects.toSeq.map(o => () => store.read(fieldAddr(o, AtomicValue)) match
+        case sturdy.data.JOptionA.Some(v) => v
+        case sturdy.data.JOptionA.NoneSome(v) => alternatives(Seq(() => v, () => nullValue))
+        case _ => nullValue)
+      ++ Option.when(r.unknown || r.objects.isEmpty)(() => unknownValue))
+
+  private def setAtomicValue(ref: Value, value: Value): Unit =
+    val r = ref.asRef
+    r.objects.foreach(o => store.write(fieldAddr(o, AtomicValue), value))
+    if r.unknown then makeUnknown(value, "stored in an unknown AtomicReference")
+
+  // the methods are called on non-null receivers (the invoke instruction checks the receiver)
+  override def atomicReferenceInit(ref: Value, value: Option[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    setAtomicValue(ref, value.getOrElse(nullValue))
+    Some(void)
+  override def atomicReferenceGet(ref: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(atomicValue(ref))
+  override def atomicReferenceSet(ref: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    setAtomicValue(ref, value)
+    Some(void)
+  override def atomicReferenceCompareAndSet(ref: Value, expected: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    maybe(setAtomicValue(ref, value))
+    Some(topInt)
+  // getAndSet, and compareAndExchange (which returns the old value whether or not it succeeds)
+  override def atomicReferenceGetAndSet(ref: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val old = atomicValue(ref)
+    setAtomicValue(ref, value)
+    Some(old)
+  override def atomicReferenceUpdate(ref: Value, function: Value, x: Option[Value], returnsNew: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(function): f =>
+      val old = atomicValue(ref)
+      val updated = x match
+        case None => apply(f, UnaryOperatorType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", Seq(old))
+        case Some(v) => apply(f, ClassType("java/util/function/BinaryOperator"), "apply", ObjObj, Seq(old, v))
+      setAtomicValue(ref, updated)
+      if returnsNew then updated else old)
+  // String.valueOf of the value
+  override def atomicReferenceToString(ref: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(valueOf(atomicValue(ref)))
 
   // -------------------------------------------------------------------------------------------------------------
   // library methods that call methods of the program any number of times and in any order (e.g., the handlers of
@@ -668,6 +720,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private val DriverType = ClassType("java/sql/Driver")
   private val SQLException = ClassType("java/sql/SQLException")
   private val Drivers: AddrSet = PowersetAddr(Set(Addr.Static(FieldIdent(DriverManagerType, "$drivers", ClassType.Object))))
+  private val DriverActionType = ClassType("java/sql/DriverAction")
+  private val DriverActions: AddrSet = PowersetAddr(Set(Addr.Static(FieldIdent(DriverManagerType, "$actions", ClassType.Object))))
 
   private def registeredDrivers()(using site: Site, fixed: Fixed): Option[Value] =
     ServiceProviders.of(project).getOrElse(DriverType, Seq()).filter(p => project.classFile(p).isDefined)
@@ -703,8 +757,13 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       void)
 
   override def driverManagerRegisterDriver(driver: Value)(using site: Site, fixed: Fixed): Option[Value] = registerDriver(driver)
-  override def driverManagerRegisterDriver(driver: Value, action: Value)(using site: Site, fixed: Fixed): Option[Value] = registerDriver(driver)
-  override def driverManagerDeregisterDriver(driver: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(void)
+  override def driverManagerRegisterDriver(driver: Value, action: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if !action.asRef.isDefinitelyNull then store.write(DriverActions, Value.ReferenceValue(action.asRef.copy(maybeNull = false)))
+    registerDriver(driver)
+  // calls deregister of the DriverAction of the driver, if it was registered with one
+  override def driverManagerDeregisterDriver(driver: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    readStatic(DriverActions).foreach(a => maybe(callBack(a, DriverActionType, "deregister", "()V", Seq(), InvokeType.Interface)))
+    Some(void)
   override def driverManagerGetConnection(url: Value)(using site: Site, fixed: Fixed): Option[Value] =
     connection(url, Value.ReferenceValue(topRef.copy(maybeNull = false)))
   override def driverManagerGetConnection(url: Value, info: Value)(using site: Site, fixed: Fixed): Option[Value] = connection(url, info)
@@ -894,19 +953,30 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // directions (e.g., a sorted map compares the key with its keys, a view of it compares its keys with the bounds).
   private def compareKey(container: AbstractObject, key: Value)(using site: Site, fixed: Fixed): Unit =
     val self = Value.ReferenceValue(objectRef(container))
-    val others = read(self, Slot.Elements).getOrElse(key)
-    if isSorted(container) then
-      read(self, Slot.Comparator) match
-        case Some(cmp) =>
-          callBack(cmp, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(key, others), InvokeType.Interface)
-          callBack(cmp, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(others, key), InvokeType.Interface)
-        case None =>
-          callBack(key, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(others), InvokeType.Interface)
-          callBack(others, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(key), InvokeType.Interface)
+    // the key is also compared with itself (TreeMap.put compares the first key with itself)
+    val others = read(self, Slot.Elements).fold(key)(e => joinAll(Seq(() => e, () => key)))
+    if isSorted(container) then compare(read(self, Slot.Comparator), key, others)
     else
       if isHashed(container) then callBack(key, ClassType.Object, "hashCode", "()I", Seq())
-      callBack(key, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(others))
-      callBack(others, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(key))
+      // the library compares in either direction (HashMap: key.equals(k), AbstractCollection.contains: o.equals(e))
+      alternatives(Seq(
+        () => { callBack(key, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(others)); void },
+        () => { callBack(others, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(key)); void }))
+
+  // a comparison of the values a and b by the library, in either direction: with the comparator if it is not null,
+  // otherwise (no comparator, or a comparator that may be null) with compareTo. The alternatives are separate
+  // computations: a comparison that always throws (e.g., compareTo of an object of the program that is not
+  // Comparable) does not cut off the other ones.
+  private def compare(comparator: Option[Value], a: Value, b: Value)(using site: Site, fixed: Fixed): Unit =
+    val cmp = comparator.map(_.asRef)
+    val natural = Option.when(cmp.forall(_.mayBeNull))(Seq(
+      () => { callBack(a, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(b), InvokeType.Interface); void },
+      () => { callBack(b, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(a), InvokeType.Interface); void })).toSeq.flatten
+    val withComparator = cmp.filter(!_.isDefinitelyNull).map(c => Value.ReferenceValue(c.copy(maybeNull = false))).toSeq.flatMap(c => Seq(
+      () => { callBack(c, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(a, b), InvokeType.Interface); void },
+      () => { callBack(c, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(b, a), InvokeType.Interface); void }))
+    val alts = natural ++ withComparator
+    if alts.nonEmpty then alternatives(alts)
 
   // the keys of sorted maps without comparator, Hashtables and priority queues must not be null
   private def checkKey(container: AbstractObject, key: Value)(f: => Value)(using Site): Value =
@@ -955,6 +1025,72 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def arraysFill(array: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(fill(array, value, ranged = false))
   override def arraysFill(array: Value, fromIndex: Value, toIndex: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(fill(array, value, ranged = true))
+
+  // Arrays.copyOf and copyOfRange: a new array (allocated at the call site) with the elements of the original, padded
+  // with the default value of the component type. The copy has the type of the original (or the type of the Class
+  // argument) and the new length (to - from for copyOfRange), if it is known.
+  private def copyOfArray(original: Value, length: Value, newType: Option[Value], ranged: Boolean)(using site: Site, fixed: Fixed): Value =
+    nonNull(original): o =>
+      val knownLength = length match
+        case Value.Int32(IntConst(n)) if n >= 0 => Some(n)
+        case _ => None
+      val copies = o.asRef.arrays.toSeq.flatMap: a =>
+        val types: Seq[ArrayType] = newType match
+          case None => Seq(a.arrayType)
+          case Some(t) => t.asRef.objects.toSeq.map(c => classObjectType(c) match
+            case Some(at: ArrayType) => Some(at)
+            case _ => None) match
+            case ts if ts.nonEmpty && ts.forall(_.isDefined) && !t.asRef.unknown => ts.flatten
+            // an unknown type of the copy: an unknown array
+            case _ => Seq()
+        val elements = store.read(a.elements).getOrElse(elementTop(a))
+        types.map(at => () =>
+          val padded = joinAll(Seq(() => elements, () => interp.defaultValue(at.componentType)))
+          interp.makeArrayOfLength(site)(arrayAlloc(site), padded, at, knownLength))
+      val unknownCopy = Option.when(o.asRef.unknown || o.asRef.objects.nonEmpty ||
+        (newType.nonEmpty && o.asRef.arrays.nonEmpty && copies.isEmpty))(() => unknownValue)
+      val result = alternatives(copies ++ unknownCopy)
+      val exceptions = Seq(ClassType("java/lang/NegativeArraySizeException")) ++
+        (if ranged then Seq(ClassType.ArrayIndexOutOfBoundsException, IllegalArgumentException) else Seq()) ++
+        (if newType.nonEmpty then Seq(ClassType.ArrayStoreException, ClassType.NullPointerException) else Seq())
+      knownLength match
+        case Some(_) if !ranged => mayThrow(result, exceptions.filterNot(_.fqn == "java/lang/NegativeArraySizeException")*)
+        case _ => mayThrow(result, exceptions*)
+
+  override def arraysCopyOf(original: Value, newLength: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(copyOfArray(original, newLength, None, ranged = false))
+  override def arraysCopyOf(original: Value, newLength: Value, newType: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(copyOfArray(original, newLength, Some(newType), ranged = false))
+  private def rangeLength(from: Value, to: Value): Value = (from, to) match
+    case (Value.Int32(IntConst(f)), Value.Int32(IntConst(t))) => Value.Int32(int32(t - f))
+    case _ => topInt
+  override def arraysCopyOfRange(original: Value, from: Value, to: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(copyOfArray(original, rangeLength(from, to), None, ranged = true))
+  override def arraysCopyOfRange(original: Value, from: Value, to: Value, newType: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(copyOfArray(original, rangeLength(from, to), Some(newType), ranged = true))
+
+  // Vector.copyInto: the elements are stored in the array (NullPointerException for a null array,
+  // IndexOutOfBoundsException if it is too short, ArrayStoreException for an element of another type)
+  override def vectorCopyInto(vector: Value, array: Value)(using site: Site, fixed: Fixed): Option[Value] = container(vector): o =>
+    nonNull(array): a =>
+      read(selfOf(o), Slot.Elements).foreach(e => write(a, Slot.Elements, e))
+      mayThrow(void, ClassType.ArrayIndexOutOfBoundsException, ClassType.ArrayStoreException)
+
+  // Properties (a Hashtable of the model): getProperty returns the value of the key if it is a string (otherwise null,
+  // or the default value)
+  private def propertyValue(props: Value, key: Value)(using Site, Fixed): Option[Value] = container(props): o =>
+    nonNull(key): k =>
+      compareKey(o, k)
+      val values = read(selfOf(o), Slot.Values).map: v =>
+        val r = v.asRef
+        Value.ReferenceValue(r.copy(objects = r.objects.filter(_.cls.thisType == ClassType.String),
+          arrays = Set(), maybeNull = true))
+      values.getOrElse(nullValue)
+  override def propertiesGetProperty(props: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = propertyValue(props, key)
+  override def propertiesGetProperty(props: Value, key: Value, defaultValue: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    propertyValue(props, key).map(v => joinAll(Seq(() => v, () => defaultValue)))
+  override def propertiesSetProperty(props: Value, key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onContainer(props)(_ => Some(nonNull(key)(k => nonNull(value)(v => put(props, k, v).get))))
 
   // the constructors
   // the initial capacity must be at least the minimum
@@ -1227,8 +1363,11 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         // a Hashtable does not allow null values
         if isHashtable(o) then nonNull(value)(_ => old) else old
 
+  // containsValue calls equals of the argument, Hashtable.contains (and containsValue of Hashtable) equals of the values
   private def containsValue(map: Value, value: Value)(using Site, Fixed): Option[Value] = container(map): o =>
-    read(selfOf(o), Slot.Values).foreach(v => callBack(value, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(v)))
+    read(selfOf(o), Slot.Values).foreach: v =>
+      if isHashtable(o) then callBack(v, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(value))
+      else callBack(value, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(v))
     if isHashtable(o) then nonNull(value)(_ => topInt) else topInt
 
   private def entryOrNull(o: AbstractObject)(using Site): Value =
@@ -1338,6 +1477,17 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   override def entryGetKey(entry: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry)(o => element(selfOf(o), Slot.Elements))
   override def entryGetValue(entry: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry)(o => element(selfOf(o), Slot.Values))
+  // the entries that the program creates (AbstractMap.SimpleEntry and SimpleImmutableEntry): containers with one key
+  // and one value; the copy constructor calls getKey and getValue of the other entry
+  override def simpleEntryInit(entry: Value, key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry): o =>
+    write(selfOf(o), Slot.Elements, key)
+    write(selfOf(o), Slot.Values, value)
+    void
+  override def simpleEntryInitFrom(entry: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry): o =>
+    nonNull(other): e =>
+      write(selfOf(o), Slot.Elements, callResult(e, EntryType, "getKey", "()Ljava/lang/Object;", Seq(), InvokeType.Interface))
+      write(selfOf(o), Slot.Values, callResult(e, EntryType, "getValue", "()Ljava/lang/Object;", Seq(), InvokeType.Interface))
+      void
   override def entrySetValue(entry: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = container(entry): o =>
     val self = selfOf(o)
     val old = element(self, Slot.Values)
@@ -1352,6 +1502,16 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // is called if the argument is null
   override def objectsRequireNonNull(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nonNull(obj)(v => v))
   override def objectsRequireNonNull(obj: Value, message: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nonNull(obj)(v => v))
+  override def objectsRequireNonNullSupplier(obj: Value, supplier: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val r = obj.asRef
+    Some(alternatives(
+      Option.when(!r.isDefinitelyNull)(() => Value.ReferenceValue(r.copy(maybeNull = false))).toSeq ++
+        Option.when(r.mayBeNull)(() => {
+          // the message of the exception: the result of the supplier (null if the supplier is null)
+          if !supplier.asRef.isDefinitelyNull then
+            callBack(Value.ReferenceValue(supplier.asRef.copy(maybeNull = false)), ClassType("java/util/function/Supplier"), "get", "()Ljava/lang/Object;", Seq(), InvokeType.Interface)
+          throwClass(ClassType.NullPointerException)
+        })))
   override def objectsRequireNonNullElse(obj: Value, defaultObj: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val r = obj.asRef
     Some(alternatives(
@@ -1404,9 +1564,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       mayThrow(void, ClassType.ClassCastException, UnsupportedOperationException, IllegalArgumentException))
   override def collectionsSort(list: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(list): l =>
-      read(l, Slot.Elements).foreach: e =>
-        if comparator.asRef.mayBeNull then callBack(e, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(e), InvokeType.Interface)
-        callBack(comparator, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(e, e), InvokeType.Interface)
+      read(l, Slot.Elements).foreach(e => compare(Some(comparator), e, e))
       mayThrow(void, ClassType.ClassCastException, UnsupportedOperationException, IllegalArgumentException))
   override def collectionsReverse(list: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(list)(_ => mayThrow(void, UnsupportedOperationException)))
@@ -1464,10 +1622,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // List.sort compares the elements with the comparator, or with compareTo if the comparator is null
   override def listSort(list: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] = container(list): o =>
-    read(selfOf(o), Slot.Elements).foreach: e =>
-      if comparator.asRef.mayBeNull then callBack(e, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(e), InvokeType.Interface)
-      if !comparator.asRef.isDefinitelyNull then
-        callBack(comparator, ComparatorType, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", Seq(e, e), InvokeType.Interface)
+    read(selfOf(o), Slot.Elements).foreach(e => compare(Some(comparator), e, e))
     writable(o)(mayThrow(void, ClassType.ClassCastException, IllegalArgumentException, ConcurrentModificationException))
 
   // toArray(IntFunction) calls the generator with 0 and stores the elements in the array that it returns if they fit,
@@ -1592,7 +1747,12 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     val mayBeNull = (elements ++ values).exists(_.asRef.mayBeNull)
     val duplicates = hashed && elements.size > 1
     alternatives(Seq(() => c) ++ Option.when(mayBeNull)(() => throwClass(ClassType.NullPointerException)) ++
-      Option.when(duplicates)(() => throwClass(IllegalArgumentException)))
+      (if duplicates then elements.map(e => () => duplicate(e)) else Seq()))
+
+  // a duplicate element or key: IllegalArgumentException("duplicate element: " + e), which calls toString of e
+  private def duplicate(e: Value)(using Site, Fixed): Value =
+    valueOf(e)
+    throwClass(IllegalArgumentException)
 
   // the varargs overloads (and copyOf): the elements of the array or collection, which may be null or duplicates
   private def immutableFrom(cls: ClassType, source: Value, hashed: Boolean, values: Value => Option[Value] = _ => None)(using Site, Fixed): Value =
@@ -1605,7 +1765,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         write(c, Slot.Elements, Value.ReferenceValue(e.asRef.copy(maybeNull = false)))
       values(s).foreach(v => write(c, Slot.Values, Value.ReferenceValue(v.asRef.copy(maybeNull = false))))
       alternatives(Seq(() => c) ++ Option.when(elements.isDefined)(() => throwClass(ClassType.NullPointerException)) ++
-        Option.when(hashed && elements.isDefined)(() => throwClass(IllegalArgumentException)))
+        (if hashed then elements.map(e => () => duplicate(e)).toSeq else Seq()))
 
   // the factories of other libraries (Guava): a collection or map of the class allocated at the call site, with the
   // elements of the source (an array, a collection, map, view or iterator of the model). For a source that may be an
@@ -1631,13 +1791,33 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // EnumSet: a set of the model (allocated at the call site, Site.LibraryView(Owned), mutable) whose elements are the
   // given constants, or the constants of the enum (the elements of the array that its static method values returns,
   // unknown for enums of the library and unknown classes). EnumSet does not call methods of its elements.
-  // (the concrete class of the JDK for enums with at most 64 constants: the methods of EnumSet are abstract)
-  private val EnumSetType = ClassType("java/util/RegularEnumSet")
+  // The class of the set is the concrete class of the JDK (the methods of EnumSet are abstract): RegularEnumSet for
+  // enums with at most 64 constants, JumboEnumSet for larger ones, both if the enum is not known.
+  private val RegularEnumSetType = ClassType("java/util/RegularEnumSet")
+  private val JumboEnumSetType = ClassType("java/util/JumboEnumSet")
 
-  private def enumSet(elements: Seq[Value])(using Site): Value =
-    val c = owned(EnumSetType)
+  private def enumSet(elements: Seq[Value], enumTypes: Seq[Option[ClassType]])(using Site, Fixed): Value =
+    val classes = (if enumTypes.isEmpty then Seq(None) else enumTypes).distinct.flatMap:
+      case Some(ct) => project.classFile(ct) match
+        case Some(cf) if cf.isEnumDeclaration && !project.isLibraryType(ct) =>
+          // the universe of the set: the constants (Class.getEnumConstantsShared calls values())
+          cf.findMethod("values", MethodDescriptor(s"()[L${ct.fqn};")).foreach: m =>
+            interp.ensureInitialization(m)(ct)
+            interp.invoke(m, Seq())
+          Seq(if cf.fields.count(f => (f.accessFlags & org.opalj.bi.ACC_ENUM.mask) != 0) <= 64 then RegularEnumSetType else JumboEnumSetType)
+        case _ => Seq(RegularEnumSetType, JumboEnumSetType)
+      case None => Seq(RegularEnumSetType, JumboEnumSetType)
+    val c = joinAll(classes.distinct.map(cls => () => owned(cls)))
     elements.foreach(write(c, Slot.Elements, _))
     c
+
+  // the enum classes of the constants (a constant with a body is an instance of a subclass of its enum), None for
+  // unknown values
+  private def enumTypesOf(values: Seq[Value]): Seq[Option[ClassType]] = values.flatMap: v =>
+    val r = v.asRef
+    r.objects.toSeq.map(o => Iterator.iterate(Option(o.cls))(_.flatMap(_.superclassType).flatMap(project.classFile))
+      .takeWhile(_.isDefined).flatten.find(_.superclassType.contains(ClassType("java/lang/Enum"))).map(_.thisType)) ++
+      Option.when(r.unknown || r.arrays.nonEmpty)(None)
 
   // the constants of the enums that the class objects represent, and whether the class may be no enum
   private def enumConstants(cls: Value)(using site: Site, fixed: Fixed): (Seq[Value], Boolean) =
@@ -1659,7 +1839,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private def enumSetOfType(elementType: Value, all: Boolean)(using Site, Fixed): Value =
     nonNull(elementType): t =>
       val (constants, mayNotBeEnum) = enumConstants(t)
-      mayThrow(enumSet(if all then constants else Seq()), (if mayNotBeEnum then Seq(ClassType.ClassCastException) else Seq())*)
+      val types = t.asRef.objects.toSeq.map(classObjectType(_).collect { case ct: ClassType => ct }) ++ Option.when(t.asRef.unknown)(None)
+      mayThrow(enumSet(if all then constants else Seq(), types), (if mayNotBeEnum then Seq(ClassType.ClassCastException) else Seq())*)
 
   override def enumSetAllOf(elementType: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumSetOfType(elementType, all = true))
   override def enumSetNoneOf(elementType: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumSetOfType(elementType, all = false))
@@ -1667,7 +1848,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     val restElements = rest.flatMap(a => read(a, Slot.Elements)).toSeq
     val nonNullElements = (elements ++ restElements).map(e => Value.ReferenceValue(e.asRef.copy(maybeNull = false)))
     val mayBeNull = elements.exists(_.asRef.mayBeNull) || restElements.exists(_.asRef.mayBeNull) || rest.exists(_.asRef.mayBeNull)
-    Some(if mayBeNull then mayThrow(enumSet(nonNullElements), ClassType.NullPointerException) else enumSet(nonNullElements))
+    val set = enumSet(nonNullElements, enumTypesOf(nonNullElements))
+    Some(if mayBeNull then mayThrow(set, ClassType.NullPointerException) else set)
   // the constants between from and to: the constants of the enum of from (which may be a subclass of the enum, for
   // constants with a body)
   override def enumSetRange(from: Value, to: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -1676,11 +1858,13 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         .takeWhile(_.isDefined).flatten.find(_.superclassType.contains(ClassType("java/lang/Enum"))))
       val constants = enums.distinct.flatMap(cf => enumConstants(interp.classObject(cf.thisType))._1) ++
         Option.when(f.asRef.unknown || enums.size < f.asRef.objects.size)(unknownValue)
-      mayThrow(enumSet(constants :+ f :+ t), IllegalArgumentException, ClassType.ClassCastException)))
+      mayThrow(enumSet(constants :+ f :+ t, enumTypesOf(Seq(f))), IllegalArgumentException, ClassType.ClassCastException)))
   // the elements of the collection: an IllegalArgumentException for an empty collection that is no EnumSet
   override def enumSetCopyOf(c: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(c)(s => mayThrow(enumSet(read(s, Slot.Elements).toSeq.map(e => Value.ReferenceValue(e.asRef.copy(maybeNull = false)))),
-      IllegalArgumentException, ClassType.NullPointerException, ClassType.ClassCastException)))
+    Some(nonNull(c): s =>
+      val elements = read(s, Slot.Elements).toSeq.map(e => Value.ReferenceValue(e.asRef.copy(maybeNull = false)))
+      // the enum of an empty EnumSet is not known
+      mayThrow(enumSet(elements, enumTypesOf(elements) :+ None), IllegalArgumentException, ClassType.NullPointerException, ClassType.ClassCastException))
 
   override def listOf(elements: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] = Some(immutable(ListType, elements, hashed = false))
   override def setOf(elements: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] = Some(immutable(SetType, elements, hashed = true))
@@ -2023,12 +2207,16 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     Some(strings(primitiveString(v, t)))
 
   // Object.toString: getClass().getName() + "@" + Integer.toHexString(hashCode()), where hashCode may be a method of
-  // the program. The class of a view is unknown.
+  // the program. The class of a view is unknown: the classes of the views of the JDK (entries, key sets, ...)
+  // override toString, which calls toString of the contents.
   override def objectToString(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(nonNull(obj): o =>
-      callBack(o, ClassType.Object, "hashCode", "()I", Seq())
       val r = o.asRef
-      val names = r.objects.toSeq.map(x => if isView(x) then Top else identityString(x.cls.thisType)) ++
+      val (views, others) = r.objects.partition(isView)
+      views.foreach(stringOfContents)
+      if others.nonEmpty || r.arrays.nonEmpty || r.unknown then
+        callBack(Value.ReferenceValue(r.copy(objects = others)), ClassType.Object, "hashCode", "()I", Seq())
+      val names = others.toSeq.map(x => identityString(x.cls.thisType)) ++ Option.when(views.nonEmpty)(Top) ++
         r.arrays.toSeq.map(a => identityString(a.arrayType)) ++ Option.when(r.unknown)(Top)
       strings(normalized(names)))
 

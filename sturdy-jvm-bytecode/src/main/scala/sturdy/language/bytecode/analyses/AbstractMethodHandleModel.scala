@@ -329,7 +329,7 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
     op(s"$MT.insertParameterTypes(I[$Cls)$MTD")(a => mtOp(d =>
       eachInt(a(1), 0 to d.parametersCount, throwClass(ClassType("java/lang/IndexOutOfBoundsException")))(p => insertTypes(d, Some(p), a(2))), MethodTypeClass)(a(0))),
     op(s"$MT.dropParameterTypes(II)$MTD")(a => mtOp(d =>
-      val ioobe = throwClass(ClassType("java/lang/IndexOutOfBoundsException"))
+      def ioobe = throwClass(ClassType("java/lang/IndexOutOfBoundsException"))
       eachInt(a(1), 0 to d.parametersCount, ioobe)(s => eachInt(a(2), s to d.parametersCount, ioobe)(e =>
         if 0 <= s && s <= e && e <= d.parametersCount then methodTypeObject(descriptor(d.parameterTypes.patch(s, Nil, e - s), d.returnType))
         else ioobe)), MethodTypeClass)(a(0))),
@@ -370,8 +370,9 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
         case Some(_) => throwClass(ClassType("java/lang/IndexOutOfBoundsException"))
         case None => mayThrow(unknownObject, IllegalArgument, ClassType("java/lang/IndexOutOfBoundsException"))
 
-  override protected def resolve(mth: Method): Option[Op] =
-    analysisOps.get(MethodModels.key(mth)).orElse(super.resolve(mth))
+  override protected def resolve(mth: Method): Option[(String, Op)] =
+    val key = MethodModels.key(mth)
+    analysisOps.get(key).map(key -> _).orElse(super.resolve(mth))
 
   override def modeledMethods: Set[String] = super.modeledMethods ++ analysisOps.keySet
 

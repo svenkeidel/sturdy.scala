@@ -405,6 +405,27 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
     Some(onClass(cls, BooleanType)(t => bool(t.isArrayType)))
   override def classIsPrimitive(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, BooleanType)(t => bool(t.isBaseType || t.isVoidType)))
+  // Class.getEnumConstants: a copy (allocated at the call site) of the array that the static method values of the enum
+  // returns, null if the class is no enum (Class.isEnum: an enum declaration whose superclass is Enum), unknown for
+  // the enums of the library
+  override def classGetEnumConstants(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val resultType = ArrayType(ClassType.Object)
+    Some(onClass(cls, resultType):
+      case ct: ClassType => project.classFile(ct) match
+        case Some(cf) if cf.isEnumDeclaration && cf.superclassType.contains(ClassType("java/lang/Enum")) =>
+          cf.findMethod("values", MethodDescriptor(s"()[L${ct.fqn};")).filter(_ => !project.isLibraryType(ct)) match
+            case Some(m) =>
+              interp.ensureInitialization(m)(ct)
+              val values = interp.invoke(m, Seq()).asRef
+              val copies = values.arrays.toSeq.map(a => () =>
+                interp.makeArrayOfLength(site)(interp.arrayAlloc(site), store.read(a.elements).getOrElse(elementTop(a)), a.arrayType, a.knownLength))
+              joinAll(copies ++ Option.when(values.unknown || values.objects.nonEmpty || copies.isEmpty)(() => unknownResult(resultType)))
+            case None => unknownResult(resultType)
+        case Some(_) => nullValue
+        case None => unknownResult(resultType)
+      // arrays and primitive types are no enums
+      case _ => nullValue)
+
   override def classIsEnum(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, BooleanType)(t => bool(classFile(t).exists(cf => cf.isEnumDeclaration && cf.superclassType.contains(ClassType("java/lang/Enum"))))))
   override def reflectionGetClassAccessFlags(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =

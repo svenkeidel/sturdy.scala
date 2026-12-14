@@ -2360,4 +2360,402 @@ public class JDKModelTargets {
         r += reg.toString().length() + (line.equals(copy) ? 3 : 0) + line.hashCode();
         return r;
     }
+
+    // Arrays.copyOf and copyOfRange: a new array with the elements of the original, padded with the default value
+    public static int arraysCopyOf() {
+        Item[] items = { new Item(1), new Item(2) };
+        Item[] longer = java.util.Arrays.copyOf(items, 3);
+        Item[] shorter = java.util.Arrays.copyOf(items, 1);
+        int[] ints = java.util.Arrays.copyOf(new int[] { 7, 8 }, 4);
+        Object[] objects = java.util.Arrays.copyOf(new Object[] { new Item(5) }, 1, Item[].class);
+        int r = longer[1].value() + longer.length * 10 + (longer[2] == null ? 100 : 0) + shorter[0].value() * 1000
+            + ints[1] * 10000 + ints[3] + ((Item) objects[0]).value() * 100000;
+        int neg = 0;
+        try { java.util.Arrays.copyOf(items, -1); } catch (NegativeArraySizeException e) { neg = 1000000; }
+        int store = 0;
+        try { java.util.Arrays.copyOf(new Object[] { "s" }, 1, Item[].class); } catch (ArrayStoreException e) { store = 2000000; }
+        return r + neg + store;
+    }
+
+    public static int arraysCopyOfRange() {
+        Item[] items = { new Item(1), new Item(2), new Item(3) };
+        Item[] mid = java.util.Arrays.copyOfRange(items, 1, 4);
+        char[] chars = java.util.Arrays.copyOfRange(new char[] { 'a', 'b', 'c' }, 0, 2);
+        Object[] objects = java.util.Arrays.copyOfRange(new Object[] { new Item(4), new Item(5) }, 1, 2, Item[].class);
+        int r = mid[0].value() + mid.length * 10 + (mid[2] == null ? 100 : 0) + chars[1] * 1000 + ((Item) objects[0]).value();
+        int bounds = 0;
+        try { java.util.Arrays.copyOfRange(items, 4, 5); } catch (ArrayIndexOutOfBoundsException e) { bounds = 1000000; }
+        int arg = 0;
+        try { java.util.Arrays.copyOfRange(items, 2, 1); } catch (IllegalArgumentException e) { arg = 2000000; }
+        return r + bounds + arg;
+    }
+
+    // Vector.copyInto: writes the elements into the array
+    public static int vectorCopyInto() {
+        java.util.Vector<Item> v = new java.util.Vector<>();
+        v.add(new Item(3));
+        v.add(new Item(4));
+        Item[] target = new Item[2];
+        v.copyInto(target);
+        int small = 0;
+        try { v.copyInto(new Item[1]); } catch (IndexOutOfBoundsException e) { small = 1000; }
+        return target[0].value() + target[1].value() * 10 + small;
+    }
+
+    // Properties: the String values of getProperty and setProperty (other values are not properties)
+    public static int properties() {
+        java.util.Properties p = new java.util.Properties();
+        p.setProperty("a", "alpha");
+        Object old = p.setProperty("a", "aleph");
+        p.put("item", new Item(1));
+        int r = p.getProperty("a").length() + (p.getProperty("missing") == null ? 10 : 0)
+            + p.getProperty("missing", "dflt").length() * 100 + (p.getProperty("item") == null ? 1000 : 0)
+            + ((String) old).length() * 10000;
+        int npe = 0;
+        try { p.setProperty("b", null); } catch (NullPointerException e) { npe = 100000; }
+        return r + npe;
+    }
+
+    // Class.getEnumConstants: the constants of an enum (a new array of values()), null for other classes
+    public static int enumConstants() {
+        int r = 0;
+        for (Planet p : Planet.class.getEnumConstants()) r += p.moons();
+        Planet[] constants = Planet.class.getEnumConstants();
+        constants[0] = Planet.MARS;
+        r += Planet.class.getEnumConstants()[0].moons() * 10;
+        r += (String.class.getEnumConstants() == null ? 100 : 0) + (int[].class.getEnumConstants() == null ? 1000 : 0);
+        return r;
+    }
+
+    // a program enum with more than 64 constants: EnumSet uses JumboEnumSet
+    enum Many { C0, C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16, C17, C18, C19, C20, C21, C22, C23, C24, C25, C26, C27, C28, C29, C30, C31, C32, C33, C34, C35, C36, C37, C38, C39, C40, C41, C42, C43, C44, C45, C46, C47, C48, C49, C50, C51, C52, C53, C54, C55, C56, C57, C58, C59, C60, C61, C62, C63, C64, C65, C66, C67, C68, C69 }
+
+    public static int jumboEnumSets() {
+        java.util.EnumSet<Many> all = java.util.EnumSet.allOf(Many.class);
+        java.util.EnumSet<Many> some = java.util.EnumSet.of(Many.C1, Many.C66);
+        int r = 0;
+        for (Many m : some) r += m.ordinal();
+        return r + all.size() * 1000 + (all.containsAll(some) ? 1000000 : 0);
+    }
+
+    // sorting with a null comparator: the natural order (Comparable.compareTo of the elements)
+    public static int sortWithNullComparator() {
+        Item.compareCalls = 0;
+        java.util.List<Item> list = new java.util.ArrayList<>(java.util.List.of(new Item(3), new Item(1), new Item(2)));
+        list.sort(null);
+        java.util.List<Item> other = new java.util.ArrayList<>(java.util.List.of(new Item(6), new Item(5)));
+        java.util.Collections.sort(other, null);
+        Item[] array = { new Item(9), new Item(8) };
+        java.util.Arrays.sort(array, null);
+        return list.get(0).value() + other.get(0).value() * 10 + array[0].value() * 100 + (Item.compareCalls > 0 ? 1000 : 0);
+    }
+
+    // a subclass of a collection class in the program that overrides a method that the class calls on itself: the
+    // analysis calls the override (LinkedHashMap.put calls removeEldestEntry)
+    static class Lru extends java.util.LinkedHashMap<String, Item> {
+        int checks = 0;
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Item> eldest) {
+            checks++;
+            return size() > 2 && eldest.getValue().value() > 0;
+        }
+    }
+
+    public static int overriddenSelfCall() {
+        Lru lru = new Lru();
+        lru.put("a", new Item(1));
+        lru.put("b", new Item(2));
+        lru.put("c", new Item(3));
+        int r = 0;
+        for (Item i : lru.values()) r += i.value();
+        return r + lru.checks * 100 + lru.size() * 1000;
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // summaries of library methods (analyses.LibrarySummaries): their exceptions and the methods of the program
+    // that they call
+
+    static final class Shown {
+        static int shown = 0;
+        final int v;
+        Shown(int v) { this.v = v; }
+        @Override public String toString() { shown++; return "S" + v; }
+        @Override public int hashCode() { shown += 10; return v; }
+        @Override public boolean equals(Object o) { shown += 100; return o instanceof Shown && ((Shown) o).v == v; }
+    }
+
+    static final class Faulty extends RuntimeException {
+        static int causes = 0;
+        Faulty() { super("failing"); }
+        @Override public String toString() { causes++; return "Faulty!"; }
+        @Override public synchronized Throwable getCause() { causes += 10; return null; }
+    }
+
+    // the constructors of exceptions with a cause call toString of the cause; AssertionError(Object) of the detail
+    public static int throwableConstructors() {
+        Shown.shown = 0;
+        Faulty.causes = 0;
+        RuntimeException wrapped = new RuntimeException(new Faulty());
+        AssertionError error = new AssertionError((Object) new Shown(3));
+        IllegalStateException withMessage = new IllegalStateException("m", new Faulty());
+        int r = wrapped.getMessage().length() + error.getMessage().length() * 10 + withMessage.getMessage().length() * 100;
+        return r + Faulty.causes * 1000 + Shown.shown * 10000 + (wrapped.getCause() instanceof Faulty ? 100000 : 0);
+    }
+
+    // printStackTrace prints toString of the throwable and its causes (getCause, which the program overrides)
+    public static int printStackTraces() {
+        Faulty.causes = 0;
+        java.io.StringWriter out = new java.io.StringWriter();
+        new Faulty().printStackTrace(new java.io.PrintWriter(out));
+        int npe = 0;
+        try { new Faulty().printStackTrace((java.io.PrintWriter) null); } catch (NullPointerException e) { npe = 1000; }
+        return (out.toString().startsWith("Faulty!") ? 1 : 0) + Faulty.causes * 10 + npe;
+    }
+
+    public static int throwableAccessors() {
+        IllegalStateException e = new IllegalStateException("x");
+        int r = e.getMessage().length() + (e.getCause() == null ? 10 : 0) + e.getSuppressed().length * 100;
+        e.addSuppressed(new RuntimeException());
+        e.initCause(new RuntimeException("c"));
+        int self = 0;
+        try { e.addSuppressed(e); } catch (IllegalArgumentException ex) { self = 1000; }
+        int again = 0;
+        try { e.initCause(null); } catch (IllegalStateException ex) { again = 10000; }
+        int npe = 0;
+        try { e.setStackTrace(null); } catch (NullPointerException ex) { npe = 100000; }
+        return r + self + again + npe + e.getSuppressed().length * 1000000;
+    }
+
+    // String.format calls toString of the arguments (and hashCode for %h)
+    public static int stringFormat() {
+        Shown.shown = 0;
+        String s = String.format("%s-%h", new Shown(1), new Shown(2));
+        String t = String.format(java.util.Locale.ROOT, "%s", new Shown(3));
+        String u = "%s!".formatted(new Shown(4));
+        int bad = 0;
+        try { String.format("%d", "x"); } catch (java.util.IllegalFormatException e) { bad = 1000; }
+        int npe = 0;
+        try { String.format((String) null); } catch (NullPointerException e) { npe = 10000; }
+        return s.length() + t.length() * 10 + u.length() * 100 + bad + npe + Shown.shown * 100000;
+    }
+
+    public static int stringConstructors() {
+        char[] chars = { 'a', 'b', 'c' };
+        int r = new String(chars).length() + String.valueOf(chars, 1, 2).length() * 10 + String.copyValueOf(chars).length() * 100
+            + new String(new byte[] { 65, 66 }).length() * 1000 + new String(new StringBuilder("xy")).length() * 10000;
+        int bounds = 0;
+        try { new String(chars, 2, 5); } catch (IndexOutOfBoundsException e) { bounds = 100000; }
+        int npe = 0;
+        try { new String((char[]) null); } catch (NullPointerException e) { npe = 1000000; }
+        return r + bounds + npe + new String().length();
+    }
+
+    public static int stringOperations() {
+        Shown.shown = 0;
+        int r = "b".compareTo("a") + "abc".compareToIgnoreCase("ABD") * 10;
+        r += String.join(",", "a", "b").length() * 100 + String.join("-", java.util.List.of("x", "y", "z")).length() * 1000;
+        r += ("a1b2".matches("[a-z0-9]+") ? 10000 : 0) + "a1b2".replaceAll("[0-9]", "").length() * 100000
+            + "aa".replaceFirst("a", "b").length() + "ab".repeat(3).length() * 1000000;
+        int bad = 0;
+        try { "x".matches("("); } catch (java.util.regex.PatternSyntaxException e) { bad = 10000000; }
+        int neg = 0;
+        try { "x".repeat(-1); } catch (IllegalArgumentException e) { neg = 20000000; }
+        int npe = 0;
+        try { "x".compareTo(null); } catch (NullPointerException e) { npe = 40000000; }
+        return r + bad + neg + npe + (" x ".strip() + " x".stripLeading() + "x ".stripTrailing()).length() + (" ".isBlank() ? 1 : 0)
+            + "A".toLowerCase().length() + "a".toUpperCase().length() + "i".intern().length();
+    }
+
+    public static int boxedValues() {
+        int r = Integer.divideUnsigned(7, 2) + Long.remainderUnsigned(7L, 4L) == 3 ? 1 : 0;
+        int div = 0;
+        try { Integer.divideUnsigned(1, 0); } catch (ArithmeticException e) { div = 10; }
+        int cp = 0;
+        try { Character.toChars(-1); } catch (IllegalArgumentException e) { cp = 100; }
+        r += Character.toChars(65).length * 1000 + Character.toString(66).length() * 10000 + Integer.hashCode(3) + Double.compare(1.0, 2.0);
+        r += (Integer.valueOf(3).equals(3) ? 100000 : 0) + Integer.valueOf(3).compareTo(4);
+        int npe = 0;
+        try { Integer.valueOf(3).compareTo(null); } catch (NullPointerException e) { npe = 1000000; }
+        int nfe = 0;
+        try { new Integer("x"); } catch (NumberFormatException e) { nfe = 10000000; }
+        try { new Double("y"); } catch (NumberFormatException e) { nfe += 20000000; }
+        r += new Long("5").intValue() + new Float("1.5").intValue() + (new Boolean("true") ? 1 : 0) + (Boolean.parseBoolean("TRUE") ? 1 : 0);
+        return r + div + cp + npe + nfe;
+    }
+
+    public static int mathOperations() {
+        int r = Math.addExact(1, 2) + Math.floorDiv(7, 2) * 10 + Math.floorMod(-7, 3) * 100 + (int) StrictMath.floorDiv(9L, 4L) * 1000
+            + Math.abs(-4) + (int) Math.sqrt(16.0) + (int) Math.ceil(0.5);
+        int overflow = 0;
+        try { Math.multiplyExact(Integer.MAX_VALUE, 2); } catch (ArithmeticException e) { overflow = 10000; }
+        int zero = 0;
+        try { Math.floorMod(1, 0); } catch (ArithmeticException e) { zero = 100000; }
+        return r + overflow + zero;
+    }
+
+    public static int systemAndRuntime() {
+        int r = (System.getProperty("line.separator") != null ? 1 : 0) + (System.getProperty("no.such.property", "d").length() * 10)
+            + System.lineSeparator().length() * 100 + (Runtime.getRuntime().availableProcessors() > 0 ? 1000 : 0)
+            + (Runtime.getRuntime().maxMemory() > 0 ? 10000 : 0) + (System.currentTimeMillis() > 0 ? 100000 : 0);
+        int empty = 0;
+        try { System.getProperty(""); } catch (IllegalArgumentException e) { empty = 1000000; }
+        int npe = 0;
+        try { System.getProperty(null); } catch (NullPointerException e) { npe = 10000000; }
+        int link = 0;
+        try { System.loadLibrary("no-such-library"); } catch (UnsatisfiedLinkError e) { link = 100000000; }
+        return r + empty + npe + link;
+    }
+
+    public static int threadOperations() throws InterruptedException {
+        Thread t = new Thread("worker");
+        t.setName("renamed");
+        t.setPriority(Thread.MAX_PRIORITY);
+        t.setDaemon(true);
+        int prio = 0;
+        try { t.setPriority(99); } catch (IllegalArgumentException e) { prio = 10; }
+        int neg = 0;
+        try { Thread.sleep(-1); } catch (IllegalArgumentException e) { neg = 100; }
+        Thread.sleep(0);
+        t.join();
+        t.join(1);
+        int npe = 0;
+        try { t.setName(null); } catch (NullPointerException e) { npe = 1000; }
+        return t.getName().length() + prio + neg + npe + (t.isAlive() ? 1 : 0) + t.getPriority() * 10000 + (t.isDaemon() ? 100000 : 0)
+            + (Thread.interrupted() ? 1 : 0);
+    }
+
+    public static int classAccessors() {
+        int r = Item.class.getSimpleName().length() + (Item.class.isInterface() ? 1 : 0) + Item.class.getModifiers() * 0
+            + (Item.class.getSuperclass() == Object.class ? 10 : 0) + (Item.class.isArray() ? 1 : 0) + (int.class.isPrimitive() ? 100 : 0);
+        r += (Item.class.getResource("NoSuchResource") == null ? 1000 : 0) + (Item.class.isAnnotationPresent(Deprecated.class) ? 1 : 0);
+        int npe = 0;
+        try { Item.class.getAnnotation(null); } catch (NullPointerException e) { npe = 10000; }
+        return r + npe;
+    }
+
+    enum Suit { CLUBS, HEARTS }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static int enumCompare() {
+        int r = Suit.CLUBS.compareTo(Suit.HEARTS) + (Suit.HEARTS.getDeclaringClass() == Suit.class ? 10 : 0) + (Suit.CLUBS.hashCode() != 0 ? 100 : 0);
+        int cce = 0;
+        try { ((Comparable) Suit.CLUBS).compareTo(Hue.RED); } catch (ClassCastException e) { cce = 1000; }
+        int npe = 0;
+        try { Suit.CLUBS.compareTo(null); } catch (NullPointerException e) { npe = 10000; }
+        return r + cce + npe;
+    }
+
+    public static int objectsMethods() {
+        Shown.shown = 0;
+        Shown a = new Shown(1), b = new Shown(1);
+        int r = (java.util.Objects.equals(a, b) ? 1 : 0) + (java.util.Objects.deepEquals(new Object[] { a }, new Object[] { b }) ? 10 : 0)
+            + java.util.Objects.hashCode(a) * 100 + (java.util.Objects.hash(a, b) != 0 ? 1000 : 0) + java.util.Objects.toString(a).length() * 10000
+            + java.util.Objects.toString(null, "d").length() + java.util.Objects.compare(new Item(1), new Item(2), new ByValue())
+            + (java.util.Objects.isNull(a) ? 1 : 0) + (java.util.Objects.nonNull(a) ? 2 : 0);
+        int bounds = 0;
+        try { java.util.Objects.checkIndex(3, 2); } catch (IndexOutOfBoundsException e) { bounds = 100000; }
+        return r + bounds + Shown.shown * 1000000;
+    }
+
+    public static int arraysMethods() {
+        Shown.shown = 0;
+        Shown[] shown = { new Shown(1), new Shown(2) };
+        int r = java.util.Arrays.toString(shown).length() + java.util.Arrays.deepToString(new Object[] { shown }).length() * 10
+            + (java.util.Arrays.hashCode(shown) != 0 ? 100 : 0) + (java.util.Arrays.equals(shown, new Shown[] { new Shown(1), new Shown(2) }) ? 1000 : 0)
+            + java.util.Arrays.toString(new int[] { 1, 2 }).length() + (java.util.Arrays.equals(new int[] { 1 }, new int[] { 1 }) ? 1 : 0)
+            + java.util.Arrays.hashCode(new long[] { 1L }) * 0;
+        int[] ints = { 3, 1, 2 };
+        java.util.Arrays.sort(ints);
+        java.util.Arrays.sort(ints, 0, 2);
+        Item.compareCalls = 0;
+        Item[] items = { new Item(2), new Item(1), new Item(3) };
+        java.util.Arrays.sort(items);
+        java.util.Arrays.sort(items, 1, 3, new ByValue());
+        java.util.Arrays.sort(items, 0, 2);
+        int found = java.util.Arrays.binarySearch(new Item[] { new Item(1), new Item(2) }, new Item(2));
+        int range = 0;
+        try { java.util.Arrays.sort(ints, 2, 1); } catch (IllegalArgumentException e) { range = 10000; }
+        int bounds = 0;
+        try { java.util.Arrays.sort(items, 0, 5); } catch (ArrayIndexOutOfBoundsException e) { bounds = 100000; }
+        return r + ints[0] * 1000000 + items[0].value() * 10000000 + found + range + bounds + (Item.compareCalls > 0 ? 3 : 0) + Shown.shown;
+    }
+
+    public static int randomDateTokenizer() {
+        java.util.Random random = new java.util.Random(42);
+        random.setSeed(7);
+        int r = random.nextInt(10) + (random.nextInt(1, 2) == 1 ? 10 : 0) + (random.nextDouble() < 1.0 ? 100 : 0);
+        byte[] bytes = new byte[2];
+        random.nextBytes(bytes);
+        int bound = 0;
+        try { random.nextInt(0); } catch (IllegalArgumentException e) { bound = 1000; }
+        java.util.Date d1 = new java.util.Date(1000), d2 = new java.util.Date(2000);
+        r += (d1.before(d2) ? 10000 : 0) + d1.compareTo(d2) + (int) (d2.getTime() / 1000);
+        java.util.StringTokenizer tokens = new java.util.StringTokenizer("a b,c", " ");
+        r += tokens.countTokens() * 100000 + tokens.nextToken().length() + tokens.nextToken(",").length() * 10;
+        tokens.nextToken();
+        int none = 0;
+        try { tokens.nextToken(); } catch (java.util.NoSuchElementException e) { none = 1000000; }
+        int npe = 0;
+        try { new java.util.StringTokenizer(null); } catch (NullPointerException e) { npe = 10000000; }
+        return r + bound + none + npe + (tokens.hasMoreTokens() ? 1 : 0);
+    }
+
+    public static int ioConstructors() {
+        java.io.File f = new java.io.File("dir", "name.txt");
+        int r = f.getName().length() + (new java.io.File("x").isAbsolute() ? 1 : 0) + f.toPath().getNameCount() * 10;
+        int npe = 0;
+        try { new java.io.File((String) null); } catch (NullPointerException e) { npe = 100; }
+        try { new java.io.InputStreamReader(null); } catch (NullPointerException e) { npe += 1000; }
+        try { new java.io.BufferedReader(new java.io.StringReader("x"), 0); } catch (IllegalArgumentException e) { npe += 10000; }
+        try { new java.io.StringWriter(-1); } catch (IllegalArgumentException e) { npe += 100000; }
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        java.io.CharArrayWriter chars = new java.io.CharArrayWriter();
+        return r + npe + bytes.size() + chars.toCharArray().length + new java.io.StringWriter().toString().length();
+    }
+
+    public static int printWriters() {
+        Shown.shown = 0;
+        java.io.StringWriter out = new java.io.StringWriter();
+        java.io.PrintWriter pw = new java.io.PrintWriter(out);
+        pw.print(new Shown(1));
+        pw.println(new Shown(2));
+        pw.print(3);
+        pw.println("s");
+        pw.print(new char[] { 'c' });
+        pw.printf("%s", new Shown(4));
+        pw.format(java.util.Locale.ROOT, "%s", new Shown(5));
+        pw.flush();
+        int npe = 0;
+        try { pw.print((char[]) null); } catch (NullPointerException e) { npe = 1000; }
+        return out.toString().length() + Shown.shown * 100 + npe + (pw.checkError() ? 1 : 0);
+    }
+
+    public static int executorRejection() {
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.LinkedBlockingQueue<>());
+        pool.shutdown();
+        int rejected = 0;
+        try { pool.execute(() -> {}); } catch (java.util.concurrent.RejectedExecutionException e) { rejected = 1; }
+        try { pool.submit(() -> 1); } catch (java.util.concurrent.RejectedExecutionException e) { rejected += 10; }
+        int arg = 0;
+        try { java.util.concurrent.Executors.newFixedThreadPool(0); } catch (IllegalArgumentException e) { arg = 100; }
+        java.util.concurrent.ExecutorService cached = java.util.concurrent.Executors.newCachedThreadPool();
+        cached.shutdownNow();
+        return rejected + arg + (pool.isShutdown() ? 1000 : 0) + (cached.isShutdown() ? 10000 : 0);
+    }
+
+    public static int objectMonitors() throws InterruptedException {
+        Object lock = new Object();
+        int r = 0;
+        // the concrete interpreter does not check the owner of monitors or the timeout of wait, so the result does not
+        // depend on these exceptions (the analysis covers both outcomes)
+        try { lock.notify(); } catch (IllegalMonitorStateException e) { r += 0; }
+        try { lock.notifyAll(); } catch (IllegalMonitorStateException e) { r += 0; }
+        try { lock.wait(); } catch (IllegalMonitorStateException e) { r += 0; }
+        synchronized (lock) {
+            lock.notify();
+            lock.notifyAll();
+            try { lock.wait(-1); } catch (IllegalArgumentException e) { r += 0; }
+        }
+        return r + (lock.hashCode() != 0 ? 10000 : 0) + (lock.getClass() == Object.class ? 100000 : 0);
+    }
 }

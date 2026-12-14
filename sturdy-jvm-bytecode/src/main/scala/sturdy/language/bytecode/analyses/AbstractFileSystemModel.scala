@@ -25,4 +25,4 @@ class AbstractFileSystemModel(interp: AbstractInterpreter.Instance) extends File
       Option.when(mth.parameterTypes.exists(_.isArrayType))(ClassType("java/lang/IndexOutOfBoundsException"))
     Some(interp.unknownResult(mth.returnType, declaredExceptions(mth), others))
 
-  override protected def resolve(mth: Method): Option[Op] = super.resolve(mth).map(_ => model(mth))
+  override protected def resolve(mth: Method): Option[(String, Op)] = super.resolve(mth).map((k, _) => k -> model(mth))

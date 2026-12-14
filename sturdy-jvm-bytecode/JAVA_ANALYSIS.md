@@ -19,6 +19,7 @@ test suites, how to run them, and the results of their runs are described next t
 | [`ReflectionAnalysisTest`](src/test/scala/sturdy/language/bytecode/ReflectionAnalysisTest.md) | soundness of the reflection models of the analysis |
 | [`InstructionSoundnessTest`](src/test/scala/sturdy/language/bytecode/InstructionSoundnessTest.md) | property-based soundness of the analysis for every instruction |
 | [`JDKModelsTest`](src/test/scala/sturdy/language/bytecode/JDKModelsTest.md) | soundness of the models of JDK methods, instruction by instruction |
+| [`ModelCoverageTest`](src/test/scala/sturdy/language/bytecode/ModelCoverageTest.md) | every model and summary of a library method is applied by a test |
 | [OpenJDK tests](src/test/scala/sturdy/language/bytecode/OpenJdkTests.md) | both interpreters on OpenJDK's regression tests (JDK 21 and 25) |
 | [NJR-1 tests](src/test/scala/sturdy/language/bytecode/NjrSoundnessTest.md) | soundness of the analysis on 293 programs from GitHub, instruction by instruction |
 | [Qualitas call graphs](src/test/scala/sturdy/language/bytecode/QualitasCallGraphs.md) | precision and recall of the call graphs against JCG's dynamic call graphs |
@@ -329,11 +330,33 @@ preconditions on it are decided only when the arguments alone decide them.
 | `getChars(int, int, char[], int)` | `StringIndexOutOfBoundsException` if not `0 <= srcBegin <= srcEnd <= length`; `NullPointerException` if `dst` is null; `IndexOutOfBoundsException` if the destination range is not within `dst`; writes into `dst` |
 | `setLength(int)`, `delete`, `replace`, `substring`, `subSequence` | `StringIndexOutOfBoundsException` for invalid indices; `replace` also `NullPointerException` |
 | `appendCodePoint(int)` | `IllegalArgumentException` for an invalid code point |
-| `append(char[])`, `append(char[], int, int)`, `append(CharSequence[, int, int])`, `append(Object)` | `NullPointerException` for a null array; `IndexOutOfBoundsException` if the range is not within the array or sequence; `append(Object)` calls `toString()` of the argument |
+| `append(char[])`, `append(char[], int, int)`, `append(CharSequence[, int, int])`, `append(Object)` | `NullPointerException` for a null array; `IndexOutOfBoundsException` if the range is not within the array or sequence; `append(Object)` calls `toString()` of the argument; the variants with a `CharSequence` (also `insert` and the constructor) may call its `length()` and `charAt(int)` |
 | `insert(int, ...)` (all overloads) | `StringIndexOutOfBoundsException` if the offset is not in `[0, length]`; the variants with ranges and arrays as for `append`; `insert(int, Object)` calls `toString()` first |
 | `indexOf`/`lastIndexOf(String[, int])` | `NullPointerException` if the string is null |
 | constructors `StringBuilder/StringBuffer(int / String / CharSequence)` | `NegativeArraySizeException` for a negative capacity, `NullPointerException` for null |
 | `Enum.valueOf`, `ClassLoader.resources`, `System.setSecurityManager` | the exceptions of the JDK; `resources` is a deferred callback that wraps `IOException`s |
+
+The methods of the JDK that the NJR-1 benchmarks call most often without a model (`commonSummary`, prompted by the
+report of unmodeled calls in [`NjrSoundnessTest`](src/test/scala/sturdy/language/bytecode/NjrSoundnessTest.md)) have
+summaries too. They describe the unchecked exceptions that the methods throw, add the checked exceptions that they
+declare, and call back the methods of the program that the JDK calls:
+
+| Classes | Summarized methods |
+|---|---|
+| exceptions and errors of the JDK | the constructors (`Throwable(Throwable)` calls `toString` of the cause, `AssertionError(Object)` `String.valueOf` of the detail); `printStackTrace` calls `toString` and `getCause`; the accessors; `initCause`, `addSuppressed`, `setStackTrace` with their checks |
+| `Object` | `notify`, `notifyAll` and `wait` (`IllegalMonitorStateException`, `InterruptedException`, `IllegalArgumentException` for a negative timeout) |
+| `String` | `format` and `formatted` (call `toString` (`%s`) and `hashCode` (`%h`) of each argument, each of which may not happen; `IllegalFormatException` and its subclasses), the constructors and `valueOf`/`copyValueOf` of arrays (`StringIndexOutOfBoundsException`), `join`, the regular expression methods, `repeat` |
+| boxes, `Character`, `Math`, `StrictMath` | the methods on primitive values (`*Exact` throw `ArithmeticException`, `floorDiv`/`floorMod`/`ceilDiv`/`ceilMod` on a zero divisor, `clamp` if `min > max`), the constructors from strings, `compareTo`, `equals` |
+| `System`, `Runtime`, `Thread`, `Class`, `Enum` | the accessors and property methods; `sleep`, `join`, `setDaemon`, `setPriority`, `setName`; the accessors of `Class` without parameters; `Enum.compareTo` (`ClassCastException` for enums of different classes, also through the bridge `compareTo(Object)`) |
+| `Objects`, `Arrays` | `equals`, `hashCode`, `hash`, `toString`, `compare`, `checkIndex`; `Arrays.toString`, `equals`, `hashCode`, `sort` and `binarySearch` call the methods of the elements (`toString`, `equals`, `hashCode`, `compareTo` or the comparator) |
+| `Random`, `Date`, `StringTokenizer`, `java.io` | the constructors and accessors; `PrintWriter.print(Object)` calls `toString`, `printf` and `format` format their arguments |
+| `Timer`, `EventQueue`, `SwingUtilities`, the executors of `java.util.concurrent` | `schedule`, `invokeLater`, `execute`, `submit`, ... run the task of the program (the run may not happen before the program ends) |
+
+The callbacks of a summary are effects (`Effect.CallBack` on a parameter, `Effect.CallBackOn` on a parameter, the
+elements of an array parameter, or an unknown `int`), which the analysis applies before the result: the methods of
+the program are analyzed with the arguments of the library method. Each exception of a summary is an object of its
+exact class (`Site.VMException`), so a summary lists the subclasses that the JDK throws (e.g.,
+`StringIndexOutOfBoundsException` rather than `IndexOutOfBoundsException` for the constructors of `String`).
 
 #### Models of JDK methods
 
@@ -353,9 +376,34 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
   visited once per call). Immutable factories (`List.of`, `Set.of`, `Map.of`, `Map.entry`, `copyOf`), `EnumMap`,
   `EnumSet` and Guava's `Lists`/`Sets`/`Maps` factories allocate collections of the model. Callbacks may not happen
   when the receiver may also be a library or unknown object.
+  * A comparison of two elements is modeled in either direction, with the comparator if it is not null and otherwise
+    with `compareTo`, as separate alternatives, so a comparison that always throws does not cut off the others.
+  * The views of the JDK (entries, key sets, value collections, ...) override `toString`, which calls `toString` of
+    the contents; `Object.toString` (identity string and `hashCode`) applies to the other objects only. `containsValue`
+    calls `equals` of the argument, and `Hashtable.contains`/`containsValue` `equals` of the stored values.
+  * The immutable factories throw `IllegalArgumentException("duplicate element: " + e)` for duplicates, which calls
+    `toString` of the element. `EnumSet` has the class of the JDK (`RegularEnumSet` for enums with at most 64
+    constants, `JumboEnumSet` for larger ones, both if the enum is not known), and its factories call `values()` of
+    the enum of the program (after its initialization).
+  * Classes of the program that extend a concrete collection or map of the JDK are containers: the models apply to the
+    methods that they inherit, and their own methods are analyzed. A library method on such a container may call the
+    methods of the receiver that the program overrides: the analysis scans the bytecode of the library method (and of
+    the methods of the receiver's library classes that it calls, breadth first, up to depth 3 and 128 methods) for
+    calls of public or protected methods that the program overrides, and calls each of them as an alternative, with
+    the references of the arguments and contents (an entry of the container for a `Map.Entry` parameter, e.g.,
+    `removeEldestEntry` of a `LinkedHashMap` subclass, called by `put`).
+  * `AbstractMap.SimpleEntry` and `SimpleImmutableEntry` are maps with one key and one value; the copy constructors
+    call `getKey` and `getValue` of the other entry.
+  * `Arrays.copyOf` and `copyOfRange` allocate a copy at the call site with the elements of the original, the type of
+    the original or of the `Class` argument, and the new length if it is known; `Vector.copyInto` stores the elements
+    in the array (`ArrayIndexOutOfBoundsException` if it is too short); `Properties.getProperty` returns the values
+    that are strings (or the default value), `setProperty` puts the key and value.
 * **Other containers**: `Object.clone` (a shallow copy at the call site); `ThreadLocal` (the value at a synthetic
   field; `get` also returns the initial value, which the program may override); `Reference` (the referent at a
-  synthetic field; `get` may also return `null`); `System.arraycopy` and `Arrays.fill` (write only compatible elements;
+  synthetic field; `get` may also return `null`); `AtomicReference` (the value at a synthetic field; `get`, `set`,
+  `getAndSet`, `compareAndSet`, `compareAndExchange` and their variants of the memory order; `updateAndGet`,
+  `accumulateAndGet`, ... call the function of the program once; a value stored in an unknown `AtomicReference`
+  becomes unknown); `System.arraycopy` and `Arrays.fill` (write only compatible elements;
   an unknown source writes the top of the destination's component type).
 * **Strings**: `concat`, `substring`, `valueOf`, `trim`, case conversions, `replace`, `split`, `toCharArray`,
   `getBytes`, the `toString` methods of primitives and boxes, `toHexString`, and string builders compute patterns;
@@ -369,11 +417,12 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
   `parse`, each callback may or may not happen, until the heap is stable; `ServiceLoader` returns the providers of
   `META-INF/services` of the program (`ServiceProviders`); JAXP/StAX factories return the class named by a recorded
   system property, a provider of the program, or the JDK's implementation; `DriverManager` calls `connect` of the
-  registered drivers; template methods of the JDK (`AbstractCollection`, `AbstractList`, default methods,
+  registered drivers and `deregister` of the `DriverAction` that `deregisterDriver` finds; template methods of the JDK (`AbstractCollection`, `AbstractList`, default methods,
   `InputStream.read(byte[])`, `DocumentBuilder.parse(InputStream)`, ...) are analyzed when the receiver only points to
   objects of the program.
 * **Threads**: `Thread.start` runs the `run` method of the program's thread or of its task, as an alternative.
-* **`Objects.requireNonNull`**: the argument, or a `NullPointerException`.
+* **`Objects.requireNonNull`**: the argument, or a `NullPointerException`; with a `Supplier` of the message, the
+  supplier is called before the exception is thrown.
 * **Proxies**: `Proxy.newProxyInstance` and `getProxyClass` give views that call the invocation handler at the calls
   of their methods.
 * **File system**: the analysis does not know the file system; the natives return unknown values and may throw.
@@ -385,6 +434,8 @@ interpreter in `ReflectionLookup`):
 
 * Comparisons of class objects are decided, and `getName`, `getSimpleName`, `isInstance`, `isAssignableFrom`,
   `isInterface`, `isArray`, `isPrimitive`, `getSuperclass`, `getComponentType` and `cast` of known classes are exact.
+* `Class.getEnumConstants` returns a copy of the array that `values()` of the enum of the program returns, `null` for
+  classes that are no enums, and an unknown array for the enums of the library.
 * `Class.forName`, `getMethod`, `getDeclaredMethod`, `getField` and `getDeclaredField` resolve names that are string
   literals, several literals, or computed patterns to all classes and members of the program whose names match (at
   most 64 classes for a pattern). Lookups with a known class and name are exact for methods without parameters;
@@ -425,6 +476,8 @@ The analysis is soundy. Besides the treatment of library code above, it assumes:
 * contents are only tracked for collections and maps that the program allocates; collections reachable from the
   arguments of an unmodeled method only through other objects keep their contents;
 * writes to fields of unknown objects are ignored;
+* a library method on a container of the program calls only the overridden methods that its bytecode (or the bytecode
+  of the library methods it calls, up to depth 3 and 128 methods) invokes on the receiver;
 * with switch 7, a computation reads the global class tables when it runs, and a reused result is not invalidated if
   they grow later in the same round (not covered by the Lean proofs);
 * with switch 5, the iteration order, which depends on identity hash codes, can change the result (observed on

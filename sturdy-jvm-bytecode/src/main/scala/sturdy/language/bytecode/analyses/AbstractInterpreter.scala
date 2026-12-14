@@ -904,28 +904,105 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         if owned then kind.orElse(Some(ContainerKind.Collection)) else kind
 
     // a class of the program that extends a concrete collection or map class of the JDK (e.g., class Queue extends
-    // ArrayList) is a container if neither it nor its superclasses and superinterfaces of the program declare a method
-    // that the library class declares or inherits (except the methods of Object): the methods of the library class then
-    // only call methods of the library on it, such that their models apply. The program classes of other subclasses
-    // (e.g., one that overrides add) are plain objects, and the calls of the inherited methods are unmodeled.
+    // ArrayList) is a container: the models apply to the methods that it inherits, and its own methods (also those that
+    // override methods of the library class) are analyzed. A library method on such a container may call methods of
+    // the receiver that the program overrides (e.g., AbstractMap.equals calls size()); see selfCalls.
+    // the entries that the program creates (AbstractMap.SimpleEntry and SimpleImmutableEntry) are maps with one key
+    // and one value, as the entries of the models (ViewKind.Entry)
+    private val simpleEntryClasses = Set("java/util/AbstractMap$SimpleEntry", "java/util/AbstractMap$SimpleImmutableEntry")
     private def libraryContainerKind(ct: ClassType): Option[ContainerKind] =
-      if isSubtype(ct, ClassType("java/util/Map")) || isSubtype(ct, ClassType("java/util/Dictionary")) then Some(ContainerKind.Map)
+      if simpleEntryClasses.contains(ct.fqn) then Some(ContainerKind.Map)
+      else if isSubtype(ct, ClassType("java/util/Map")) || isSubtype(ct, ClassType("java/util/Dictionary")) then Some(ContainerKind.Map)
       else if isSubtype(ct, ClassType("java/util/Collection")) then Some(ContainerKind.Collection)
       else None
 
     private def programContainerKind(cls: ClassFile): Option[ContainerKind] =
-      val chain = Iterator.iterate(Option(cls))(_.flatMap(_.superclassType).flatMap(project.classFile)).takeWhile(_.isDefined).map(_.get).toSeq
-      chain.find(c => project.isLibraryType(c.thisType)) match
-        case Some(lib) if !lib.isAbstract && !lib.isInterfaceDeclaration && libraryContainerKind(lib.thisType).isDefined =>
-          val programTypes = chain.takeWhile(c => !project.isLibraryType(c.thisType)) ++
-            project.classHierarchy.allSuperinterfacetypes(cls.thisType, false).iterator.filter(t => !project.isLibraryType(t)).flatMap(project.classFile)
-          val libraryTypes = (lib.thisType +: project.classHierarchy.allSupertypes(lib.thisType, false).toSeq)
-            .filter(_ != ClassType.Object).flatMap(project.classFile)
-          val overrides = programTypes.exists(_.methods.exists: m =>
-            !m.isStatic && !m.isPrivate && !m.isConstructor && !m.isStaticInitializer &&
-              libraryTypes.exists(_.findMethod(m.name, m.descriptor).nonEmpty))
-          if overrides then None else libraryContainerKind(lib.thisType)
+      libraryBase(cls) match
+        case Some(lib) if !lib.isAbstract && !lib.isInterfaceDeclaration => libraryContainerKind(lib.thisType)
         case _ => None
+
+    // the first library class among the superclasses of a class of the program
+    private def libraryBase(cls: ClassFile): Option[ClassFile] =
+      Iterator.iterate(Option(cls))(_.flatMap(_.superclassType).flatMap(project.classFile)).takeWhile(_.isDefined).map(_.get)
+        .find(c => project.isLibraryType(c.thisType))
+
+    // The methods of the program that a library method may call on its receiver: the public and protected methods of
+    // the library classes that the program overrides and that the bytecode of the library method (or of the methods of
+    // the receiver's library classes that it calls, up to a small depth) invokes. Only used for containers of the
+    // program (the library methods of other objects of the program are not analyzed, see Soundness assumptions).
+    private val selfCallCache = scala.collection.mutable.HashMap[(Method, ClassType), Seq[Method]]()
+    private def selfCalls(mth: Method, cls: ClassFile): Seq[Method] =
+      selfCallCache.getOrElseUpdate((mth, cls.thisType), libraryBase(cls) match
+        case None => Seq()
+        case Some(lib) =>
+          val libraryTypes = (lib.thisType +: project.classHierarchy.allSupertypes(lib.thisType, false).toSeq).toSet
+          val programTypes = Iterator.iterate(Option(cls))(_.flatMap(_.superclassType).flatMap(project.classFile))
+            .takeWhile(_.exists(c => !project.isLibraryType(c.thisType))).map(_.get).toSeq
+          val invoked = scala.collection.mutable.LinkedHashSet[(String, org.opalj.br.MethodDescriptor)]()
+          val visited = scala.collection.mutable.HashSet[Method]()
+          val libraryClasses = Iterator.iterate(Option(lib))(_.flatMap(_.superclassType).flatMap(project.classFile))
+            .takeWhile(_.isDefined).map(_.get).toSeq
+          // a virtual call on the receiver runs the method of its most specific library class (e.g., HashMap.putVal
+          // calls afterNodeInsertion, which LinkedHashMap overrides to call removeEldestEntry)
+          def resolve(i: org.opalj.br.instructions.MethodInvocationInstruction): Option[Method] =
+            val declared = project.classFile(i.declaringClass.asClassType).flatMap(_.findMethod(i.name, i.methodDescriptor))
+            if i.isInstanceOf[org.opalj.br.instructions.INVOKESPECIAL] then declared
+            else libraryClasses.iterator.flatMap(_.findMethod(i.name, i.methodDescriptor)).find(_.body.isDefined).orElse(declared)
+          // breadth first, so that the budget of methods is spent on the calls closest to the library method
+          val queue = scala.collection.mutable.Queue((mth, 0))
+          while queue.nonEmpty do
+            val (m, depth) = queue.dequeue()
+            if visited.add(m) && visited.size <= 128 then m.body.foreach(_.instructions.foreach:
+              case i: org.opalj.br.instructions.MethodInvocationInstruction if i.declaringClass.isClassType &&
+                  libraryTypes.contains(i.declaringClass.asClassType) && !i.isInstanceOf[org.opalj.br.instructions.INVOKESTATIC] =>
+                invoked += ((i.name, i.methodDescriptor))
+                if depth < 3 then resolve(i).foreach(c => queue.enqueue((c, depth + 1)))
+              case i: org.opalj.br.instructions.INVOKESTATIC if depth < 3 && i.declaringClass.isClassType && libraryTypes.contains(i.declaringClass.asClassType) =>
+                project.classFile(i.declaringClass.asClassType).flatMap(_.findMethod(i.name, i.methodDescriptor)).foreach(c => queue.enqueue((c, depth + 1)))
+              case _ => ())
+          // the overridden methods: declared public or protected by a library class of the receiver
+          def overridable(name: String, d: org.opalj.br.MethodDescriptor): Boolean =
+            libraryTypes.iterator.flatMap(project.classFile).flatMap(_.findMethod(name, d)).exists(m => (m.isPublic || m.isProtected) && !m.isStatic && !m.isFinal)
+          invoked.iterator.filter((n, d) => !(n == mth.name && d == mth.descriptor) && n != "<init>" && overridable(n, d))
+            .flatMap((n, d) => programTypes.iterator.flatMap(_.findMethod(n, d)).find(m => !m.isStatic && !m.isPrivate && !m.isAbstract))
+            .toSeq.distinct)
+
+    // the library class that declares the overridden method: the call dispatches from it, as the call in the library
+    // does (a protected method of the program is not accessible from the library class by its own name)
+    private def declaringLibraryClass(cls: ClassFile, callee: Method): ClassType =
+      libraryBase(cls).flatMap(lib => (lib.thisType +: project.classHierarchy.allSupertypes(lib.thisType, false).toSeq).find(t =>
+        project.classFile(t).exists(_.findMethod(callee.name, callee.descriptor).isDefined))).getOrElse(callee.classFile.thisType)
+
+    // the calls of overridden methods of the program by a library method on a container of the program (see selfCalls):
+    // each may or may not happen, with the reference arguments of the call and the contents of the container as its
+    // reference arguments
+    private def callOverrides(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Unit =
+      if !mth.isStatic && args.nonEmpty then args.head match
+        case Value.ReferenceValue(r) =>
+          val containers = r.objects.filter(o => (o.isInstanceOf[AbstractCollection] || o.isInstanceOf[AbstractMap]) && !project.isLibraryType(o.cls.thisType))
+          for (cls, objs) <- containers.groupBy(_.cls); callee <- selfCalls(mth, cls) do
+            def stored(a: AddrSet): Seq[Value] = store.read(a) match
+              case JOptionA.Some(v) => Seq(v)
+              case JOptionA.NoneSome(v) => Seq(v)
+              case _ => Seq()
+            val contents = objs.toSeq.flatMap:
+              case c: AbstractCollection => stored(c.elements)
+              case m: AbstractMap => stored(m.keys) ++ stored(m.values)
+              case _ => Seq()
+            val references = (args.tail.filter(_.isInstanceOf[Value.ReferenceValue]) ++ contents).reduceOption((a, b) => Join[Value](a, b).get)
+            val maps = objs.filter(_.isInstanceOf[AbstractMap])
+            // an entry of a map is passed as an entry of the container (e.g., removeEldestEntry of LinkedHashMap)
+            val calleeArgs = callee.descriptor.parameterTypes.map:
+              case EntryType if maps.nonEmpty => models.entryOf(Value.ReferenceValue(AbstractReference(maps, Set(), false, false)))
+              case _: ReferenceType => references.getOrElse(Value.ReferenceValue(nullRef))
+              case t => topOf(t)
+            joinAll[Unit](Seq(() => (), () =>
+              objectOps.invokeMethod(site, InvokeType.Virtual, mth.classFile)(StaticMethodDeclaration(declaringLibraryClass(cls, callee), callee.name, callee.descriptor),
+                Value.ReferenceValue(AbstractReference(objs, Set(), false, false)), calleeArgs)(invokeWrapper)
+              ()))(using joinUnit)
+        case _ => ()
+
+    private val EntryType = ClassType("java/util/Map$Entry")
 
     private def withoutFields(ct: ClassType): Boolean =
       ct == ClassType.String || (project.isLibraryType(ct) && isSubtype(ct, ClassType.Throwable))
@@ -1000,11 +1077,13 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
       // template methods on objects of the program are analyzed (see templateClasses), even if a model exists
-      reflection.invoke(mth, args)
+      val result = reflection.invoke(mth, args)
         .orElse(methodHandles.invoke(mth, args))
         .orElse(if isTemplateMethod(mth, args) then None else models.invoke(mth, args))
         .orElse(fileSystem.invoke(mth, args))
         .orElse(libraryModel(mth, args))
+      if result.isDefined then callOverrides(mth, args)
+      result
 
     // models of the reflection API and of boxing
     private lazy val reflection = AbstractReflectionModel(this)
@@ -1026,7 +1105,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         if !LibraryResults.keepsArguments(mth.classFile.thisType) then
           args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
         models.writeLibraryFields(args)
-        LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1)) match
+        LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1), summaryIsSubtype) match
           case None =>
             unmodeledLibraryCall(site, mth)
             models.writeArrayArguments(mth, args)
@@ -1074,6 +1153,25 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
               // the exception may also be one that the library method does not wrap (e.g., a RuntimeException)
               case Some(w) => catchThrown[Unit](call())(exc => joinAll[Unit](Seq(() => { throwClass(site)(w); () }, () => throwValue(exc)))(using joinUnit))(using joinUnit)
             if optional then joinAll(Seq(() => (), () => callWrapped()))(using joinUnit) else callWrapped()
+        case LibrarySummaries.Effect.CallBackOn(receiver, declaringClass, name, descriptor, operands, optional) =>
+          def operand(o: LibrarySummaries.Operand): Value = o match
+            case LibrarySummaries.Operand.Param(k) => args(k + offset)
+            case LibrarySummaries.Operand.AnyInt => Value.Int32(topI32)
+            // the elements of the arrays (an unknown array has unknown elements)
+            case LibrarySummaries.Operand.Elements(k) =>
+              val r = args(k + offset).asRef
+              val elements = r.arrays.toSeq.flatMap(a => store.read(a.elements) match
+                case JOptionA.Some(v) => Seq(v)
+                case JOptionA.NoneSome(v) => Seq(v)
+                case _ => Seq()) ++
+                Option.when(r.unknown || r.objects.nonEmpty)(topOf(declaringClass))
+              elements.reduceOption((a, b) => Join[Value](a, b).get).getOrElse(Value.ReferenceValue(nullRef))
+          val obj = operand(receiver).asRef.copy(maybeNull = false)
+          if obj.objects.nonEmpty || obj.arrays.nonEmpty || obj.unknown then
+            def call(): Unit =
+              objectOps.invokeMethod(site, InvokeType.Virtual, mth.classFile)(StaticMethodDeclaration(declaringClass, name, descriptor),
+                Value.ReferenceValue(obj), operands.map(operand))(invokeWrapper)
+            if optional then joinAll(Seq(() => (), () => call()))(using joinUnit) else call()
       val result = summary.result.map(hostValue(_, mth.returnType))
         .getOrElse(libraryResultOf(mth.returnType, LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)))
       joinAll(
@@ -1150,7 +1248,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // throws an exception that the analysis does not know (e.g., any subclass of a declared exception)
     def throwUnknownException()(using Site): Nothing = throwObject(Value.ReferenceValue(topRef.copy(maybeNull = false)), currentPC)
 
+    private val summaryIsSubtype: (ClassType, ClassType) => Boolean = (sub, sup) => isSubtype(sub, sup)
+
     private def summarizedLibraryMethod(staticMethod: StaticMth): Option[Method] =
+      // the summaries of interface methods describe all implementations of the JDK (e.g., ExecutorService.submit)
+      project.classFile(staticMethod.declaringClass).filter(_.isInterfaceDeclaration).flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor))
+        .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) && LibrarySummaries.hasSummary(m, summaryIsSubtype)).orElse(
       project.classFile(staticMethod.declaringClass).filter(cf => !cf.isInterfaceDeclaration).flatMap: cf =>
         project.classHierarchy.allSuperclassesIterator(cf.thisType, true)(using project)
           .flatMap(_.findMethod(staticMethod.name, staticMethod.descriptor)).nextOption()
@@ -1158,12 +1261,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           .orElse(Option.when(cf.thisType == MethodHandleType)(cf.methods.find(m => m.name == staticMethod.name && m.isNative && m.isVarargs)).flatten)
       .filter(m => !m.isStatic && project.isLibraryType(m.classFile.thisType) &&
         // a method with a model is only selected if no subclass can override it (e.g., StackWalker.walk)
-        (LibrarySummaries.hasSummary(m) || ((m.isFinal || m.classFile.isFinal) && (models.modeledMethods.contains(MethodModels.key(m)) ||
+        (LibrarySummaries.hasSummary(m, summaryIsSubtype) || ((m.isFinal || m.classFile.isFinal) && (models.modeledMethods.contains(MethodModels.key(m)) ||
           methodHandles.modeledMethods.contains(MethodModels.key(m)))) ||
           // the print methods of PrintStream (e.g., on System.out, a static field of a library class, which is unknown).
           // Soundiness: a subclass of the program that overrides them is not analyzed (as for any unknown object)
           (m.classFile.thisType == PrintStreamType && models.modeledMethods.contains(MethodModels.key(m)))))
-      // the parsers of the XML factories call the handlers of the program (AbstractJDKModels)
+      ) // the parsers of the XML factories call the handlers of the program (AbstractJDKModels)
       .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 
     private class ArgsView(args: Seq[Value], offset: Int) extends LibrarySummaries.Args:

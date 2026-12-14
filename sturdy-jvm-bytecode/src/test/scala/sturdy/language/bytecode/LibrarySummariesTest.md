@@ -10,6 +10,10 @@ The targets are the public static methods without parameters and with a non-void
 has a summary in `analyses/LibrarySummaries.scala` (`Integer.parseInt`, `StringBuilder.charAt`, `Runtime.exec`, ...),
 usually in a way that makes it throw, and catches the exception.
 
+The summaries of frequently called JDK methods (`commonSummary`) are tested by targets of
+[`JDKModelsTest`](JDKModelsTest.md), and [`ModelCoverageTest`](ModelCoverageTest.md) checks that every rule of the
+summaries is applied by a target of one of the suites.
+
 For each target, the test compares the concrete interpreter with the abstract interpreter, as
 [`AbstractInterpreterTest`](AbstractInterpreterTest.md) does: the abstract result must describe the concrete one.
 Every target runs with the global heap and with the flow-sensitive heap. Targets whose name ends with `Precise` were

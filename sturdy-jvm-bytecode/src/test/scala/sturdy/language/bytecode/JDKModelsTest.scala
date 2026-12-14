@@ -11,7 +11,8 @@ import sturdy.language.bytecode.generic.JvmExcept
 
 // Soundness tests of the models of library methods of the constant analysis (analyses.AbstractJDKModels, the
 // abstract instance of the interface generic.JDKModels), one test per model: the soundness lemmas of the operations
-// of the interface (the operation of the analysis approximates the one of the concrete interpreter). The targets are the public static methods of programs/JDKModelTargets.java; each stores objects of the
+// of the interface (the operation of the analysis approximates the one of the concrete interpreter). The targets are the public static methods of programs/JDKModelTargets.java and programs/ModelTargets.java (which
+// applies the operations that JDKModelTargets does not, see ModelCoverageTest); each stores objects of the
 // program in a library data structure, gets them back and calls a method of the program on them.
 //
 // For each target, the test checks (with the instrumented interpreters RecordingAnalysis and CheckingInterpreter) that
@@ -22,15 +23,18 @@ import sturdy.language.bytecode.generic.JvmExcept
 // A second test per target checks that the concrete interpreter, the reference of the soundness test, returns the same
 // result as the JVM.
 object JDKModelTargets:
-  val className = "JDKModelTargets"
+  val classNames: Seq[String] = Seq("JDKModelTargets", "ModelTargets")
 
-  def targets: Seq[Method] =
+  def targets: Seq[Method] = classNames.flatMap: className =>
     project.classFile(ClassType(s"$packageName/$className")).get.methods
       .filter(m => m.isPublic && m.isStatic && m.parameterTypes.isEmpty && m.returnType == org.opalj.br.IntegerType)
       .sortBy(_.name)
 
   def runOnHost(m: Method): Int =
-    Class.forName(s"$packageName/$className".replace('/', '.')).getMethod(m.name).invoke(null).asInstanceOf[Integer]
+    Class.forName(m.classFile.thisType.toJava).getMethod(m.name).invoke(null).asInstanceOf[Integer]
+
+  // the name of a target in the names of the tests
+  def name(m: Method): String = if m.classFile.thisType.simpleName == "JDKModelTargets" then m.name else s"${m.classFile.thisType.simpleName}.${m.name}"
 
 class JDKModelsTest extends AnyFunSuite:
   import JDKModelTargets.*
@@ -46,7 +50,7 @@ class JDKModelsTest extends AnyFunSuite:
       (analysis, run(analysis))
 
   for m <- targets; global <- Seq(false, true) do
-    test(s"library model is sound for ${m.name}${if global then "" else " with a flow-sensitive heap"}"):
+    test(s"library model is sound for ${name(m)}${if global then "" else " with a flow-sensitive heap"}"):
       withLargeStack:
         val (analysis, abstractResult) = analyze(m, global)
         val interp = CheckingInterpreter(project, analysis)
@@ -95,7 +99,7 @@ class JDKModelsTest extends AnyFunSuite:
       assert(missing.isEmpty, s"$name has operations for methods that are not in the JDK: ${missing.toSeq.sorted.mkString(", ")}")
 
   for m <- targets do
-    test(s"concrete interpreter agrees with the JVM on ${m.name}"):
+    test(s"concrete interpreter agrees with the JVM on ${name(m)}"):
       val concrete = withLargeStack:
         try ConcreteInterpreter.Instance(project, Map()).invokeExternal(m)
         catch case CFailureException(kind, message) => fail(s"the concrete interpreter fails: $kind: $message")
