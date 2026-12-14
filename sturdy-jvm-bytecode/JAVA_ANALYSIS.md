@@ -9,8 +9,8 @@
 
 Class files are read with OPAL. This document describes what the two interpreters support and how they work; how
 the analysis treats library code (the models and summaries of library methods) is described in
-[`LIBRARY_MODELS.md`](LIBRARY_MODELS.md). The
-test suites, how to run them, and the results of their runs are described next to the tests:
+[`LIBRARY_MODELS.md`](LIBRARY_MODELS.md). The test suites, how to run them, and the results of their runs are
+described next to the tests:
 
 | Suite | What it checks |
 |---|---|
