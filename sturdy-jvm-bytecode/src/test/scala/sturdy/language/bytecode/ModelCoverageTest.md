@@ -1,7 +1,7 @@
 # `ModelCoverageTest`: every model and summary of a library method has a test
 
 Source: `ModelCoverageTest.scala` (object `ModelCoverage`, class `ModelCoverageTest`). The models and summaries are
-described in [`JAVA_ANALYSIS.md`](../../../../../../JAVA_ANALYSIS.md#models-of-jdk-methods).
+described in [`LIBRARY_MODELS.md`](../../../../../../LIBRARY_MODELS.md#models-of-jdk-methods).
 
 ## What the suite tests
 

@@ -1,7 +1,7 @@
 # `LibrarySummariesTest`: summaries of library methods
 
 Source: `AbstractInterpreterTest.scala` (class `LibrarySummariesTest`). The summaries are described in
-[`JAVA_ANALYSIS.md`](../../../../../../JAVA_ANALYSIS.md#summaries-of-library-methods).
+[`LIBRARY_MODELS.md`](../../../../../../LIBRARY_MODELS.md#summaries-of-library-methods).
 
 ## What the suite tests
 

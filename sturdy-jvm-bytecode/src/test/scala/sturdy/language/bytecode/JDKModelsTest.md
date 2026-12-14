@@ -2,7 +2,7 @@
 
 Source: `JDKModelsTest.scala` (object `JDKModelTargets`, class `JDKModelsTest`), with the instrumented interpreters
 `RecordingAnalysis.scala` and `CheckingInterpreter.scala`. The models are described in
-[`JAVA_ANALYSIS.md`](../../../../../../JAVA_ANALYSIS.md#models-of-jdk-methods).
+[`LIBRARY_MODELS.md`](../../../../../../LIBRARY_MODELS.md#models-of-jdk-methods).
 
 ## What the suite tests
 

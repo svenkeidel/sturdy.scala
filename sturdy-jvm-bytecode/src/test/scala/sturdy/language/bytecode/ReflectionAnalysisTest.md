@@ -1,7 +1,7 @@
 # `ReflectionAnalysisTest`: the reflection models of the abstract interpreter
 
 Source: `AbstractInterpreterTest.scala` (class `ReflectionAnalysisTest`). The reflection models are described in
-[`JAVA_ANALYSIS.md`](../../../../../../JAVA_ANALYSIS.md#reflection).
+[`LIBRARY_MODELS.md`](../../../../../../LIBRARY_MODELS.md#reflection).
 
 ## What the suite tests
 
