@@ -202,6 +202,12 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   private val reviveFailures = mutable.HashMap[String, Int]().withDefaultValue(0)
   private def readsCause(in: Inputs): String =
     if (in.reads.exists(r => readTracker.version((r >>> 32).toInt) != r.toInt)) "heap/table version" else "table value"
+  // Whether the entry may be used again in a later round (Opts.reviveAcrossRounds, Opts.keepCurrentEntries): only if it
+  // replays no writes to the class tables. A reused entry replays the writes of all its computations (they accumulate,
+  // see `pop`), also those of earlier iterations whose callees are no longer in the cache: e.g., it would mark a class
+  // as initialized without the computation of its static initializer (and its call-graph edges) in the cache.
+  private def reusableAcrossRounds(e: OutCacheEntry): Boolean = e.reads.writes.isEmpty
+
   // whether the reads of the inputs have their current versions and values
   private def readsCurrent(in: Inputs): Boolean =
     var i = 0
@@ -270,7 +276,9 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         if (!ok) { candidates -= e; failed += e }
         ok
       }
-    if (!valid(top)) {
+    // entries of earlier rounds replay their writes (the tables are rebuilt in every round)
+    val ok = valid(top) && (candidates.forall(e => !e.removed || reusableAcrossRounds(e)) || fail("table writes"))
+    if (!ok) {
       Profiler.addData("fix_revive_failed", 1)(_ + 1)
       if (reviveDebug) reviveFailures(s"$kind: $cause") += 1
       false
@@ -367,10 +375,15 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     outCache.foreach((k, e) => e.dependencies.foreach(d => keyOf.get(d).foreach(dk => callers.getOrElseUpdate(dk, mutable.ArrayBuffer()) += k)))
     removeHook = onRemove
     // Opts.keepCurrentEntries: a stable entry whose latest computation read the current versions and values and got
-    // the current results of its callees is kept (its callers are still removed with the callees that are removed)
+    // the current results of its callees is kept. Its transitive reads include those of its callees, so the callees
+    // that are removed remove it as their caller: the callees recorded in its inputs count as callers too. It must not
+    // replay writes to the class tables (see reusableAcrossRounds).
     def current(e: OutCacheEntry): Boolean =
       keepCurrent && e.inputs != null && readsCurrent(e.inputs) && e.inputs.callees.forall(c =>
-        c.entry != null && outCache.get(c.key).exists(cur => (cur eq c.entry) && cur.version == c.version))
+        c.entry != null && outCache.get(c.key).exists(cur => (cur eq c.entry) && cur.version == c.version && !cur.removed)) &&
+        reusableAcrossRounds(e)
+    if (keepCurrent) outCache.foreach((k, e) => if (e.inputs != null && !e.removed)
+      e.inputs.callees.foreach(c => callers.getOrElseUpdate(c.key, mutable.ArrayBuffer()) += k))
     // (entries removed in an earlier round, Opts.reviveAcrossRounds, are already removed with their callers)
     var todo = outCache.iterator.filter((_, e) => !e.removed && (!e.isStable || (e.reads.reads & changed).nonEmpty && !current(e))).map(_._1).toList
     if (redundancy != null) todo.foreach { k =>
@@ -384,7 +397,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       todo = todo.tail
       outCache.get(k) match
         // Opts.reviveAcrossRounds: kept as a removed (outdated) entry, which a later round may revive
-        case Some(e) if acrossRounds && e.inputs != null =>
+        case Some(e) if acrossRounds && e.inputs != null && reusableAcrossRounds(e) =>
           if (!e.removed) removed += 1
           e.stability = Stability.Outdated
           e.removed = true
