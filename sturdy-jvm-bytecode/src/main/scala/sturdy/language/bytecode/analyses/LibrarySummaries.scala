@@ -456,6 +456,9 @@ object LibrarySummaries:
       val c = Checks()
       f(c)
       declared.foreach(c.mayThrow)
+      // the method may also throw a subclass of a declared exception (e.g., FileNotFoundException for IOException), an
+      // exception that the analysis does not know (InterruptedException has no subclasses in the JDK)
+      c.mayThrowUnknown(declared.exists(_ != InterruptedException))
       Some(c.summary(effects*))
     def none: Option[Summary] = summarize()(_ => ())
 
