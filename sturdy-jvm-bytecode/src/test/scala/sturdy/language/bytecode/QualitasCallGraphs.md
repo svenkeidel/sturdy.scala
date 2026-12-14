@@ -61,6 +61,9 @@ traces the operand stack per instruction of matching methods, `CG_FRAMES=<file>`
 `CG_PROFILE=1` prints the fixpoint counters and the instructions evaluated per round, and an error of the interpreter
 prints the instruction where it escapes (`CRASH-AT` on stderr). `HeapComposition` dumps, for every address of the
 final heap, its kind, allocation site, value, reads and the rounds in which it changed.
+`STURDY_REDUNDANCY=1` writes `<p>.redundancy.tsv`: the computations of the fixpoint that repeat an earlier
+computation of the same node with the same inputs, and their instructions, per round, per reason and per method
+(`fix.RedundancyTracker`; see the results of 2026-12-14).
 
 ## How to run
 
@@ -618,3 +621,93 @@ Commit `2e99c063`. Switches: default 4, 5, 6, 7, 8, 11, 13 (6 became a default a
   `prepareQualitasJdks` installs the same JDKs as JCG's image, and `JDK8_HOME` and `JDK25_HOME` default to them. The
   line numbers of the dynamic call graphs of six projects were also set to pc + 1 (`dbced068`).
 * No results with these JDKs are documented yet.
+
+### 2026-12-14 07:10 UTC: redundant computations of the fixpoint
+
+Commit `5634974`. Switches: default 4, 5, 6, 7, 8, 11, 13. 600 s per project, three at a time on 4 cores (4.5 GB each;
+commons-collections alone with 11 GB), with `STURDY_REDUNDANCY=1`. JDKs of JCG's image.
+
+**Question.** How much work repeats an earlier analysis of the same method (or loop head) although none of its
+inputs changed?
+
+**Method** (`fix.RedundancyTracker`, hooked into `StackedStates` and `ReadTracker`). A *computation* is one analysis
+of a fixpoint node (a method entry or loop head, from `push` returning `Continue` to its `pop`). Its fingerprint is a
+multiset hash of its inputs, including those of its nested computations:
+
+* its node and in-state;
+* every heap cell it reads, with the cell's *version*, a counter that increases whenever the cell grows;
+* every value it reads from the class tables of switch 7, which every round rebuilds (hashed by value);
+* every result it takes from the cache or from a recurrent call (hash of the result and out-state, or "no result").
+
+A computation is *redundant* if an earlier, complete computation of the same node and in-state had the same
+fingerprint: the analysis is deterministic, so it repeats that computation instruction by instruction. Work is
+counted in evaluated instructions (`eval`), each attributed to the innermost active computation, so nested
+computations are not counted twice. Computations that a restart abandons are counted separately (*abandoned*).
+Check: of 708,408 redundant computations, 103 (0.015 %) produced a different result than the computation they
+repeat, so a few inputs are not captured by the fingerprint; the numbers are accurate to about that degree.
+
+Overhead: javacc-8.1.0 takes 95 s with the tracker and 73 s without (same 13,238 edges). Projects that time out
+therefore get less far than without it.
+
+| Project | Status | Computations | Redundant | Instructions | Redundant instr. | Abandoned instr. | Method entries: redundant | Mismatches |
+|---|---|---|---|---|---|---|---|---|
+| antlr-4.13.2 | Timeout(2) | 36,116 | 10.5 % | 446,160 | 9.4 % | 2.4 % | 3.3 % | 0 |
+| axion-1.0-M2 | Completed(6) | 121,384 | 58.9 % | 1,195,601 | 58.0 % | 0.9 % | 59.8 % | 5 |
+| batik-1.19 | Timeout(1) | 220,141 | 27.3 % | 3,290,514 | 35.6 % | 5.2 % | 15.1 % | 0 |
+| batik-1.7 | Timeout(2) | 255,516 | 21.7 % | 2,686,003 | 24.1 % | 2.3 % | 20.8 % | 2 |
+| checkstyle-14.3.0 | Timeout(1) | 204,210 | 14.9 % | 2,140,574 | 14.8 % | 6.1 % | 12.8 % | 4 |
+| commons-collections-4.6.0 | Timeout(1) | 71,480 | 1.9 % | 617,134 | 2.4 % | 1.2 % | 0.0 % | 0 |
+| freemind-1.0.1 | Completed(4) | 3,916 | 12.2 % | 46,605 | 10.3 % | 3.0 % | 5.7 % | 0 |
+| hsqldb-2.0.0 | Timeout(1) | 172,720 | 15.0 % | 1,761,924 | 15.0 % | 4.8 % | 8.9 % | 0 |
+| hsqldb-2.7.4 | Timeout(1) | 286,454 | 12.3 % | 2,542,393 | 9.0 % | 4.1 % | 3.0 % | 0 |
+| htmlunit-5.5.0 | Timeout(1) | 5,538 | 0.5 % | 64,758 | 0.1 % | 2.7 % | 0.0 % | 0 |
+| jasml-0.10 | Completed(3) | 7,929 | 21.9 % | 116,096 | 17.7 % | 4.6 % | 4.8 % | 1 |
+| javacc-5.0 | Completed(10) | 75,085 | 32.8 % | 794,038 | 31.6 % | 2.9 % | 26.9 % | 7 |
+| javacc-8.1.0 | Completed(6) | 97,443 | 41.1 % | 952,302 | 33.0 % | 2.7 % | 29.6 % | 11 |
+| jgrapht-1.5.3 | Timeout(1) | 46,279 | 6.3 % | 555,657 | 5.9 % | 8.3 % | 3.6 % | 4 |
+| log4j-2.26.1 | Timeout(2) | 251,400 | 14.5 % | 2,739,293 | 12.1 % | 12.2 % | 12.2 % | 8 |
+| lucene-10.4.0 | Crashed (array operation on non-arrays; also without the tracker) | 177,219 | 6.6 % | 1,945,170 | 6.1 % | 3.5 % | 1.8 % | 2 |
+| proguard-4.9 | Timeout(1) | 216,495 | 31.2 % | 2,196,258 | 33.6 % | 2.4 % | 32.0 % | 8 |
+| proguard-7.9.1 | Timeout(1) | 173,749 | 36.0 % | 1,703,264 | 38.2 % | 2.0 % | 42.4 % | 27 |
+| xerces-2.10.0 | Completed(5) | 31,154 | 8.6 % | 393,065 | 7.4 % | 2.2 % | 4.9 % | 2 |
+| xerces-2.12.2 | Completed(9) | 408,540 | 42.6 % | 5,050,019 | 43.7 % | 1.7 % | 34.5 % | 22 |
+| **pooled** | | 2,862,768 | 24.7 % | 31,236,828 | 25.9 % | 4.1 % | 22.6 % | 103 of 708,408 |
+
+*Computations* counts the complete computations; *Redundant instr.* and *Abandoned instr.* are shares of all
+evaluated instructions; *Method entries* is the share of redundant computations of method entries (pc 0) only.
+
+Why the node was analyzed again (pooled over all projects; *first* is the first computation of a node with an
+in-state):
+
+| Reason | Computations | Redundant | Instructions | Redundant instructions | Share of all redundant instructions |
+|---|---|---|---|---|---|
+| entry outdated (its cache entry was outdated because an enclosing recursive cycle iterated) | 1,192,249 | 666,806 (56 %) | 13,478,489 | 7,481,916 (56 %) | 92.6 % |
+| first | 1,461,723 | 0 | 13,374,595 | 0 | 0.0 % |
+| iterate (the node itself is iterated because its result grew) | 123,284 | 8,007 (6 %) | 1,889,192 | 127,926 (7 %) | 1.6 % |
+| removed between rounds: read a changed cell | 85,502 | 33,591 (39 %) | 1,226,059 | 467,859 (38 %) | 5.8 % |
+| removed between rounds: called a removed entry | 6 | 4 | 77 | 57 | 0.0 % |
+| removed between rounds: unstable | 4 | 0 | 38 | 0 | 0.0 % |
+
+Of the redundant instructions behind an outdated entry, 78 % repeat a computation of the same round and 22 % one of an
+earlier round.
+
+* **A quarter of the work is redundant**: 25.9 % of all evaluated instructions (24.7 % of the computations), and up to
+  58 % (axion), 44 % (xerces-2.12.2) and 38 % (proguard-7.9.1). Another 4.1 % is abandoned by restarts.
+* **The cause is the invalidation within a round, not the heap.** 93 % of the redundant instructions are
+  recomputations of cache entries that `invalidateCache` outdated when an enclosing recursive cycle iterated: the
+  iteration outdates every unstable entry that depends on the head, transitively, although more than half of them read
+  nothing that changed (their heap cells, table values and callee results are the same). Invalidating an entry only if
+  one of its inputs changed (e.g., comparing the versions of its reads and the results of its callees with the current
+  ones) would avoid this work.
+* **Late rounds are almost entirely redundant.** In xerces-2.12.2, rounds 5 to 9 are 84 % to 99 % redundant (by
+  instructions); in axion, round 5 is 99 % redundant; in javacc-8.1.0, rounds 4 to 6 are 72 % to 76 % redundant. These
+  rounds grow only a few cells, but the outdated entries are recomputed with the same inputs.
+* **Removal between rounds is too coarse for 39 % of the entries it removes.** `invalidateReads` removes an entry if it
+  read a cell whose value differs between the start and the end of the round; if the cell grew before the entry's
+  last computation read it, the next round repeats that computation. Comparing the versions that the entry read with
+  the versions at the end of the round would keep these entries (5.8 % of the redundant instructions).
+* Iterating a node because its own result grew is rarely redundant (6 %), and removing the callers of removed entries
+  and unstable entries hardly occurs.
+* The methods with the most redundant work are recursive-descent parsers and visitors (e.g., `JavaCCParser.ForStatement`,
+  `IndexJoinedRowIterator.setNextRow` in axion, `PartialEvaluator.evaluateSingleInstructionBlock` in proguard); the
+  per-method numbers are in `<p>.redundancy.tsv`.
