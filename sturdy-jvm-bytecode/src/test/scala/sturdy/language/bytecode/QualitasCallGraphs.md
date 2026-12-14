@@ -644,7 +644,10 @@ fingerprint: the analysis is deterministic, so it repeats that computation instr
 counted in evaluated instructions (`eval`), each attributed to the innermost active computation, so nested
 computations are not counted twice. Computations that a restart abandons are counted separately (*abandoned*).
 Check: of 708,408 redundant computations, 103 (0.015 %) produced a different result than the computation they
-repeat, so a few inputs are not captured by the fingerprint; the numbers are accurate to about that degree.
+repeat. Correction (later on 2026-12-14): the fingerprint of this run had two flaws, so it overstates the redundancy
+somewhat. It combined the in- and out-state of reused entries with xor, which cancel out for loop heads whose out-state
+is their in-state, and it left out the in-states of nested computations, which depend on the active frames through
+stack widening. With both fixed, javacc-8.1.0 and xerces-2.12.2 have no mismatches with all nodes tracked.
 
 Overhead: javacc-8.1.0 takes 95 s with the tracker and 73 s without (same 13,238 edges). Projects that time out
 therefore get less far than without it.
@@ -711,3 +714,46 @@ earlier round.
 * The methods with the most redundant work are recursive-descent parsers and visitors (e.g., `JavaCCParser.ForStatement`,
   `IndexJoinedRowIterator.setNextRow` in axion, `PartialEvaluator.evaluateSingleInstructionBlock` in proguard); the
   per-method numbers are in `<p>.redundancy.tsv`.
+
+### 2026-12-14 16:00 UTC: reviving outdated cache entries (switch 16)
+
+Commit `3b3e93a` (with the element-type filter of array loads, which fixes the crash of lucene). Switches: default
+4, 5, 6, 7, 8, 11, 13 against the default plus 16. 600 s per project; both configurations of a project ran at the same
+time, two projects at a time on 4 cores (3.5 GB each); commons-collections ran alone (11 GB), one configuration
+after the other.
+
+**Change.** Switch 16 (`StackedStates.revive`, see `JAVA_ANALYSIS.md`): a requested outdated cache entry is used
+again if a computation now would observe the same inputs (the cells it read have the same versions, and its callees
+give the same answers), instead of being recomputed.
+
+**Redundant method computations** (javacc-8.1.0, `STURDY_REDUNDANCY=1`, method entries only):
+
+| | Method computations | Redundant | Redundant because the entry was outdated in the same round |
+|---|---|---|---|
+| default | 17,057 | 5,060 | 2,394 |
+| default + 16 | 12,926 | 1,696 | 3 |
+
+The redundant computations that remain repeat computations of earlier rounds (non-stable entries are removed between
+rounds, so they cannot be revived).
+
+**Completed projects:**
+
+| Project | Rounds | Time, default | Time, + 16 | Call graph |
+|---|---|---|---|---|
+| axion-1.0-M2 | 6 | 59 s | 38 s | identical |
+| freemind-1.0.1 | 4 | 10 s | 10 s | identical |
+| jasml-0.10 | 3 | 13 s | 12 s | identical |
+| javacc-5.0 | 10 | 31 s | 27 s | identical |
+| javacc-8.1.0 | 6 | 91 s | 85 s | identical |
+| xerces-2.10.0 | 5 | 25 s | 27 s | identical |
+| xerces-2.12.2 | 7 | 522 s | 300 s | 10 `<clinit>` edges differ |
+| **total** | | **751 s** | **499 s** | |
+
+* Switch 16 saves a third of the running time of the completed projects (751 s to 499 s), most on xerces-2.12.2
+  (−43 %) and axion (−36 %), and computes the same call graphs. In xerces-2.12.2, only the sites that trigger static
+  initializers differ: with switch 7 a class is initialized once per round, at the site that reaches it first, which
+  depends on the order of evaluation. Precision and recall of all completed projects are unchanged.
+* The 13 projects that time out reach the same round in both configurations, except log4j (round 2 instead of 1 with
+  16; recall 0.431 to 0.573). Their call graphs differ with how far the analysis got in 600 s, in both directions
+  (batik-1.7: recall 0.814 to 0.716; proguard-7.9.1: 0.244 to 0.289).
+* lucene no longer crashes (`Timeout(1)`, recall 0.640 in both configurations).
