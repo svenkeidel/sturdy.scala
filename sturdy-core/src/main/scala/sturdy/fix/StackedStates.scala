@@ -72,7 +72,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   /** Cache of the outputs of previously executed co-recurrent stack frames. */
   private val outCache: mutable.Map[(Dom, state.In), OutCacheEntry] = mutable.Map()
 
-  override def getCache: Map[Dom, TrySturdy[Codom]] = outCache.filter((_, e) => !e.removed).groupBy(_._1._1).view.mapValues { m =>
+  override def getCache: Map[Dom, TrySturdy[Codom]] = outCache.groupBy(_._1._1).view.mapValues { m =>
     m.values.map(_.result).reduce((r1,r2) => Join(r1,r2).get)
   }.toMap
 
@@ -89,9 +89,6 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     var version: Int = 0
     // with Opts.reviveOutdated: the direct inputs of the latest computation of the entry (see revive), or null
     var inputs: Inputs = null
-    // with Opts.reviveAcrossRounds: the entry was removed at the end of a round and is kept to be revived (it is
-    // outdated)
-    var removed: Boolean = false
     def isStable: Boolean = stability eq Stability.Stable
     def mayReadEntry: Boolean = (stability eq Stability.Stable) || storeIntermediateOutput && (stability eq Stability.Unstable)
     override def toString: String = s"OutCacheEntry($dom, $in, $stability) = $result:$out"
@@ -171,20 +168,12 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   // entry that can be revived itself (a cycle of such entries is revived together). Like a recomputation, a revived
   // entry is unstable, depends on the active frames it called and on the dependencies of the unstable entries it read,
   // and makes the recurrent calls of its computation (so that an active frame whose result it read iterates if that
-  // result grows). The class tables of Opts.globalClassState are rebuilt in every round, so only entries of the
-  // current round are revived.
-  //
-  // Opts.reviveAcrossRounds: the entries that `invalidateReads` removes at the end of a round are kept as outdated
-  // entries (`removed`) and revived in the same way in a later round. The cells of the global state keep their
-  // versions across rounds; the class tables, which every round rebuilds, are read with `readValue` and compared by
-  // value. A removed entry that is computed again is replaced by a new entry (and its effects are removed, `onRemove`),
-  // as if it had been removed; removed entries that are not used again are removed after the final round
-  // (`dropRemoved`).
+  // result grows). The reads of the class tables of Opts.globalClassState are recorded with their values, which are
+  // compared with the current values. Entries that are not stable at the end of a round are removed
+  // (`invalidateReads`), so only entries of the current round are revived.
   private val reviving: Boolean = sturdy.util.Opts.reviveOutdated
-  private val acrossRounds: Boolean = sturdy.util.Opts.reviveAcrossRounds
-  private val keepCurrent: Boolean = sturdy.util.Opts.keepCurrentEntries
-  // the callee's entry and its version, result and out-state when it was read (entry null: the ⊥ of a recurrent call)
-  final class Callee(val key: (Dom, state.In), val entry: OutCacheEntry, val version: Int, val result: TrySturdy[Codom], val out: state.Out)
+  // the callee's entry and its version when it was read (entry null: the ⊥ of a recurrent call)
+  final class Callee(val key: (Dom, state.In), val entry: OutCacheEntry, val version: Int)
   // reads: id << 32 | version; valueIds and values: the keys read with readValue and their values
   final class Inputs(val reads: Array[Long], val valueIds: Array[Int], val values: Array[Any], val callees: Array[Callee])
   private final class FrameInputs:
@@ -194,19 +183,16 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     var unknown: Boolean = false
   private val frameInputs: mutable.ArrayBuffer[FrameInputs] = mutable.ArrayBuffer()
   private var readHookInstalled = false
-  private def recordReads: Boolean = (reviving || acrossRounds || keepCurrent) && readTracker != null
-  // the onRemove of the last invalidateReads (for removed entries that are computed again)
-  private var removeHook: (Dom, state.In) => Unit = null
+  private def recordReads: Boolean = reviving && readTracker != null
 
   private val reviveDebug = System.getenv("STURDY_REVIVE_DEBUG") != null
-  private val reviveFailures = mutable.HashMap[String, Int]().withDefaultValue(0)
+  // STURDY_REVIVE_DEBUG: counts why revivals fail, printed at exit
+  private lazy val reviveFailures =
+    val m = mutable.HashMap[String, Int]().withDefaultValue(0)
+    sys.addShutdownHook(m.toSeq.sortBy(-_._2).foreach((c, n) => System.err.println(s"revive: $c\t$n")))
+    m
   private def readsCause(in: Inputs): String =
     if (in.reads.exists(r => readTracker.version((r >>> 32).toInt) != r.toInt)) "heap/table version" else "table value"
-  // Whether the entry may be used again in a later round (Opts.reviveAcrossRounds, Opts.keepCurrentEntries): only if it
-  // replays no writes to the class tables. A reused entry replays the writes of all its computations (they accumulate,
-  // see `pop`), also those of earlier iterations whose callees are no longer in the cache: e.g., it would mark a class
-  // as initialized without the computation of its static initializer (and its call-graph edges) in the cache.
-  private def reusableAcrossRounds(e: OutCacheEntry): Boolean = e.reads.writes.isEmpty
 
   // whether the reads of the inputs have their current versions and values
   private def readsCurrent(in: Inputs): Boolean =
@@ -229,31 +215,18 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   private def recordCallee(key: (Dom, state.In), entry: OutCacheEntry): Unit =
     val fi = currentInputs
     if (fi != null)
-      fi.callees += (if (entry == null) Callee(key, null, 0, null, null.asInstanceOf[state.Out])
-                     else Callee(key, entry, entry.version, entry.result, entry.out))
+      fi.callees += Callee(key, entry, if (entry == null) 0 else entry.version)
 
   // revives the outdated entry if a computation of its node would observe the same inputs (see above)
   private def revive(top: OutCacheEntry): Boolean =
     val candidates = mutable.LinkedHashSet[OutCacheEntry]()
     val failed = mutable.HashSet[OutCacheEntry]()
     var cause: String = null
-    val kind = if (top.removed) "removed" else "outdated"
     def fail(c: String): Boolean = { if (cause == null) cause = c; false }
     def answers(c: Callee): Boolean =
       val cur = outCache.get(c.key).orNull
-      if (reviveDebug && cur != null && (cur ne c.entry) && c.entry != null && !cur.removed) {
-        if (!((cur.result eq c.result) || cur.result == c.result)) fail("callee replaced, result differs")
-        else if (!((cur.out.asInstanceOf[AnyRef] eq c.out.asInstanceOf[AnyRef]) || cur.out == c.out)) fail("callee replaced, out differs")
-      }
-      if (reviveDebug && cur == null && c.entry != null) fail("callee gone")
-      if (reviveDebug && cur != null && (cur eq c.entry) && cur.version != c.version) fail("callee version")
-      // the same entry at the same version, or (Opts.reviveAcrossRounds) an entry with the same result, e.g. a removed
-      // entry that was computed again
-      def same =
-        if (cur eq c.entry) cur == null || cur.version == c.version
-        else acrossRounds && cur != null && c.entry != null && !cur.removed &&
-          ((cur.result eq c.result) || cur.result == c.result) && ((cur.out.asInstanceOf[AnyRef] eq c.out.asInstanceOf[AnyRef]) || cur.out == c.out)
-      if (!same) fail("callee differs")
+      if (cur ne c.entry) fail(if (cur == null) "callee gone" else "callee computed again")
+      else if (cur != null && cur.version != c.version) fail("callee version")
       else if (cur == null) stack.contains(c.key) || fail("bottom callee not active")
       else if (stack.contains(c.key) || cur.mayReadEntry) true
       else if (cur.stability eq Stability.Outdated) valid(cur)
@@ -276,11 +249,9 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
         if (!ok) { candidates -= e; failed += e }
         ok
       }
-    // entries of earlier rounds replay their writes (the tables are rebuilt in every round)
-    val ok = valid(top) && (candidates.forall(e => !e.removed || reusableAcrossRounds(e)) || fail("table writes"))
-    if (!ok) {
+    if (!valid(top)) {
       Profiler.addData("fix_revive_failed", 1)(_ + 1)
-      if (reviveDebug) reviveFailures(s"$kind: $cause") += 1
+      if (reviveDebug) reviveFailures(s"failed: $cause") += 1
       false
     } else {
       // the dependencies of the revived entries: the active frames they called and the dependencies of the unstable
@@ -306,7 +277,6 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       val stable = deps.isEmpty && !readUnstable
       candidates.foreach { e =>
         e.stability = if (stable) Stability.Stable else Stability.Unstable
-        e.removed = false
         if (trackDeps) {
           e.depSet = if (deps.isEmpty) null else deps.clone()
           deps.foreach(d => dependents(d) += e)
@@ -319,7 +289,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       }
       addParentDependency(top)
       Profiler.addData("fix_revived", candidates.size)(_ + candidates.size)
-      if (reviveDebug) reviveFailures(s"$kind: revived (entries: ${candidates.size min 2})") += 1
+      if (reviveDebug) reviveFailures(s"revived (entries: ${candidates.size min 2})") += 1
       true
     }
 
@@ -373,19 +343,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     val keyOf = mutable.HashMap[OutCacheEntry, (Dom, state.In)]()
     outCache.foreach((k, e) => keyOf(e) = k)
     outCache.foreach((k, e) => e.dependencies.foreach(d => keyOf.get(d).foreach(dk => callers.getOrElseUpdate(dk, mutable.ArrayBuffer()) += k)))
-    removeHook = onRemove
-    // Opts.keepCurrentEntries: a stable entry whose latest computation read the current versions and values and got
-    // the current results of its callees is kept. Its transitive reads include those of its callees, so the callees
-    // that are removed remove it as their caller: the callees recorded in its inputs count as callers too. It must not
-    // replay writes to the class tables (see reusableAcrossRounds).
-    def current(e: OutCacheEntry): Boolean =
-      keepCurrent && e.inputs != null && readsCurrent(e.inputs) && e.inputs.callees.forall(c =>
-        c.entry != null && outCache.get(c.key).exists(cur => (cur eq c.entry) && cur.version == c.version && !cur.removed)) &&
-        reusableAcrossRounds(e)
-    if (keepCurrent) outCache.foreach((k, e) => if (e.inputs != null && !e.removed)
-      e.inputs.callees.foreach(c => callers.getOrElseUpdate(c.key, mutable.ArrayBuffer()) += k))
-    // (entries removed in an earlier round, Opts.reviveAcrossRounds, are already removed with their callers)
-    var todo = outCache.iterator.filter((_, e) => !e.removed && (!e.isStable || (e.reads.reads & changed).nonEmpty && !current(e))).map(_._1).toList
+    var todo = outCache.iterator.filter((_, e) => !e.isStable || (e.reads.reads & changed).nonEmpty).map(_._1).toList
     if (redundancy != null) todo.foreach { k =>
       val e = outCache(k)
       redundancy.removed(k._1, k._2, if (!e.isStable) "unstable" else "read a changed cell")
@@ -395,35 +353,17 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
     while (todo.nonEmpty) {
       val k = todo.head
       todo = todo.tail
-      outCache.get(k) match
-        // Opts.reviveAcrossRounds: kept as a removed (outdated) entry, which a later round may revive
-        case Some(e) if acrossRounds && e.inputs != null && reusableAcrossRounds(e) =>
-          if (!e.removed) removed += 1
-          e.stability = Stability.Outdated
-          e.removed = true
-        case Some(_) =>
-          outCache.remove(k)
-          removed += 1
-          onRemove(k._1, k._2)
-          if (calleeKeys != null) calleeKeys.remove(k)
-        case None =>
-          if (calleeKeys != null) calleeKeys.remove(k)
+      if (outCache.remove(k).isDefined) {
+        removed += 1
+        onRemove(k._1, k._2)
+      }
+      if (calleeKeys != null) calleeKeys.remove(k)
       callers.get(k).foreach(_.foreach(c => if (visited.add(c)) {
         if (redundancy != null) redundancy.removed(c._1, c._2, "called a removed entry")
         todo = c :: todo
       }))
     }
     removed
-
-  override def dropRemoved(onRemove: (Dom, state.In) => Unit): Int =
-    if (reviveDebug) reviveFailures.toSeq.sortBy(-_._2).foreach((c, n) => System.err.println(s"revive failed: $c\t$n"))
-    val keys = outCache.iterator.collect { case (k, e) if e.removed => k }.toList
-    keys.foreach { k =>
-      outCache.remove(k)
-      onRemove(k._1, k._2)
-      if (calleeKeys != null) calleeKeys.remove(k)
-    }
-    keys.size
 
   // The dependencies of the active frames and of the unstable cache entries that may be read (sturdy-fixpoint-lean,
   // Iteration.lean, `popUnstable` and `popUnstable_ok`). Per active frame (by stack height): the heights of the active
@@ -550,7 +490,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       case None =>
         if (readPriorOutput) {
           val outEntry = outCache.get(stateFrame)
-          if (recordReads && !iterate && outEntry.exists(e => (e.stability eq Stability.Outdated) && (if (e.removed) acrossRounds else reviving)))
+          if (recordReads && !iterate && outEntry.exists(_.stability eq Stability.Outdated))
             revive(outEntry.get)
           if (Fixpoint.DEBUG_PRIOR_OUTPUT && outEntry.isDefined)
             println(s"${stackHeightIndent}FOUND PRIOR OUTPUT $stateFrame <- $outEntry")
@@ -596,13 +536,6 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
                 return PushResult.Skip(TrySturdy(throw RecurrentCall(stateFrame)), None)
           case _ => ()
 
-        // a removed entry that is computed again is replaced by a new entry (Opts.reviveAcrossRounds)
-        if (acrossRounds) outCache.get(stateFrame) match
-          case Some(e) if e.removed =>
-            outCache.remove(stateFrame)
-            if (removeHook != null) removeHook(dom, widenedIn)
-            if (calleeKeys != null) calleeKeys.remove(stateFrame)
-          case _ => ()
         // push call to stack
         Profiler.addData("fix_push", 1)(_ + 1)
         if (readTracker != null) readTracker.begin()
@@ -753,7 +686,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       if (newStackHeight > 0 && !updatedResult.isInstanceOf[PopResult.Unstable]) {
         val parent = frameInputs(newStackHeight - 1)
         if (entry != null && (entry.result.eq(result) || entry.result == result) && (entry.out.asInstanceOf[AnyRef].eq(out.asInstanceOf[AnyRef]) || entry.out == out))
-          parent.callees += Callee(stateFrame, entry, entry.version, entry.result, entry.out)
+          parent.callees += Callee(stateFrame, entry, entry.version)
         else parent.unknown = true
       }
     }

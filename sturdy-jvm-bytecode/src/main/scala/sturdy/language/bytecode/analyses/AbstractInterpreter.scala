@@ -665,7 +665,6 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       // end, which a confirming round would repeat (roundsEarly_sound in sturdy-fixpoint-lean)
       val clean = Opts.endWithoutConfirmingRound && !interp.roundDirty
       if (storeVersion(interp) == version || clean) && (tables == null && grownTables.isEmpty || grownTables == tables) then
-        interp.dropRemovedEntries()
         interp.roundsFinished()
         result match
           case Right(r) => return Rounds(interp, r, round)
@@ -762,10 +761,6 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
     // called for each cache entry that startNextRound removes
     protected def cacheEntryRemoved(dom: FixIn, in: Any): Unit = ()
-
-    // after the final round: removes the cache entries that were kept for later rounds without being used
-    // (Opts.reviveAcrossRounds)
-    def dropRemovedEntries(): Unit = if iteration != null then iteration.dropRemoved((dom, in) => cacheEntryRemoved(dom, in))
 
     override val fixpoint: fix.Fixpoint[FixIn, FixOut] =
       fix.log(new Logger[FixIn, FixOut]:
