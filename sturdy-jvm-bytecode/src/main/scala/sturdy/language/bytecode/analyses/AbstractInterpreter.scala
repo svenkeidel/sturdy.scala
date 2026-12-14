@@ -852,6 +852,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           // an entry that the write does not change (e.g., a replayed write, see ReadTracker.reuse) is kept as it is,
           // and so is the table
           val (joined, unchanged) = old match
+            case Some(old) if old.asInstanceOf[AnyRef] eq newEntry.asInstanceOf[AnyRef] => (old, true)
             case Some(old) =>
               val j = Join(old, newEntry)
               if j.hasChanged then (j.get, false) else (old, true)
@@ -1291,10 +1292,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     private def handleException(mth: Method, exception: RefValue, pc: Int)(using Fixed): Unit =
       val handlers = activeExceptionHandlers(mth, pc)
       def handlerFor(cls: ReferenceType) = handlers.find(_.catchType.forall(ct => isSubtype(cls, ct)))
+      // the exception objects and arrays grouped by the handler that catches them (None: they leave the method)
       val known: Map[Option[Int], RefValue] =
-        (exception.objects.toSeq.map(o => handlerFor(o.cls.thisType).map(_.handlerPC) -> objectRef(o)) ++
-          exception.arrays.toSeq.map(a => handlerFor(a.arrayType).map(_.handlerPC) -> arrayRef(a)))
-          .groupMapReduce(_._1)(_._2)((r1, r2) => Join(r1, r2).get)
+        val objects = exception.objects.groupBy(o => handlerFor(o.cls.thisType).map(_.handlerPC))
+        val arrays = exception.arrays.groupBy(a => handlerFor(a.arrayType).map(_.handlerPC))
+        (objects.keySet ++ arrays.keySet).iterator.map(h =>
+          h -> AbstractReference(objects.getOrElse(h, Set()), arrays.getOrElse(h, Set()), false, false)).toMap
       val unknown: Map[Option[Int], RefValue] =
         if exception.unknown then
           val exc = topRef.copy(maybeNull = false)
