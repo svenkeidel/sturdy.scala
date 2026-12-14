@@ -98,7 +98,6 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
 
   private def ref(v: Value): RefValue = v.asRef
   private def int(i: Int): Value = Value.Int32(int32(i))
-  private def bool(b: Boolean): Value = int(if b then 1 else 0)
   private val nullValue: Value = Value.ReferenceValue(nullRef)
   private val unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
 
@@ -337,7 +336,8 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
     op(s"$MT.unwrap()$MTD")(a => mapTypes(a(0), unwrap)),
     op(s"$MT.erase()$MTD")(a => mapTypes(a(0), erase)),
     op(s"$MT.generic()$MTD")(a => mapTypes(a(0), _ => ClassType.Object)),
-    op(s"$MT.hasPrimitives()Z")(a => mtOp(d => bool((d.returnType +: d.parameterTypes).exists(t => t.isBaseType || t.isVoidType)), BooleanType)(a(0))),
+    // booleans are abstracted by the unit domain (see abstractions.Numbers): the method type is not inspected
+    op(s"$MT.hasPrimitives()Z")(a => mtOp(_ => topOf(BooleanType), BooleanType)(a(0))),
     op(s"$MT.toMethodDescriptorString()$Str")(a => mtOp(d => interp.makeStringObj(d.toJVMDescriptor), ClassType.String)(a(0))),
     op(s"$MT.toString()$Str")(a => mtOp(d => interp.makeStringObj(d.parameterTypes.map(simpleName).mkString("(", ",", ")") + simpleName(d.returnType)), ClassType.String)(a(0))),
 
@@ -1007,9 +1007,8 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
   override def methodHandleAsVarargsCollector(handle: Value, arrayType: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(handle)((o, h) => withVarargs(o, h, true))
   override def methodHandleIsVarargsCollector(handle: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(nonNull(handle)(h => alternatives(handles(h).map:
-      case Some((_, mh)) => () => bool(mh.varargs)
-      case None => () => topOf(BooleanType))))
+    // booleans are abstracted by the unit domain (see abstractions.Numbers): the handles are not inspected
+    Some(nonNull(handle)(_ => topOf(BooleanType)))
   override def methodHandleAsFixedArity(handle: Value)(using site: Site, fixed: Fixed): Option[Value] =
     adapt(handle)((o, h) => withVarargs(o, h, false))
   override def methodHandleWithVarargs(handle: Value, makeVarargs: Value)(using site: Site, fixed: Fixed): Option[Value] =

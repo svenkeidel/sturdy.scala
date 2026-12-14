@@ -435,8 +435,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
   // the content of interned string literals (see Instance.makeStringObj)
   def literal(o: AbstractObject): Option[String] =
-    o.oid.addrs.toSeq match
-      case Seq(Addr.Object(Site.StringLiteral(s))) => Some(s)
+    val addrs = o.oid.addrs
+    if addrs.size != 1 then None else addrs.head match
+      case Addr.Object(Site.StringLiteral(s)) => Some(s)
       case _ => None
 
   // the pattern of a computed string (see Instance.computedString)
@@ -474,8 +475,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
   // the allocation site of an abstract object, if it is unique
   def objectSite(o: AbstractObject): Option[Site] =
-    o.oid.addrs.toSeq match
-      case Seq(Addr.Object(site)) => Some(site)
+    val addrs = o.oid.addrs
+    if addrs.size != 1 then None else addrs.head match
+      case Addr.Object(site) => Some(site)
       case _ => None
 
   // objects that the models of library methods return to give access to the contents of collections (AbstractJDKModels)
@@ -535,46 +537,17 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     case Some(Site.ClassObject(t)) => Some(t)
     case _ => None
 
-  // the type represented by a reference that definitely points to a single class object
-  def knownClass(r: RefValue): Option[Type] =
-    if r.unknown || r.maybeNull || r.arrays.nonEmpty || r.objects.size != 1 then None
-    else classObjectType(r.objects.head)
-
-  // the content of a reference that definitely points to a string literal
-  def knownLiteral(r: RefValue): Option[String] =
-    if r.unknown || r.maybeNull || r.arrays.nonEmpty || r.objects.isEmpty then None
-    else r.objects.map(literal) match
-      case contents if contents.size == 1 => contents.head
-      case _ => None
-
   // the content of a reference that definitely points to strings with the same, exactly known content (string
   // literals or computed strings)
   def knownString(r: RefValue): Option[String] =
     if r.maybeNull || r.objects.isEmpty then None
     else stringPatterns(r).flatMap(StringPattern.joinAll).flatMap(_.exact)
 
+  // reference equality (if_acmpeq, if_acmpne, Object.equals): booleans are abstracted by the unit domain (see
+  // abstractions.Numbers), which cannot represent a decision, so the references are not compared
   given AbstractRefEqOps: EqOps[RefValue, Bool] with
-    override def equ(r1: RefValue, r2: RefValue): Bool =
-      // a computed string summarizes strings that were joined from different computations, so it may be any string
-      // object that it describes (and an interned string, e.g., after String.intern)
-      def computed(r: RefValue) = r.objects.exists(isComputedString)
-      def strings(r: RefValue) = r.objects.exists(o => stringPattern(o).isDefined)
-      val mayAliasComputed = (computed(r1) && strings(r2)) || (computed(r2) && strings(r1))
-      // an interned string literal is a single object
-      if knownLiteral(r1).isDefined && knownLiteral(r1) == knownLiteral(r2) then bool(true)
-      // class objects are unique per type
-      else if knownClass(r1).isDefined && knownClass(r1) == knownClass(r2) then bool(true)
-      else if r1.isDefinitelyNull && r2.isDefinitelyNull then bool(true)
-      else if (r1.isDefinitelyNull && r2.isDefinitelyNonNull) || (r1.isDefinitelyNonNull && r2.isDefinitelyNull) then bool(false)
-      else if !r1.unknown && !r2.unknown && !(r1.maybeNull && r2.maybeNull) && !mayAliasComputed &&
-        r1.objects.map(_.oid).intersect(r2.objects.map(_.oid)).isEmpty &&
-        r1.arrays.map(_.aid).intersect(r2.arrays.map(_.aid)).isEmpty then bool(false)
-      // abstract objects summarize several concrete objects, so even equal abstract objects may be different
-      else topBool
-
-    override def neq(r1: RefValue, r2: RefValue): Bool = equ(r1, r2) match
-      case BoolConst(b) => bool(!b)
-      case _ => topBool
+    override def equ(r1: RefValue, r2: RefValue): Bool = topBool
+    override def neq(r1: RefValue, r2: RefValue): Bool = topBool
 
   // The result of the analysis in rounds with a global heap: the instance of the final round (in which the heap did
   // not grow), the result of that round, and the number of rounds.
@@ -831,14 +804,18 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         else
           if !tables.contains(key) then putNew(key)
           val old = tables(key).get(symbol)
-          val joined = old match
-            case Some(old) => Join(old, newEntry).get
-            case None => newEntry
+          // an entry that the write does not change (e.g., a replayed write, see ReadTracker.reuse) is kept as it is,
+          // and so is the table
+          val (joined, unchanged) = old match
+            case Some(old) =>
+              val j = Join(old, newEntry)
+              if j.hasChanged then (j.get, false) else (old, true)
+            case None => (newEntry, false)
           if readTracker != null then
             readTracker.write((prefix, symbol), joined)
             // the tables are rebuilt in every round (they are compared at the ends of two rounds instead)
-            if !old.contains(joined) then readTracker.grew((prefix, symbol), tracked = false)
-          super.set(key, symbol, joined)
+            if !unchanged && !old.contains(joined) then readTracker.grew((prefix, symbol), tracked = false)
+          if unchanged then JOptionC.Some(()) else super.set(key, symbol, joined)
       def replay(symbol: Any, value: Any): Unit = set((), symbol.asInstanceOf[S], value.asInstanceOf[E])
       def reset(): Unit = tables = Map()
       def snapshot: Map[Any, Any] = tables.get(()).toSeq.flatMap(_.iterator).map((s, e) => ((prefix, s): Any) -> (e: Any)).toMap

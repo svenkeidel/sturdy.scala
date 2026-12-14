@@ -1869,7 +1869,6 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private def strings(c: Content): Value = interp.computedStrings(if c.isEmpty then Seq(Top) else c)
 
-  private def bool(b: Option[Boolean]): Value = Value.Int32(b.map(x => int32(if x then 1 else 0)).getOrElse(topI32))
 
   private def int(i: Option[Int]): Value = Value.Int32(i.map(int32).getOrElse(topI32))
 
@@ -1992,30 +1991,20 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     Some(onString(s)(c => int(decided(c)(_.exact.map(_.length)))))
 
   override def stringIsEmpty(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s)(c => bool(decided(c)(p => p.exact.map(_.isEmpty).orElse(Option.when(p.minLength > 0)(false))))))
+    Some(nonNull(s)(_ => unknownBoolean))
 
   override def stringHashCode(s: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onString(s)(c => int(decided(c)(_.exact.map(_.hashCode)))))
 
-  // String.equals: other strings are compared by their patterns, other objects are never equal
+  // String.equals: the argument may be any object or null
   override def stringEquals(s: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s): c =>
-      val o = other.asRef
-      val decisions: Seq[Option[Boolean]] = o.objects.toSeq.flatMap(ob => stringPattern(ob) match
-        case Some(q) => c.map(p => (p, q) match
-          case (Exact(a), Exact(b)) => Some(a == b)
-          case _ => if p.disjoint(q) then Some(false) else None)
-        // a string whose content is not tracked
-        case None if ob.cls.thisType == ClassType.String => Seq(None)
-        case None => Seq(Some(false))) ++
-        Option.when(o.arrays.nonEmpty || o.maybeNull)(Some(false)) ++ Option.when(o.unknown)(None)
-      bool(if decisions.nonEmpty && decisions.forall(_.isDefined) && decisions.distinct.size == 1 then decisions.head else None))
+    Some(nonNull(s)(_ => unknownBoolean))
 
   override def stringStartsWith(s: Value, prefix: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s)(c => onString(prefix)(d => bool(decided(for p <- c; q <- d yield (p, q))(pq => pq._2.exact.flatMap(pq._1.startsWith))))))
+    Some(nonNull(s)(_ => nonNull(prefix)(_ => unknownBoolean)))
 
   override def stringEndsWith(s: Value, suffix: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s)(c => onString(suffix)(d => bool(decided(for p <- c; q <- d yield (p, q))(pq => pq._2.exact.flatMap(pq._1.endsWith))))))
+    Some(nonNull(s)(_ => nonNull(suffix)(_ => unknownBoolean)))
 
   override def stringValueOfObject(obj: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(valueOf(obj))
 
@@ -2123,9 +2112,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // identity: Object.equals and Enum.equals compare the references (AbstractRefEqOps)
 
   private def identical(obj: Value, other: Value)(using Site): Value =
-    nonNull(obj)(o => AbstractInterpreter.AbstractRefEqOps.equ(o.asRef, other.asRef) match
-      case BoolConst(b) => bool(Some(b))
-      case _ => bool(None))
+    nonNull(obj)(_ => unknownBoolean)
 
   override def objectEquals(obj: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(identical(obj, other))
   override def enumEquals(e: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(identical(e, other))
@@ -2218,23 +2205,12 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def stringIndexOf(s: Value, str: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onString(s)(c => onString(str)(d => int(decided(for p <- c; q <- d yield (p, q))(pq => pq._2.exact.flatMap(t => indexIn(pq._1, _.indexOf(t))))))))
 
-  // contains: decided for exact strings, and for strings whose prefix or suffix contains the sequence
   override def stringContains(s: Value, cs: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Option.when(isStringArgument(cs)):
-      onString(s)(c => onString(cs)(d => bool(decided(for p <- c; q <- d yield (p, q))((p, q) => q.exact.flatMap: t =>
-        p match
-          case Exact(v) => Some(v.contains(t))
-          case _ => Option.when(p.prefix.contains(t) || p.suffix.contains(t))(true)))))
+    Option.when(isStringArgument(cs))(nonNull(s)(_ => nonNull(cs)(_ => unknownBoolean)))
 
-  // equalsIgnoreCase: decided for exact strings; null and objects that are not strings are never equal
+  // equalsIgnoreCase: the argument may be any object or null
   override def stringEqualsIgnoreCase(s: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onString(s): c =>
-      val o = other.asRef
-      val decisions: Seq[Option[Boolean]] = o.objects.toSeq.flatMap(ob => stringPattern(ob) match
-        case Some(q) => c.map(p => for a <- p.exact; b <- q.exact yield a.equalsIgnoreCase(b))
-        case None => Seq(if ob.cls.thisType == ClassType.String then None else Some(false))) ++
-        Option.when(o.maybeNull || o.arrays.nonEmpty)(Some(false)) ++ Option.when(o.unknown)(None)
-      bool(if decisions.nonEmpty && decisions.forall(_.isDefined) && decisions.distinct.size == 1 then decisions.head else None))
+    Some(nonNull(s)(_ => unknownBoolean))
 
   private val PatternSyntaxException = ClassType("java/util/regex/PatternSyntaxException")
   private val StringArrayType = ArrayType(ClassType.String)
