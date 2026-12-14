@@ -19,6 +19,9 @@ trait StackOptions[Dom]:
     case s: StackedStates[Dom, ?, ?, ?] @unchecked => s.activeFrames
     case _ => Seq()
 
+  /** See Stack.dropRemoved. */
+  def dropRemoved(onRemove: (Dom, Any) => Unit): Int = optionStack.dropRemoved(onRemove)
+
   /** See Stack.invalidateReads. */
   def invalidateReads(changed: scala.collection.immutable.BitSet, onRemove: (Dom, Any) => Unit): Int =
     optionStack.invalidateReads(changed, onRemove)

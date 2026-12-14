@@ -665,6 +665,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       // end, which a confirming round would repeat (roundsEarly_sound in sturdy-fixpoint-lean)
       val clean = Opts.endWithoutConfirmingRound && !interp.roundDirty
       if (storeVersion(interp) == version || clean) && (tables == null && grownTables.isEmpty || grownTables == tables) then
+        interp.dropRemovedEntries()
         interp.roundsFinished()
         result match
           case Right(r) => return Rounds(interp, r, round)
@@ -761,6 +762,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
     // called for each cache entry that startNextRound removes
     protected def cacheEntryRemoved(dom: FixIn, in: Any): Unit = ()
+
+    // after the final round: removes the cache entries that were kept for later rounds without being used
+    // (Opts.reviveAcrossRounds)
+    def dropRemovedEntries(): Unit = if iteration != null then iteration.dropRemoved((dom, in) => cacheEntryRemoved(dom, in))
 
     override val fixpoint: fix.Fixpoint[FixIn, FixOut] =
       fix.log(new Logger[FixIn, FixOut]:
@@ -885,6 +890,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
             if !old.contains(joined) then readTracker.grew((prefix, symbol), tracked = false)
           super.set(key, symbol, joined)
       def replay(symbol: Any, value: Any): Unit = set((), symbol.asInstanceOf[S], value.asInstanceOf[E])
+      // the current entry of the symbol (as `get` returns it), without recording a read
+      def peek(symbol: Any): JOptionC[E] = JOptionC(tables.get(()).flatMap(_.get(symbol.asInstanceOf[S])))
       def reset(): Unit = tables = Map()
       def snapshot: Map[Any, Any] = tables.get(()).toSeq.flatMap(_.iterator).map((s, e) => ((prefix, s): Any) -> (e: Any)).toMap
 
@@ -893,6 +900,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         case ("init", s) => classInitializationState.replay(s, value)
         case ("static", s) => staticFieldTable.replay(s, value)
         case _ => throw IllegalStateException(s"unexpected write $key")
+      readTracker.currentValue =
+        case ("init", s) => classInitializationState.peek(s)
+        case ("static", s) => staticFieldTable.peek(s)
+        case key => throw IllegalStateException(s"unexpected key $key")
 
     // the global tables (Opts.globalClassState), empty otherwise
     def classStateSnapshot: Map[Any, Any] =

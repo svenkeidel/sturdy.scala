@@ -36,6 +36,10 @@ package sturdy.util
 //  16  with 5 (a ReadTracker), an outdated cache entry is used again instead of being recomputed if its computation
 //      would observe the same inputs: the cells of the global state it read have the same versions, and the nodes it
 //      called have the same answers (StackedStates.revive)
+//  17  with 5, the entries that a round would remove are kept as outdated entries and revived in a later round if
+//      their computation would observe the same inputs (as with 16; StackedStates.invalidateReads)
+//  18  with 5, a stable entry whose latest computation read every cell of the global state at its version at the end
+//      of the round, and whose callees still have the same results, is kept even if a cell it read changed in the round
 object Opts:
   val default: Set[Int] = Set(4, 5, 6, 7, 8, 11, 13)
 
@@ -60,5 +64,7 @@ object Opts:
   final val endWithoutConfirmingRound: Boolean = enabled(13)
   final val topmost: Boolean = enabled(14)
   final val reviveOutdated: Boolean = enabled(16)
+  final val reviveAcrossRounds: Boolean = enabled(17)
+  final val keepCurrentEntries: Boolean = enabled(18)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")

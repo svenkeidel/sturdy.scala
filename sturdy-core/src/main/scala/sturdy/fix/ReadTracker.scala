@@ -34,8 +34,16 @@ final class ReadTracker:
   // diagnostics: measures the redundant computations of the fixpoint (see RedundancyTracker), or null
   var redundancy: RedundancyTracker = null
 
-  // called with the id of every key that is read (Opts.reviveOutdated, see StackedStates.revive), or null
+  // called with the id of every key that is read with `read` (Opts.reviveOutdated, see StackedStates.revive), or null
   var onRead: Int => Unit = null
+  // called with the id and value of every key that is read with `readValue`, or null
+  var onReadValue: (Int, Any) => Unit = null
+  // the current value of a key that is read with `readValue` (for keys whose state every round rebuilds, which their
+  // version does not describe; see StackedStates.revive), or null
+  var currentValue: Any => Any = null
+  private val keys: mutable.ArrayBuffer[Any] = mutable.ArrayBuffer()
+  /** The key of an id. */
+  def keyOf(id: Int): Any = keys(id)
 
   // the version of each key (by id): the number of times it grew (keys that grew before they were first read have
   // version 0)
@@ -48,7 +56,7 @@ final class ReadTracker:
   /** The current round (1 for the first). */
   def currentRound: Int = round
 
-  private def idOf(key: Any): Int = ids.getOrElseUpdate(key, ids.size)
+  private def idOf(key: Any): Int = ids.getOrElseUpdate(key, { keys += key; ids.size })
 
   // the current round, the keys that it read (also outside of computations of nodes and through reused results), the
   // keys that grew in it (only keys that were ever read have an id), and whether it is dirty
@@ -113,7 +121,7 @@ final class ReadTracker:
   def readValue(key: Any, value: => Any): Unit =
     val id = idOf(key)
     if redundancy != null then redundancy.readValue(id, value)
-    if onRead != null then onRead(id)
+    if onReadValue != null then onReadValue(id, value)
     roundReads += id
     collectors match
       case c :: _ => c.reads += id

@@ -283,8 +283,19 @@ The switches (below) refine this:
   would give the same answer (an active frame, a readable entry, or an outdated entry that can be revived itself;
   cycles are revived together). Like a recomputation, the revived entry is unstable, depends on the active frames it
   called and the dependencies of the unstable entries it read, and makes its recurrent calls, so a head whose result
-  it read iterates if that result grows (`StackedStates.revive`). Only entries of the current round are revived (the
-  class tables of switch 7 are rebuilt in every round).
+  it read iterates if that result grows (`StackedStates.revive`). If it depends on no active frame and read no
+  unstable entry, it is stable, like a frame that pops without such dependencies. The entries also record the values
+  they read from the class tables of switch 7, which are compared with the current values.
+* **Reviving entries of earlier rounds** (switch 17): the entries that `invalidateReads` removes between rounds are
+  kept as outdated entries (`removed`) and revived like the outdated entries of switch 16 when a later round requests
+  them. A callee that was computed again (a new entry) gives the same answer if its result and out-state are equal.
+  A removed entry that is computed again is replaced (its call-graph edges are removed then); removed entries that no
+  round used again are removed after the final round (`dropRemoved`). A revived entry is reused like a kept one, so it
+  replays the writes of its computations to the class tables.
+* **Keeping current entries** (switch 18): between rounds, `invalidateReads` keeps a stable entry that read a cell
+  that grew in the round if its computation read the cell after it grew: the recorded versions and table values of
+  its direct reads are still current, and its callees are the same entries at the same versions. (Its callers are
+  still removed with the callees that are removed.)
 * **`topmost`** (switch 14): iterates only on the call at the bottom of the stack and repeats the whole run if any
   frame was looping, with the same restarts and stability options. It needs fewer rounds but is slower on large
   programs, so `innermost` is the default.
@@ -464,6 +475,8 @@ the variable the default is used; `STURDY_OPTS=` (empty) disables all switches.
 | 13 | on | rounds end without a confirming round when no read of the round was invalidated by a later write |
 | 14 | off | iterate with `topmost` instead of `innermost` |
 | 16 | off | with 5, an outdated cache entry is used again if its computation would observe the same inputs |
+| 17 | off | with 5, the cache entries removed between rounds are kept and used again like those of 16 |
+| 18 | off | with 5, the cache entries whose reads of changed cells are current at the end of a round are kept |
 
 Removed switch numbers are ignored: 1-3 (identity of unchanged values in joins, cached hash codes of abstract objects
 and references, taking the other side of an except-join when one side is unchanged) are always on; 9 (restart the
