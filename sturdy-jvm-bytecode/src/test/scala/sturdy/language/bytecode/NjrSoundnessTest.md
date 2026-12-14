@@ -364,3 +364,34 @@ Commits `13161e91`, `7185039f`, `5c2c8c96`, `be2ca63f` (harness and report), and
   `EnumMap`, `EnumSet` and Guava factories; program subclasses of JDK collections that do not override their methods
   are modeled as collections.
 * No outcome table is documented for these commits.
+
+### 2026-12-14 12:10 to 13:17 UTC: summaries of frequent JDK methods and new collection models
+
+Branch `claude/relaxed-cerf-hbzyi7` (commits after `b12626e`). Switches: default 4, 5, 6, 7, 8, 11, 13. 3 workers.
+The full run took 41 min; the 20 unsound and timed-out benchmarks were then run again after the fix of the declared
+exceptions of the summaries (a declared `IOException` may be a `FileNotFoundException`).
+
+* Changes: summaries of about 1,800 frequently called JDK methods (prompted by `unmodeled-jdk.tsv`), the models of
+  [`ModelCoverageTest`](ModelCoverageTest.md)'s first run (`Arrays.copyOf`, `Vector.copyInto`, `Properties`,
+  `EnumSet`, `AtomicReference`, `SimpleEntry`, comparisons in both directions, `toString` of views, overridden methods
+  of program subclasses of containers, ...).
+
+| Outcome | baseline (2026-12-10) | full run | after the fix |
+|---|---|---|---|
+| sound | 233 | 249 | 251 |
+| sound (violations under callbacks) | 34 | 24 | 24 |
+| unsound | 20 | 13 | 11 |
+| analysis timeout | 6 | 7 | 7 |
+
+* 8 of the 20 unsound benchmarks became sound (CognativeModel, hipotetizador, JANNLab, Live_Algorithm, 557_HW3,
+  signatures, Dungeonator, racko), and 9 of the 34 with violations under callbacks. hobo became unsound in the full
+  run (the exact class of a declared exception) and is sound after the fix; jflam is sound after the fix too (its
+  `UnsatisfiedLinkError` of AWT is now described by the unknown exceptions of the summaries).
+* The remaining 11 unsound benchmarks: values lost through streams and other unmodeled library code (Othello,
+  nurikabe, pegmachine, craps_simulator, Sequence_Memoizer, CorrectiveEvolution, hive_parse, TrieProto, scripty), the
+  `UnsatisfiedLinkError` of AWT natives that the concrete interpreter raises (tetris3d), and Tp2's known stack height
+  violation.
+* Running time: on the 286 benchmarks that completed in both runs, the analysis took 969 s instead of 786 s (+23%),
+  since it analyzes more callbacks of the program. 5 benchmarks are more than twice as slow (CognativeModel 1.9 s to
+  13.9 s, scripty 2.7 s to 10.0 s, AGP, socket_io, Mi). BACnet4J (19 s, violations under callbacks) exceeds the budget
+  of 60 s: alone with a budget of 400 s it takes 337 s and is sound.
