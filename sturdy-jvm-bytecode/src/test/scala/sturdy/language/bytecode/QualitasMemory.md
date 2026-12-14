@@ -32,6 +32,42 @@ proposes more suitable data structures. Three of the proposals were prototyped a
 * The causes behind them are structural: references hold **hundreds of interned string literals** in a CHAMP
   `HashSet` that is rebuilt by a **quadratic, right-recursive fold** over the targets of an operation. The proposals
   for the data structures are in the section *Proposals*.
+* Proposals 1, 3 and 4 are implemented (section *Implemented*): javacc completes in 30 to 36 s instead of 80 s with an
+  identical call graph and a quarter of the allocation, and in 300 s hsqldb finds 4 times and proguard 1.7 times as
+  many edges as before.
+
+## Implemented
+
+| Change | Where |
+|---|---|
+| References store their objects and arrays as sparse bitsets of interned ids (`IdSet`: the indices of the non-zero 64-bit words and the words). Union, difference and inclusion work word by word and return an operand when the result equals it. One interner per analyzed project (`AbstractInterpreter.Interners`). `combineRef` only normalizes the arrays when a new array shares the site and type of another one. Arrays, collections and maps cache their hash codes. | `IdSet.scala`, `AbstractInterpreter.scala` |
+| Booleans are unit values, so the models no longer compute boolean results: `String.equals`, `isEmpty`, `startsWith`, `endsWith`, `contains`, `equalsIgnoreCase`, `Object.equals`, `Enum.equals`, the boolean queries of `Class` and `MethodType`, and reference equality (`if_acmp*`) return the unit boolean and only decide their exceptions. | `AbstractJDKModels.scala`, `AbstractReflectionModel.scala`, `AbstractMethodHandleModel.scala`, `AbstractInterpreter.scala` |
+| The write log of `ReadTracker` is a `SharedMap`; replayed writes are not recorded again; a reuse does not replay a log that ran in the current round or was replayed in it already (the global tables only grow within a round); `GlobalTable.set` keeps an entry that a write does not change. | `ReadTracker.scala`, `AbstractInterpreter.scala` |
+| `handleException` groups the exception objects by their handler instead of joining one reference per object. | `AbstractInterpreter.scala` |
+
+Results (same setup as below; javacc analysis time of four runs, which vary by about 15 %):
+
+| Project | Before: time or edges in 300 s | Before: allocated | After: time or edges in 300 s | After: allocated | GC pauses before → after |
+|---|---|---|---|---|---|
+| javacc-8.1.0 | 80.4 s, 13,238 edges | 128 GB | 29.6 to 35.6 s, the identical call graph | 33 GB | 7.5 s → 2.8 s |
+| hsqldb-2.7.4 | 4,906 edges | 547 GB | 19,664 edges | 326 GB | 8.8 s → 11.9 s |
+| proguard-7.9.1 | 24,290 edges | 320 GB | 40,203 edges | 223 GB | 10.4 s → 10.7 s |
+
+The causes of findings 1 to 3 are gone: the union of references, the string models and `ReadTracker` together
+allocate below 5 % on each project (from 68 to 76 %). hsqldb and proguard now get far enough in 300 s to analyze more
+code, so their totals are not comparable with the baseline per unit of work. The largest remaining cause is finding 4:
+the computation joiners and effect-list states (35 to 38 % on hsqldb and proguard), followed by the joins of the maps
+of pending exceptions (5 to 24 %; 24 % on javacc). Proposals 2 and 5 address them.
+
+Choices that differ from the proposals:
+
+* The sets are always bitsets, without a sorted-array representation for small sets, to keep the code simple. Sparse
+  words keep a singleton with a large id small (one key and one word).
+* String literals have no field of their own: with bitsets, large sets of literals are cheap to join.
+* Since booleans are unit values, the string models do not decide anything instead of deciding with an early-exit
+  iterator. Some precision is lost: `==` on literals and `String.equals` no longer prune branches, which the unit
+  domain could not represent anyway. The models of methods that return an int (`length`, `indexOf`, ...) still
+  compute their results with `decided`, which is the same unnecessary work for the unit domain of integers.
 
 ## Setup
 
@@ -242,6 +278,8 @@ Ordered by expected effect. Proposals 1 to 3 are the structural versions of E1 t
 
 ### Proposal 1: interned objects and integer sets in references
 
+Implemented as bitsets only (see *Implemented*).
+
 Hash-cons abstract objects and arrays (an `Interner` like the one of `SharedMap`, which assigns each distinct
 `AbstractObject`/`AbstractArray` a dense `Int` id at creation), and represent `objects` and `arrays` of
 `AbstractReference` as immutable sets of ids:
@@ -276,12 +314,16 @@ precision trade-off that would need the soundness and precision suites).
 
 ### Proposal 3: no materialized cross products in the string models
 
+Implemented differently: the boolean models no longer compute anything (see *Implemented*).
+
 E2 for `stringEquals`, and the same for the other models that compare contents (`decided` builds `c.map(f)` and
 `distinct`; `startsWith`/`endsWith` build the product of two contents first): decide with an iterator that stops at
 the first undecided result. `literal` and `objectSite` should test `addrs.size == 1` and use `addrs.head` instead of
 `toSeq match`. With proposal 1, the patterns of a reference could be cached in the reference.
 
 ### Proposal 4: a shared, mergeable write log in `ReadTracker`
+
+Implemented, together with skipping the replays that cannot change the tables (see *Implemented*).
 
 * Keep E3: replayed writes are already part of the collector.
 * Store the writes as a `SharedMap` (interned keys, Patricia trie): `p.writes ++ c.writes` and the merges of `reuse`
