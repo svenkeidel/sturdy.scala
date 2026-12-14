@@ -430,10 +430,32 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         Option.when(ref.objects.nonEmpty)(() => throw IllegalStateException(s"array operation at $ctx on object $ref")) ++
         Option.when(ref.mayBeNull)(() => throwClass(ctx)(ClassType.NullPointerException)))(onUnknown)
 
-    // the elements of the array, with the top of the component type in place of an untyped top
+    // the elements of the array, with the top of the component type in place of an untyped top. The elements of an
+    // array of a reference component type are instances of the component type or null (aastore and System.arraycopy
+    // check it): objects and arrays of other types in the element cell are imprecisions of the analysis, e.g., of
+    // arrays of different types that share their element cell because they are allocated at the same site (the
+    // generic ArrayUtil.growExact of lucene allocates all grown arrays with Array.newInstance), and are removed.
     private def element(a: AbstractArray): Value = store.read(a.elements).getOrElse(elementTop(a)) match
       case Value.TopValue => elementTop(a)
+      case Value.ReferenceValue(r) if a.arrayType.componentType.isReferenceType =>
+        Value.ReferenceValue(instancesOf(r, a.arrayType.componentType.asReferenceType))
       case v => v
+
+    // the objects and arrays of the reference that may be instances of the type (classes that the class hierarchy does
+    // not know are kept; the concrete class of a view of a library model is unknown, so views are kept unless the type
+    // is an array type)
+    private def instancesOf(r: RefValue, t: ReferenceType): RefValue =
+      val hierarchy = project.classHierarchy
+      def known(ty: ReferenceType): Boolean = ty match
+        case at: ArrayType => at.elementType match
+          case ct: ClassType => hierarchy.isKnown(ct)
+          case _ => true
+        case ct: ClassType => hierarchy.isKnown(ct)
+      def mayBe(ty: ReferenceType): Boolean = !known(ty) || !known(t) || hierarchy.isSubtypeOf(ty, t)
+      val objects = r.objects.filter(o => mayBe(o.cls.thisType) || (isLibraryView(o) && !t.isArrayType))
+      val arrays = r.arrays.filter(arr => mayBe(arr.arrayType))
+      if (objects.size == r.objects.size) && (arrays.size == r.arrays.size) then r
+      else r.copy(objects = objects, arrays = arrays)
 
     override def get(ctx: ArrayOpContext)(ref: RefValue, idx: I32): JOption[WithJoin, Value] =
       // the verifier guarantees that the array has the component type the load instruction reads: arrays of another
@@ -706,6 +728,27 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // round read a value that a later write of the round grew (ReadTracker.dirty), also without Opts.cacheAcrossRounds.
     private val readTracker: fix.ReadTracker =
       if globalHeap && (Opts.cacheAcrossRounds || Opts.endWithoutConfirmingRound) then fix.ReadTracker() else null
+    // diagnostics (STURDY_REDUNDANCY=1, needs Opts.cacheAcrossRounds): the computations of methods that repeat an
+    // earlier computation of the same method with the same in-state and the same observed inputs (see
+    // fix.RedundancyTracker)
+    val redundancy: fix.RedundancyTracker =
+      if readTracker != null && Opts.cacheAcrossRounds && sys.env.get("STURDY_REDUNDANCY").contains("1") then
+        val t = fix.RedundancyTracker(
+          {
+            case FixIn.Jump(_, mth) => mth.toJava
+            case d => d.toString
+          },
+          {
+            case FixIn.Jump(0, _) => true
+            case _ => false
+          },
+          // STURDY_REDUNDANCY_DEBUG=<n>: prints the first n computations that repeat an earlier one with a different result
+          debug = sys.env.get("STURDY_REDUNDANCY_DEBUG").map(_.toInt).getOrElse(0),
+          // STURDY_REDUNDANCY_DEBUG_INPUTS=1: the mismatches also list the inputs that differ (needs much memory)
+          debugInputs = sys.env.get("STURDY_REDUNDANCY_DEBUG_INPUTS").contains("1"))
+        readTracker.redundancy = t
+        t
+      else null
     // the iteration strategy (Opts.topmost: topmost, otherwise innermost) with the options of StackedStates
     private var iteration: fix.iter.StackOptions[FixIn] = null
 
@@ -842,8 +885,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     class GlobalTable[S, E](prefix: String)(using Join[E], Widen[E], sturdy.values.Finite[S]) extends JoinableDecidableSymbolTable[Unit, S, E]:
       private def global = globalClassState
       override def get(key: Unit, symbol: S): JOptionC[E] =
-        if global && readTracker != null then readTracker.read((prefix, symbol))
-        super.get(key, symbol)
+        val entry = super.get(key, symbol)
+        // the tables are rebuilt in every round: the redundancy diagnostics compare the values read
+        if global && readTracker != null then readTracker.readValue((prefix, symbol), entry)
+        entry
       override def set(key: Unit, symbol: S, newEntry: E): JOptionC[Unit] =
         if !global then super.set(key, symbol, newEntry)
         else
@@ -863,6 +908,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
             if !unchanged && !old.contains(joined) then readTracker.grew((prefix, symbol), tracked = false)
           if unchanged then JOptionC.Some(()) else super.set(key, symbol, joined)
       def replay(symbol: Any, value: Any): Unit = set((), symbol.asInstanceOf[S], value.asInstanceOf[E])
+      // the current entry of the symbol (as `get` returns it), without recording a read
+      def peek(symbol: Any): JOptionC[E] = JOptionC(tables.get(()).flatMap(_.get(symbol.asInstanceOf[S])))
       def reset(): Unit = tables = Map()
       def snapshot: Map[Any, Any] = tables.get(()).toSeq.flatMap(_.iterator).map((s, e) => ((prefix, s): Any) -> (e: Any)).toMap
 
@@ -871,6 +918,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         case ("init", s) => classInitializationState.replay(s, value)
         case ("static", s) => staticFieldTable.replay(s, value)
         case _ => throw IllegalStateException(s"unexpected write $key")
+      readTracker.currentValue =
+        case ("init", s) => classInitializationState.peek(s)
+        case ("static", s) => staticFieldTable.peek(s)
+        case key => throw IllegalStateException(s"unexpected key $key")
 
     // the global tables (Opts.globalClassState), empty otherwise
     def classStateSnapshot: Map[Any, Any] =

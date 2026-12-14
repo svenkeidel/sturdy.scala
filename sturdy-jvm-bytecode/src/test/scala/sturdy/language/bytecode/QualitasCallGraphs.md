@@ -61,6 +61,9 @@ traces the operand stack per instruction of matching methods, `CG_FRAMES=<file>`
 `CG_PROFILE=1` prints the fixpoint counters and the instructions evaluated per round, and an error of the interpreter
 prints the instruction where it escapes (`CRASH-AT` on stderr). `HeapComposition` dumps, for every address of the
 final heap, its kind, allocation site, value, reads and the rounds in which it changed.
+`STURDY_REDUNDANCY=1` writes `<p>.redundancy.tsv`: the computations of the fixpoint that repeat an earlier
+computation of the same node with the same inputs, and their instructions, per round, per reason and per method
+(`fix.RedundancyTracker`; see the results of 2026-12-14).
 
 ## How to run
 
@@ -618,3 +621,210 @@ Commit `2e99c063`. Switches: default 4, 5, 6, 7, 8, 11, 13 (6 became a default a
   `prepareQualitasJdks` installs the same JDKs as JCG's image, and `JDK8_HOME` and `JDK25_HOME` default to them. The
   line numbers of the dynamic call graphs of six projects were also set to pc + 1 (`dbced068`).
 * No results with these JDKs are documented yet.
+
+### 2026-12-14 07:10 UTC: redundant computations of the fixpoint
+
+Commit `5634974`. Switches: default 4, 5, 6, 7, 8, 11, 13. 600 s per project, three at a time on 4 cores (4.5 GB each;
+commons-collections alone with 11 GB), with `STURDY_REDUNDANCY=1`. JDKs of JCG's image.
+
+**Question.** How much work repeats an earlier analysis of the same method (or loop head) although none of its
+inputs changed?
+
+**Method** (`fix.RedundancyTracker`, hooked into `StackedStates` and `ReadTracker`). A *computation* is one analysis
+of a fixpoint node (a method entry or loop head, from `push` returning `Continue` to its `pop`). Its fingerprint is a
+multiset hash of its inputs, including those of its nested computations:
+
+* its node and in-state;
+* every heap cell it reads, with the cell's *version*, a counter that increases whenever the cell grows;
+* every value it reads from the class tables of switch 7, which every round rebuilds (hashed by value);
+* every result it takes from the cache or from a recurrent call (hash of the result and out-state, or "no result").
+
+A computation is *redundant* if an earlier, complete computation of the same node and in-state had the same
+fingerprint: the analysis is deterministic, so it repeats that computation instruction by instruction. Work is
+counted in evaluated instructions (`eval`), each attributed to the innermost active computation, so nested
+computations are not counted twice. Computations that a restart abandons are counted separately (*abandoned*).
+Check: of 708,408 redundant computations, 103 (0.015 %) produced a different result than the computation they
+repeat. Correction (later on 2026-12-14): the fingerprint of this run had two flaws, so it overstates the redundancy
+somewhat. It combined the in- and out-state of reused entries with xor, which cancel out for loop heads whose out-state
+is their in-state, and it left out the in-states of nested computations, which depend on the active frames through
+stack widening. With both fixed, javacc-8.1.0 and xerces-2.12.2 have no mismatches with all nodes tracked.
+
+Overhead: javacc-8.1.0 takes 95 s with the tracker and 73 s without (same 13,238 edges). Projects that time out
+therefore get less far than without it.
+
+| Project | Status | Computations | Redundant | Instructions | Redundant instr. | Abandoned instr. | Method entries: redundant | Mismatches |
+|---|---|---|---|---|---|---|---|---|
+| antlr-4.13.2 | Timeout(2) | 36,116 | 10.5 % | 446,160 | 9.4 % | 2.4 % | 3.3 % | 0 |
+| axion-1.0-M2 | Completed(6) | 121,384 | 58.9 % | 1,195,601 | 58.0 % | 0.9 % | 59.8 % | 5 |
+| batik-1.19 | Timeout(1) | 220,141 | 27.3 % | 3,290,514 | 35.6 % | 5.2 % | 15.1 % | 0 |
+| batik-1.7 | Timeout(2) | 255,516 | 21.7 % | 2,686,003 | 24.1 % | 2.3 % | 20.8 % | 2 |
+| checkstyle-14.3.0 | Timeout(1) | 204,210 | 14.9 % | 2,140,574 | 14.8 % | 6.1 % | 12.8 % | 4 |
+| commons-collections-4.6.0 | Timeout(1) | 71,480 | 1.9 % | 617,134 | 2.4 % | 1.2 % | 0.0 % | 0 |
+| freemind-1.0.1 | Completed(4) | 3,916 | 12.2 % | 46,605 | 10.3 % | 3.0 % | 5.7 % | 0 |
+| hsqldb-2.0.0 | Timeout(1) | 172,720 | 15.0 % | 1,761,924 | 15.0 % | 4.8 % | 8.9 % | 0 |
+| hsqldb-2.7.4 | Timeout(1) | 286,454 | 12.3 % | 2,542,393 | 9.0 % | 4.1 % | 3.0 % | 0 |
+| htmlunit-5.5.0 | Timeout(1) | 5,538 | 0.5 % | 64,758 | 0.1 % | 2.7 % | 0.0 % | 0 |
+| jasml-0.10 | Completed(3) | 7,929 | 21.9 % | 116,096 | 17.7 % | 4.6 % | 4.8 % | 1 |
+| javacc-5.0 | Completed(10) | 75,085 | 32.8 % | 794,038 | 31.6 % | 2.9 % | 26.9 % | 7 |
+| javacc-8.1.0 | Completed(6) | 97,443 | 41.1 % | 952,302 | 33.0 % | 2.7 % | 29.6 % | 11 |
+| jgrapht-1.5.3 | Timeout(1) | 46,279 | 6.3 % | 555,657 | 5.9 % | 8.3 % | 3.6 % | 4 |
+| log4j-2.26.1 | Timeout(2) | 251,400 | 14.5 % | 2,739,293 | 12.1 % | 12.2 % | 12.2 % | 8 |
+| lucene-10.4.0 | Crashed (array operation on non-arrays; also without the tracker) | 177,219 | 6.6 % | 1,945,170 | 6.1 % | 3.5 % | 1.8 % | 2 |
+| proguard-4.9 | Timeout(1) | 216,495 | 31.2 % | 2,196,258 | 33.6 % | 2.4 % | 32.0 % | 8 |
+| proguard-7.9.1 | Timeout(1) | 173,749 | 36.0 % | 1,703,264 | 38.2 % | 2.0 % | 42.4 % | 27 |
+| xerces-2.10.0 | Completed(5) | 31,154 | 8.6 % | 393,065 | 7.4 % | 2.2 % | 4.9 % | 2 |
+| xerces-2.12.2 | Completed(9) | 408,540 | 42.6 % | 5,050,019 | 43.7 % | 1.7 % | 34.5 % | 22 |
+| **pooled** | | 2,862,768 | 24.7 % | 31,236,828 | 25.9 % | 4.1 % | 22.6 % | 103 of 708,408 |
+
+*Computations* counts the complete computations; *Redundant instr.* and *Abandoned instr.* are shares of all
+evaluated instructions; *Method entries* is the share of redundant computations of method entries (pc 0) only.
+
+Why the node was analyzed again (pooled over all projects; *first* is the first computation of a node with an
+in-state):
+
+| Reason | Computations | Redundant | Instructions | Redundant instructions | Share of all redundant instructions |
+|---|---|---|---|---|---|
+| entry outdated (its cache entry was outdated because an enclosing recursive cycle iterated) | 1,192,249 | 666,806 (56 %) | 13,478,489 | 7,481,916 (56 %) | 92.6 % |
+| first | 1,461,723 | 0 | 13,374,595 | 0 | 0.0 % |
+| iterate (the node itself is iterated because its result grew) | 123,284 | 8,007 (6 %) | 1,889,192 | 127,926 (7 %) | 1.6 % |
+| removed between rounds: read a changed cell | 85,502 | 33,591 (39 %) | 1,226,059 | 467,859 (38 %) | 5.8 % |
+| removed between rounds: called a removed entry | 6 | 4 | 77 | 57 | 0.0 % |
+| removed between rounds: unstable | 4 | 0 | 38 | 0 | 0.0 % |
+
+Of the redundant instructions behind an outdated entry, 78 % repeat a computation of the same round and 22 % one of an
+earlier round.
+
+* **A quarter of the work is redundant**: 25.9 % of all evaluated instructions (24.7 % of the computations), and up to
+  58 % (axion), 44 % (xerces-2.12.2) and 38 % (proguard-7.9.1). Another 4.1 % is abandoned by restarts.
+* **The cause is the invalidation within a round, not the heap.** 93 % of the redundant instructions are
+  recomputations of cache entries that `invalidateCache` outdated when an enclosing recursive cycle iterated: the
+  iteration outdates every unstable entry that depends on the head, transitively, although more than half of them read
+  nothing that changed (their heap cells, table values and callee results are the same). Invalidating an entry only if
+  one of its inputs changed (e.g., comparing the versions of its reads and the results of its callees with the current
+  ones) would avoid this work.
+* **Late rounds are almost entirely redundant.** In xerces-2.12.2, rounds 5 to 9 are 84 % to 99 % redundant (by
+  instructions); in axion, round 5 is 99 % redundant; in javacc-8.1.0, rounds 4 to 6 are 72 % to 76 % redundant. These
+  rounds grow only a few cells, but the outdated entries are recomputed with the same inputs.
+* **Removal between rounds is too coarse for 39 % of the entries it removes.** `invalidateReads` removes an entry if it
+  read a cell whose value differs between the start and the end of the round; if the cell grew before the entry's
+  last computation read it, the next round repeats that computation. Comparing the versions that the entry read with
+  the versions at the end of the round would keep these entries (5.8 % of the redundant instructions).
+* Iterating a node because its own result grew is rarely redundant (6 %), and removing the callers of removed entries
+  and unstable entries hardly occurs.
+* The methods with the most redundant work are recursive-descent parsers and visitors (e.g., `JavaCCParser.ForStatement`,
+  `IndexJoinedRowIterator.setNextRow` in axion, `PartialEvaluator.evaluateSingleInstructionBlock` in proguard); the
+  per-method numbers are in `<p>.redundancy.tsv`.
+
+### 2026-12-14 16:00 UTC: reviving outdated cache entries (switch 16)
+
+Commit `3b3e93a` (with the element-type filter of array loads, which fixes the crash of lucene). Switches: default
+4, 5, 6, 7, 8, 11, 13 against the default plus 16. 600 s per project; both configurations of a project ran at the same
+time, two projects at a time on 4 cores (3.5 GB each); commons-collections ran alone (11 GB), one configuration
+after the other.
+
+**Change.** Switch 16 (`StackedStates.revive`, see `JAVA_ANALYSIS.md`): a requested outdated cache entry is used
+again if a computation now would observe the same inputs (the cells it read have the same versions, and its callees
+give the same answers), instead of being recomputed.
+
+**Redundant method computations** (javacc-8.1.0, `STURDY_REDUNDANCY=1`, method entries only):
+
+| | Method computations | Redundant | Redundant because the entry was outdated in the same round |
+|---|---|---|---|
+| default | 17,057 | 5,060 | 2,394 |
+| default + 16 | 12,926 | 1,696 | 3 |
+
+The redundant computations that remain repeat computations of earlier rounds (non-stable entries are removed between
+rounds, so they cannot be revived).
+
+**Completed projects:**
+
+| Project | Rounds | Time, default | Time, + 16 | Call graph |
+|---|---|---|---|---|
+| axion-1.0-M2 | 6 | 59 s | 38 s | identical |
+| freemind-1.0.1 | 4 | 10 s | 10 s | identical |
+| jasml-0.10 | 3 | 13 s | 12 s | identical |
+| javacc-5.0 | 10 | 31 s | 27 s | identical |
+| javacc-8.1.0 | 6 | 91 s | 85 s | identical |
+| xerces-2.10.0 | 5 | 25 s | 27 s | identical |
+| xerces-2.12.2 | 7 | 522 s | 300 s | 10 `<clinit>` edges differ |
+| **total** | | **751 s** | **499 s** | |
+
+* Switch 16 saves a third of the running time of the completed projects (751 s to 499 s), most on xerces-2.12.2
+  (−43 %) and axion (−36 %), and computes the same call graphs. In xerces-2.12.2, only the sites that trigger static
+  initializers differ: with switch 7 a class is initialized once per round, at the site that reaches it first, which
+  depends on the order of evaluation. Precision and recall of all completed projects are unchanged.
+* The 13 projects that time out reach the same round in both configurations, except log4j (round 2 instead of 1 with
+  16; recall 0.431 to 0.573). Their call graphs differ with how far the analysis got in 600 s, in both directions
+  (batik-1.7: recall 0.814 to 0.716; proguard-7.9.1: 0.244 to 0.289).
+* lucene no longer crashes (`Timeout(1)`, recall 0.640 in both configurations).
+
+### 2026-12-14 21:30 UTC: reusing cache entries across rounds (switches 17 and 18)
+
+Commit `7140e41`. Switches: default 4, 5, 6, 7, 8, 11, 13 plus 16 against plus 16 and 17, 18, or both. The seven
+projects that complete; 600 s per project, two configurations at a time on 4 cores (5 GB each).
+
+**Changes** (`StackedStates`, see `JAVA_ANALYSIS.md`):
+
+* Switch 17: the entries that `invalidateReads` removes between rounds are kept as outdated tombstones and revived like
+  the outdated entries of 16 when a later round requests them (cache entries now also record the class-table values
+  they read, which are compared with the current values).
+* Switch 18: `invalidateReads` keeps a stable entry that read a changed cell if its direct reads still have their
+  current versions and values and its callees are unchanged.
+* Also: a revived entry that depends on no active frame is stable (before, it stayed unstable and was removed at the
+  end of the round, with its callers). This does not change 16 measurably.
+
+**A soundness problem, and its fix.** The first version of 17 + 18 lost the edges of
+`AxionSequencesMetaTableUpdater.<clinit>` in axion (4 rounds instead of 6). An entry replays the class-table writes of
+*all* its computations when it is reused (`ReadTracker.reuse`; they accumulate over its iterations). An earlier
+iteration had initialized the class, but its latest computation did not call the static initializer. Reused in a later
+round, the entry marked the class as initialized, and nothing computed the initializer again; its tombstone was dropped
+at the end, with its edges. Without 17/18, such an entry is removed because its transitive reads include the cells the
+initializer read. Entries that write to the class tables are now never revived across rounds or kept as current.
+(Writes to these tables are frequent; e.g. the class-initialization state is also written by methods that only read it,
+in the `MaybeUninitialized` case, so a check per written key was not reliable.)
+
+**Redundant method computations** (javacc-8.1.0, `STURDY_REDUNDANCY=1`, method entries only):
+
+| | Method computations | Redundant | Redundant, repeating an earlier round |
+|---|---|---|---|
+| + 16 | 12,940 | 1,694 | 1,691 |
+| + 16, 17 | 12,493 | 1,465 | 1,462 |
+| + 16, 18 | 13,983 | 1,395 | 1,392 |
+| + 16, 17, 18 | 13,833 | 1,417 | 1,414 |
+
+Why revivals of tombstones fail (javacc-8.1.0, 16 + 17, `STURDY_REVIVE_DEBUG=1`): a cell it read grew (953), a callee
+was computed again with a different out-state or result, or is gone. Most entries that read a changed cell read it
+before it grew, so their recorded versions are outdated, and a computation in the next round does observe different
+inputs; it just computes the same result. Note that the redundancy tracker matches a computation against *any*
+earlier computation of the same node and in-state, while a revival compares it with the latest one only.
+
+Switch 18 removes redundant computations but adds more computations: the kept entries change the order of
+evaluation, and more entries are outdated within the rounds (2,438 to 3,175) and removed between them (1,245 to
+1,450, plus 273 callers of removed entries).
+
+**Time** (completed projects; each pair of configurations ran at the same time):
+
+| Project | + 16 | + 16, 17 | + 16, 18 | + 16, 17, 18 |
+|---|---|---|---|---|
+| jasml-0.10 | 10 s | 11 s | 11 s | 10 s |
+| freemind-1.0.1 | 6 s | 6 s | 7 s | 8 s |
+| javacc-5.0 | 28 s | 26 s | 33 s | 30 s |
+| xerces-2.10.0 | 19 s | 19 s | 21 s | 21 s |
+| axion-1.0-M2 | 33 s | 39 s | 38 s | 46 s |
+| javacc-8.1.0 | 109 s | 105 s | 96 s | 95 s |
+| xerces-2.12.2 | 352 s | 341 s | 298 s | 292 s |
+| **total** | **557 s** | **547 s** | **504 s** | **502 s** |
+
+The same configuration varies by about 15 % between runs (+ 16 on xerces-2.12.2: 300 s, 352 s, 348 s). A second pair
+of + 16 against + 16, 17, 18: javacc-8.1.0 95 s against 93 s, xerces-2.12.2 348 s against 309 s (−11 %).
+
+* No configuration misses an edge of the default configuration, except at the sites that trigger static
+  initializers (which depend on the order of evaluation, as before). A few configurations have up to 3 more edges
+  (e.g. `StringBuffer.charAt` resolved to `AbstractStringBuilder.charAt` in `XSSimpleTypeDecl.normalize`): edges of
+  in-states that the order of evaluation leaves in the cache, also with 16 alone in some runs.
+* The number of rounds changes with 18 (jasml 3 to 4, freemind 4 to 5, xerces-2.12.2 7 to 8): reused results of
+  earlier rounds that read cells that grew before the reuse make a round dirty (switch 13), so it needs a confirming
+  round.
+* Conclusion: reusing entries across rounds saves at most about 10 % on the largest completed project and nothing on
+  the others, so 17 and 18 stay off. Not determined: how many of the remaining redundant computations (about 1,400 on
+  javacc-8.1.0) match an older computation of the node rather than its latest one, which a revival cannot see.

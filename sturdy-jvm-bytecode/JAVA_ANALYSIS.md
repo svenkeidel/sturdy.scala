@@ -176,7 +176,11 @@ within their kind.
 * **Objects and arrays**: an abstract object summarizes all objects of its allocation site, so all heap updates are
   weak and fields are joined with their default value. All elements of an array are summarized by one abstract
   element. An array keeps the length that is known at its allocation (the constant pushed right before
-  `newarray`/`anewarray`, or the number of elements of an array that a model allocates).
+  `newarray`/`anewarray`, or the number of elements of an array that a model allocates). The abstract element is per allocation site
+  and dimension, so arrays of different component types allocated at one site (e.g., the generic
+  `ArrayUtil.growExact` of lucene, through `Array.newInstance`) share it; a load keeps only the objects and arrays of
+  the element that are instances of the array's component type, which every element is (`aastore` and
+  `System.arraycopy` check it).
 * **Strings** have no fields and no backing arrays; their sites describe their contents. Literals are interned
   (`Site.StringLiteral`: all literals with the same content are one object). Strings
   that the models compute are `Site.ComputedString` objects with a prefix/suffix pattern (`StringPattern`: an exact
@@ -261,6 +265,22 @@ The switches (below) refine this:
   later write of the same round grew it (`ReadTracker.dirty`), so no confirming round is needed
   (`Rounds.roundsEarly_sound`). The class-state tables of switch 7 do not make a round dirty; they are compared at the
   ends of two rounds.
+* **Reviving outdated entries** (switch 16): when an enclosing recursive cycle iterates, the unstable entries that
+  depend on its head are outdated, transitively, and recomputed when they are requested again, although most of them
+  would observe the same inputs (see the measurement of 2026-12-14 in the Qualitas results). With 16, each cache entry
+  records the direct inputs of its latest computation: the cells of the global state it read, with their versions
+  (`ReadTracker.version`, which increases when the cell grows), and the answers to its requests of nodes (the cache
+  entry and its version, which increases when the entry's result changes; or no entry). A requested outdated entry is
+  used again if a computation now would observe the same inputs: the cells have the same versions, and each callee
+  would give the same answer (an active frame, a readable entry, or an outdated entry that can be revived itself;
+  cycles are revived together). Like a recomputation, the revived entry is unstable, depends on the active frames it
+  called and the dependencies of the unstable entries it read, and makes its recurrent calls, so a head whose result
+  it read iterates if that result grows (`StackedStates.revive`). If it depends on no active frame and read no
+  unstable entry, it is stable, like a frame that pops without such dependencies. The entries also record the values
+  they read from the class tables of switch 7, which are compared with the current values. Only entries of the current round are
+  revived. Reviving entries of earlier rounds (removed by `invalidateReads`), or keeping entries whose reads are still
+  current at the end of a round, saved little and was removed (see the measurement of 2026-12-14 21:30 in the Qualitas
+  results).
 * **`topmost`** (switch 14): iterates only on the call at the bottom of the stack and repeats the whole run if any
   frame was looping, with the same restarts and stability options. It needs fewer rounds but is slower on large
   programs, so `innermost` is the default.
@@ -321,11 +341,12 @@ the variable the default is used; `STURDY_OPTS=` (empty) disables all switches.
 | 12 | off | no heap cells for library fields that the analyzed code cannot access and no model uses |
 | 13 | on | rounds end without a confirming round when no read of the round was invalidated by a later write |
 | 14 | off | iterate with `topmost` instead of `innermost` |
+| 16 | on | with 5, an outdated cache entry is used again if its computation would observe the same inputs |
 
 Removed switch numbers are ignored: 1-3 (identity of unchanged values in joins, cached hash codes of abstract objects
 and references, taking the other side of an except-join when one side is unchanged) are always on; 9 (restart the
 active frame of any loop head, also of outer invocations) was replaced by 11; 10 (stack widening of loop heads) was
-superseded by 11; 15 (the stack `StackedFrames`) did not finish the first round on javacc.
+superseded by 11; 15 (the stack `StackedFrames`) did not finish the first round on javacc; 17 and 18 (reusing cache entries across rounds) saved little.
 
 For reading the results of older runs, the default changed as follows:
 
@@ -340,6 +361,7 @@ For reading the results of older runs, the default changed as follows:
 | 2026-12-08 13:33 | `4657358f` | 4, 5, 7, 8, 11 |
 | 2026-12-09 14:09 | `225e312d` | 4, 5, 7, 8, 11, 13 |
 | 2026-12-10 10:27 | `02aef3e6` | 4, 5, 6, 7, 8, 11, 13 |
+| 2026-12-14 14:03 | `7e888d83` | 4, 5, 6, 7, 8, 11, 13, 16 |
 
 ## Known performance problems and possible next steps
 

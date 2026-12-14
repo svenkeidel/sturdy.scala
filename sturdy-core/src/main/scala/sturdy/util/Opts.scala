@@ -3,7 +3,7 @@ package sturdy.util
 // Switches for the performance changes of the fixpoint algorithm and the constant analysis of JVM bytecode (see
 // sturdy-jvm-bytecode/JAVA_ANALYSIS.md, "Switches"). They are read once from the environment
 // variable STURDY_OPTS (or the system property sturdy.opts): a comma-separated list of numbers and ranges, e.g.
-// "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 6, 7, 8, 11 and 13 are enabled; an empty value
+// "4,5" or "4-5,7". Without the variable, the default changes 4, 5, 6, 7, 8, 11, 13 and 16 are enabled; an empty value
 // (STURDY_OPTS=) disables all of them. Changes 4 and 5 are proven sound in sturdy-fixpoint-lean (Iteration.lean,
 // Rounds.lean); changes 6 and 7 are not covered by the proofs (see the README there). Change 6 was unsound until the
 // join of the class initialization state was fixed (see the NJR-1 results of 2026-12-10 in
@@ -33,8 +33,11 @@ package sturdy.util
 //      Rounds.lean, `roundsEarly`)
 //  14  the constant analysis of JVM bytecode iterates with `topmost` instead of `innermost` (fix.iter.Topmost, with the
 //      same options 4, 5, 6, 8 and 11; proven sound in Iteration.lean for every strategy)
+//  16  with 5 (a ReadTracker), an outdated cache entry is used again instead of being recomputed if its computation
+//      would observe the same inputs: the cells of the global state it read have the same versions, and the nodes it
+//      called have the same answers (StackedStates.revive)
 object Opts:
-  val default: Set[Int] = Set(4, 5, 6, 7, 8, 11, 13)
+  val default: Set[Int] = Set(4, 5, 6, 7, 8, 11, 13, 16)
 
   val enabled: Set[Int] =
     sys.env.get("STURDY_OPTS").orElse(sys.props.get("sturdy.opts")).map(parse).getOrElse(default)
@@ -56,5 +59,6 @@ object Opts:
   final val trimLibraryFields: Boolean = enabled(12)
   final val endWithoutConfirmingRound: Boolean = enabled(13)
   final val topmost: Boolean = enabled(14)
+  final val reviveOutdated: Boolean = enabled(16)
 
   override def toString: String = enabled.toSeq.sorted.mkString(",")
