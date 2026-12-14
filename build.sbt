@@ -202,7 +202,7 @@ val prepareOpenJdk25Tests = inputKey[Unit]("Downloads and compiles the OpenJDK 2
 val prepareNjrTests = inputKey[Unit]("Downloads and extracts the NJR-1 corpus of Java programs")
 val AsmTools = config("asmtools").hide
 
-// The JDKs of the Qualitas projects (see project/QualitasJdks.scala and QUALITAS.md): the JDKs of the Docker image of JCG
+// The JDKs of the Qualitas projects (see project/QualitasJdks.scala and QualitasCallGraphs.md): the JDKs of the Docker image of JCG
 // that recorded the dynamic call graphs (Temurin 8u342-b07 and 25.0.3+9), with their line numbers set to pc + 1 by
 // adjust_linenumber_to_pc, in sturdy-jvm-bytecode/qualitas-jdks (the defaults of JDK8_HOME and JDK25_HOME).
 //   sbt sturdy_jvm_bytecode/prepareQualitasJdks
