@@ -306,8 +306,8 @@ Last full run, after commits `aa81a4c0`, `d1b2bc6f`, `d81a4221` and the collecti
 
 ### 2026-12-10 18:43 UTC: class initialization, `instanceof` of arrays, private interface handles
 
-Commit `4bf3f346`. Switches: default 4, 5, 6, 7, 8, 11, 13. Only the affected tests were run again; no full run is
-documented.
+Commit `4bf3f346`. Switches: default 4, 5, 6, 7, 8, 11, 13. The affected tests were run first, then the full run
+below.
 
 * Changes: a class whose superclass fails to initialize is erroneous too (JVMS §5.5, step 7), and a later use of an
   erroneous class throws `NoClassDefFoundError` caused by an `ExceptionInInitializerError`; in the concrete
@@ -316,3 +316,23 @@ documented.
   of the concrete interpreter when it crashes.
 * `ExceptionInClassInitialization` passes, `annotation/UnitTest` no longer crashes (it reaches
   `MethodHandleNatives.init`), and the five runs of `PrivateInterfaceCall` pass with a larger budget.
+
+Full run of `OpenJdk25AbstractTest` (both interpreters) on `4bf3f346`, finished 2026-12-10 20:34 UTC:
+
+| Outcome | Abstract interpreter | Concrete interpreter |
+|---|---|---|
+| pass | 750 | 394 |
+| fail | 0 | 240 |
+| unsupported | 5 | 37 |
+| error (crash of the interpreter) | 3 | 6 |
+| timeout | 27 | 108 |
+| jvm-fail | 138 | 138 |
+
+* The number of timeouts depends on the load of the machine. In the run of 16:43, the abstract interpreter had 19
+  timeouts and the concrete interpreter 98, and both passed correspondingly more runs.
+* Abstract interpreter: the three errors are out-of-memory errors of the `StrictMath` tests (`InverseTrigTests`,
+  `Log10Tests`, `Log1pTests`); no run is unsound.
+* Concrete interpreter: the errors are out-of-memory errors (four `StrictMath` tests, `TestUndefinedDirectionality`)
+  and `TestStaticIF`, whose invalid class file OPAL rejects. `ExceptionInClassInitialization` passes,
+  `annotation/UnitTest` is unsupported (`MethodHandleNatives.init`), and `PrivateInterfaceCall` times out with the
+  budget of 30 s.

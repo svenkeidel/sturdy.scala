@@ -83,8 +83,6 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
 
   private def bool(b: Boolean): Value = Value.Int32(int32(if b then 1 else 0))
 
-  private def bool(b: Option[Boolean]): Value = b.map(bool).getOrElse(Value.Int32(topI32))
-
   private def int(i: Int): Value = Value.Int32(int32(i))
 
   private val nullValue: Value = Value.ReferenceValue(nullRef)
@@ -122,6 +120,17 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
 
   private def onClass(v: Value, resultType: Type)(f: Type => Value)(using Site): Value =
     onReflective(v, resultType)(classObjectType)((_, t) => f(t))
+
+  // the result of a method of Class that returns a boolean. Booleans are abstracted by the unit domain (see
+  // abstractions.Numbers), which cannot represent a decision, so the classes are not inspected: the outcomes are those
+  // of onClass without a fork per class object. The class objects yield `known` (the unknown boolean by default),
+  // other objects, arrays and unknown objects yield unknownResult, and null a NullPointerException.
+  private def classBool(v: Value)(known: => Value = Value.Int32(topI32))(using Site): Value =
+    val r = ref(v)
+    val alts = Option.when(r.objects.exists(classObjectType(_).isDefined))(() => known) ++
+      Option.when(r.unknown || r.arrays.nonEmpty || r.objects.exists(classObjectType(_).isEmpty))(() => unknownResult(BooleanType)) ++
+      Option.when(r.maybeNull)(() => npe)
+    if alts.isEmpty then unknownResult(BooleanType) else alternatives(alts.toSeq)
 
   private def member(o: AbstractObject): Option[ClassMember] = objectSite(o) match
     case Some(Site.ReflectiveMember(m)) => Some(m)
@@ -396,17 +405,17 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
       if name == javaName(t) then makeStringObj(name)
       else interp.createStringObj(name)(using Site.FieldInitialization(Site.ClassObject(t), SimpleName)))
   override def classIsInstance(cls: Value, obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, BooleanType)(t => bool(isInstance(t, obj, isNull = false))))
+    Some(classBool(cls)())
   override def classIsAssignableFrom(cls: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, BooleanType)(t => onClass(other, BooleanType)(o => bool(isSubtype(o, t)))))
+    Some(classBool(cls)(classBool(other)()))
   override def classIsInterface(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, BooleanType)(t => bool(classFile(t).exists(_.isInterfaceDeclaration))))
+    Some(classBool(cls)())
   override def classIsArray(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, BooleanType)(t => bool(t.isArrayType)))
+    Some(classBool(cls)())
   override def classIsPrimitive(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, BooleanType)(t => bool(t.isBaseType || t.isVoidType)))
+    Some(classBool(cls)())
   override def classIsEnum(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, BooleanType)(t => bool(classFile(t).exists(cf => cf.isEnumDeclaration && cf.superclassType.contains(ClassType("java/lang/Enum"))))))
+    Some(classBool(cls)())
   override def reflectionGetClassAccessFlags(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, IntegerType)(t => int(classAccessFlags(t))))
   override def classGetSuperclass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -643,7 +652,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
     Some(alternatives(Seq(() => proxy(), () => iae) ++
       Option.when(h.mayBeNull || ref(interfaces).mayBeNull)(() => npe)))
   override def proxyIsProxyClass(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, BooleanType)(t => if t.isArrayType || t.isBaseType || t.isVoidType then bool(false) else topOf(BooleanType)))
+    Some(classBool(cls)())
   // the class of the proxies is a view of Class (Site.LibraryView(ProxyClass), allocated at the call site), whose
   // properties are unknown (the reflection model treats it as an unknown class). Its public constructor (the only
   // constructor of a proxy class, with the parameter InvocationHandler) is a view of Constructor
@@ -775,7 +784,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
       classFile(t).filter(_.majorVersion >= 61).flatMap(_.attributes.collectFirst { case p: PermittedSubclasses => p.classes })
         .map(cs => classArray(cs.filter(c => project.classFile(c).isDefined))).getOrElse(nullValue))
   override def classIsRecord0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
-    Some(onClass(cls, BooleanType)(t => bool(recordAttribute(t).isDefined)))
+    Some(classBool(cls)())
   override def classGetRecordComponents0(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val components = ArrayType(ClassType("java/lang/reflect/RecordComponent"))
     Some(onClass(cls, components)(t => if recordAttribute(t).isDefined then topOf(components) else nullValue))
