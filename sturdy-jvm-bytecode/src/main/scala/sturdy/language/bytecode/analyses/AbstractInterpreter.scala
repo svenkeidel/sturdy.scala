@@ -101,12 +101,14 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   // well: its fields are the fields that the classes of the program declare.
   final case class AbstractCollection(oid: AddrSet, cls: ClassFile, elements: AddrSet, comparator: AddrSet,
                                       fields: Map[FieldIdent, AddrSet] = Map()) extends AbstractObject:
+    override val hashCode: Int = MurmurHash3.productHash(this)
     override def toString: String = s"${cls.thisType.toJava}[collection]@${oid.addrs.mkString(",")}"
 
   // a map of the JDK (HashMap, TreeMap, ConcurrentHashMap, Hashtable, Properties, ...): its keys, its values and the
   // comparator of a sorted map are summarized by one abstract location each per allocation site (Addr.Contents)
   final case class AbstractMap(oid: AddrSet, cls: ClassFile, keys: AddrSet, values: AddrSet, comparator: AddrSet,
                                fields: Map[FieldIdent, AddrSet] = Map()) extends AbstractObject:
+    override val hashCode: Int = MurmurHash3.productHash(this)
     override def toString: String = s"${cls.thisType.toJava}[map]@${oid.addrs.mkString(",")}"
 
   // the kind of container that an object allocated at a site of the class is (AbstractInterpreter.Instance.containerKind)
@@ -125,17 +127,44 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   // the number of elements of an array that a model allocates. The models of reflection and method handles need it
   // for the arrays of parameter types and of arguments.
   case class AbstractArray(aid: AddrSet, elements: AddrSet, arrayType: ArrayType, knownLength: Option[Int]):
+    override val hashCode: Int = MurmurHash3.productHash(this)
     def length: I32 = topI32
     override def toString: String = s"${arrayType.toJava}[${knownLength.getOrElse("?")}]@${aid.addrs.mkString(",")}"
 
-  case class AbstractReference(objects: Set[AbstractObject], arrays: Set[AbstractArray], maybeNull: Boolean, unknown: Boolean):
-    private val cachedHash: Int = MurmurHash3.productHash(this)
-    override def hashCode: Int = cachedHash
+  // The interners that give the abstract objects and arrays of the analyzed project their ids, by which references
+  // store them in bitsets (IdSet). An Instance for another project replaces them, such that the interners do not keep
+  // the objects of the projects analyzed before alive. The sets of a reference always belong to the interners at the
+  // time the reference is created (AbstractReference.apply): the operations on sets of the same interner work on the
+  // words of the bitsets, the others are correct but slower (the sets of references created before the replacement,
+  // or of analyses of different projects that run at the same time).
+  final class Interners(val project: AnyRef):
+    val objects: Interner[AbstractObject] = Interner()
+    val arrays: Interner[AbstractArray] = Interner()
+  @volatile private var currentInterners = Interners(null)
+  def interners: Interners = currentInterners
+  def useInternersOf(project: AnyRef): Unit = synchronized {
+    if currentInterners.project ne project then currentInterners = Interners(project)
+  }
+
+  // the abstract objects and arrays that a reference may point to, as bitsets of their ids (see Interners)
+  final class AbstractReference private (val objects: IdSet[AbstractObject], val arrays: IdSet[AbstractArray],
+                                         val maybeNull: Boolean, val unknown: Boolean):
+    private var cachedHash = 0
+    private var hashed = false
+    override def hashCode: Int =
+      if !hashed then
+        cachedHash = MurmurHash3.finalizeHash(MurmurHash3.mix(MurmurHash3.mix(MurmurHash3.mix(
+          MurmurHash3.mix(0x52454652, objects.hashCode), arrays.hashCode), maybeNull.hashCode), unknown.hashCode), 4)
+        hashed = true
+      cachedHash
     override def equals(o: Any): Boolean = o match
       case that: AbstractReference =>
-        (this eq that) || (cachedHash == that.cachedHash && maybeNull == that.maybeNull &&
-          unknown == that.unknown && objects == that.objects && arrays == that.arrays)
+        (this eq that) || (maybeNull == that.maybeNull && unknown == that.unknown &&
+          objects == that.objects && arrays == that.arrays)
       case _ => false
+    def copy(objects: IterableOnce[AbstractObject] = this.objects, arrays: IterableOnce[AbstractArray] = this.arrays,
+             maybeNull: Boolean = this.maybeNull, unknown: Boolean = this.unknown): AbstractReference =
+      AbstractReference(objects, arrays, maybeNull, unknown)
     def isDefinitelyNull: Boolean = maybeNull && objects.isEmpty && arrays.isEmpty && !unknown
     def isDefinitelyNonNull: Boolean = !maybeNull && !unknown
     def mayBeNull: Boolean = maybeNull || unknown
@@ -144,6 +173,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       val parts = objects.toSeq.map(_.toString) ++ arrays.toSeq.map(_.toString) ++
         (if maybeNull then Seq("null") else Seq()) ++ (if unknown then Seq("?") else Seq())
       parts.mkString("{", ", ", "}")
+
+  object AbstractReference:
+    def apply(objects: IterableOnce[AbstractObject], arrays: IterableOnce[AbstractArray], maybeNull: Boolean, unknown: Boolean): AbstractReference =
+      val is = interners
+      new AbstractReference(IdSet.from(is.objects, objects), IdSet.from(is.arrays, arrays), maybeNull, unknown)
 
   override type RefValue = AbstractReference
 
@@ -175,11 +209,14 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     PlainObject(PowersetAddr(Addr.Object(Site.ComputedString(pattern))), stringClass, Map())
 
   // arrays with the same allocation site and type are merged, joining their lengths
-  private def normalizeArrays(arrays: Set[AbstractArray]): Set[AbstractArray] =
+  private def normalizeArrays(arrays: Iterable[AbstractArray]): Set[AbstractArray] =
     arrays.groupBy(a => (a.aid, a.elements, a.arrayType)).map { case ((aid, elements, arrayType), as) =>
       val length = as.map(_.knownLength).reduce((l1, l2) => if l1 == l2 then l1 else None)
       AbstractArray(aid, elements, arrayType, length)
     }.toSet
+
+  private def sameArraySite(a1: AbstractArray, a2: AbstractArray): Boolean =
+    a1.arrayType == a2.arrayType && a1.aid == a2.aid && a1.elements == a2.elements
 
   given combineRef[W <: Widening]: Combine[RefValue, W] with
     override def apply(v1: RefValue, v2: RefValue): MaybeChanged[RefValue] =
@@ -189,10 +226,17 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         return MaybeChanged.Unchanged(v1)
       // the computed strings of v1 are normalized already: only new computed strings of v2 need a normalization
       val objects = v1.objects ++ v2.objects
-      val newComputed = v2.objects.exists(o => isComputedString(o) && !v1.objects.contains(o))
+      val newComputed = (objects ne v1.objects) && (v2.objects -- v1.objects).exists(isComputedString)
+      // the arrays of v1 are normalized already: only a new array of v2 with the site and type of another one needs a
+      // normalization
+      val newArrays = v2.arrays -- v1.arrays
+      val arrays =
+        if newArrays.isEmpty then v1.arrays
+        else if newArrays.size == 1 && !v1.arrays.exists(a => sameArraySite(a, newArrays.head)) then v1.arrays ++ newArrays
+        else normalizeArrays(v1.arrays ++ newArrays)
       val joined = AbstractReference(
         if newComputed then mergeComputedStrings(objects) else objects,
-        normalizeArrays(v1.arrays ++ v2.arrays),
+        arrays,
         v1.maybeNull || v2.maybeNull,
         v1.unknown || v2.unknown)
       MaybeChanged(joined, v1)
@@ -435,8 +479,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
   // the content of interned string literals (see Instance.makeStringObj)
   def literal(o: AbstractObject): Option[String] =
-    o.oid.addrs.toSeq match
-      case Seq(Addr.Object(Site.StringLiteral(s))) => Some(s)
+    val addrs = o.oid.addrs
+    if addrs.size != 1 then None else addrs.head match
+      case Addr.Object(Site.StringLiteral(s)) => Some(s)
       case _ => None
 
   // the pattern of a computed string (see Instance.computedString)
@@ -474,8 +519,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
   // the allocation site of an abstract object, if it is unique
   def objectSite(o: AbstractObject): Option[Site] =
-    o.oid.addrs.toSeq match
-      case Seq(Addr.Object(site)) => Some(site)
+    val addrs = o.oid.addrs
+    if addrs.size != 1 then None else addrs.head match
+      case Addr.Object(site) => Some(site)
       case _ => None
 
   // objects that the models of library methods return to give access to the contents of collections (AbstractJDKModels)
@@ -535,46 +581,17 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     case Some(Site.ClassObject(t)) => Some(t)
     case _ => None
 
-  // the type represented by a reference that definitely points to a single class object
-  def knownClass(r: RefValue): Option[Type] =
-    if r.unknown || r.maybeNull || r.arrays.nonEmpty || r.objects.size != 1 then None
-    else classObjectType(r.objects.head)
-
-  // the content of a reference that definitely points to a string literal
-  def knownLiteral(r: RefValue): Option[String] =
-    if r.unknown || r.maybeNull || r.arrays.nonEmpty || r.objects.isEmpty then None
-    else r.objects.map(literal) match
-      case contents if contents.size == 1 => contents.head
-      case _ => None
-
   // the content of a reference that definitely points to strings with the same, exactly known content (string
   // literals or computed strings)
   def knownString(r: RefValue): Option[String] =
     if r.maybeNull || r.objects.isEmpty then None
     else stringPatterns(r).flatMap(StringPattern.joinAll).flatMap(_.exact)
 
+  // reference equality (if_acmpeq, if_acmpne, Object.equals): booleans are abstracted by the unit domain (see
+  // abstractions.Numbers), which cannot represent a decision, so the references are not compared
   given AbstractRefEqOps: EqOps[RefValue, Bool] with
-    override def equ(r1: RefValue, r2: RefValue): Bool =
-      // a computed string summarizes strings that were joined from different computations, so it may be any string
-      // object that it describes (and an interned string, e.g., after String.intern)
-      def computed(r: RefValue) = r.objects.exists(isComputedString)
-      def strings(r: RefValue) = r.objects.exists(o => stringPattern(o).isDefined)
-      val mayAliasComputed = (computed(r1) && strings(r2)) || (computed(r2) && strings(r1))
-      // an interned string literal is a single object
-      if knownLiteral(r1).isDefined && knownLiteral(r1) == knownLiteral(r2) then bool(true)
-      // class objects are unique per type
-      else if knownClass(r1).isDefined && knownClass(r1) == knownClass(r2) then bool(true)
-      else if r1.isDefinitelyNull && r2.isDefinitelyNull then bool(true)
-      else if (r1.isDefinitelyNull && r2.isDefinitelyNonNull) || (r1.isDefinitelyNonNull && r2.isDefinitelyNull) then bool(false)
-      else if !r1.unknown && !r2.unknown && !(r1.maybeNull && r2.maybeNull) && !mayAliasComputed &&
-        r1.objects.map(_.oid).intersect(r2.objects.map(_.oid)).isEmpty &&
-        r1.arrays.map(_.aid).intersect(r2.arrays.map(_.aid)).isEmpty then bool(false)
-      // abstract objects summarize several concrete objects, so even equal abstract objects may be different
-      else topBool
-
-    override def neq(r1: RefValue, r2: RefValue): Bool = equ(r1, r2) match
-      case BoolConst(b) => bool(!b)
-      case _ => topBool
+    override def equ(r1: RefValue, r2: RefValue): Bool = topBool
+    override def neq(r1: RefValue, r2: RefValue): Bool = topBool
 
   // The result of the analysis in rounds with a global heap: the instance of the final round (in which the heap did
   // not grow), the result of that round, and the number of rounds.
@@ -671,6 +688,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   // in rounds (analyze, inRounds). With globalHeap = false, the heap is flow-sensitive and part of the states of the
   // fixpoint algorithm.
   class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = true) extends GenericInstance:
+    useInternersOf(proj)
     // Whether the store is a global state that only grows (its updates are weak). A global store is not part of the
     // states of the effect stack: not of the in- and out-states of fixpoint nodes, not of the states of jumps,
     // returns and exceptions, and not of the joins of alternative computations, whose writes accumulate in the
@@ -831,14 +849,19 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         else
           if !tables.contains(key) then putNew(key)
           val old = tables(key).get(symbol)
-          val joined = old match
-            case Some(old) => Join(old, newEntry).get
-            case None => newEntry
+          // an entry that the write does not change (e.g., a replayed write, see ReadTracker.reuse) is kept as it is,
+          // and so is the table
+          val (joined, unchanged) = old match
+            case Some(old) if old.asInstanceOf[AnyRef] eq newEntry.asInstanceOf[AnyRef] => (old, true)
+            case Some(old) =>
+              val j = Join(old, newEntry)
+              if j.hasChanged then (j.get, false) else (old, true)
+            case None => (newEntry, false)
           if readTracker != null then
             readTracker.write((prefix, symbol), joined)
             // the tables are rebuilt in every round (they are compared at the ends of two rounds instead)
-            if !old.contains(joined) then readTracker.grew((prefix, symbol), tracked = false)
-          super.set(key, symbol, joined)
+            if !unchanged && !old.contains(joined) then readTracker.grew((prefix, symbol), tracked = false)
+          if unchanged then JOptionC.Some(()) else super.set(key, symbol, joined)
       def replay(symbol: Any, value: Any): Unit = set((), symbol.asInstanceOf[S], value.asInstanceOf[E])
       def reset(): Unit = tables = Map()
       def snapshot: Map[Any, Any] = tables.get(()).toSeq.flatMap(_.iterator).map((s, e) => ((prefix, s): Any) -> (e: Any)).toMap
@@ -1372,10 +1395,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     private def handleException(mth: Method, exception: RefValue, pc: Int)(using Fixed): Unit =
       val handlers = activeExceptionHandlers(mth, pc)
       def handlerFor(cls: ReferenceType) = handlers.find(_.catchType.forall(ct => isSubtype(cls, ct)))
+      // the exception objects and arrays grouped by the handler that catches them (None: they leave the method)
       val known: Map[Option[Int], RefValue] =
-        (exception.objects.toSeq.map(o => handlerFor(o.cls.thisType).map(_.handlerPC) -> objectRef(o)) ++
-          exception.arrays.toSeq.map(a => handlerFor(a.arrayType).map(_.handlerPC) -> arrayRef(a)))
-          .groupMapReduce(_._1)(_._2)((r1, r2) => Join(r1, r2).get)
+        val objects = exception.objects.groupBy(o => handlerFor(o.cls.thisType).map(_.handlerPC))
+        val arrays = exception.arrays.groupBy(a => handlerFor(a.arrayType).map(_.handlerPC))
+        (objects.keySet ++ arrays.keySet).iterator.map(h =>
+          h -> AbstractReference(objects.getOrElse(h, Set()), arrays.getOrElse(h, Set()), false, false)).toMap
       val unknown: Map[Option[Int], RefValue] =
         if exception.unknown then
           val exc = topRef.copy(maybeNull = false)

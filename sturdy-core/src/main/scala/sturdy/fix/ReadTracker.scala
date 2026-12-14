@@ -1,5 +1,8 @@
 package sturdy.fix
 
+import sturdy.data.SharedMap
+import sturdy.values.{Changed, MaybeChanged, Unchanged}
+
 import scala.collection.{immutable, mutable}
 
 /**
@@ -10,7 +13,11 @@ import scala.collection.{immutable, mutable}
  * cache entries that a computation reuses (replaying the writes). An analysis that runs in rounds with a global state
  * can then keep the cache entries that did not read a part of the global state that changed in the round.
  *
- * The keys of reads are interned to integers, and reads are sets of integers.
+ * The keys of reads are interned to integers, and reads are sets of integers. The writes of a computation are a
+ * `SharedMap` from keys to the values after the writes: the writes of the computations it contains, and the writes of
+ * the results it reuses, are merged into it with `SharedMap.combine`, which skips the parts that the maps share (the
+ * maps of nested computations mostly contain the same writes), and the maps that cache entries keep share these parts.
+ * A later write of a key replaces an earlier one.
  *
  * Opts.endWithoutConfirmingRound: the tracker also records whether a round is *dirty*, i.e., whether some computation
  * of the round may have read a value that differs from the value at the end of the round. The global state only
@@ -25,11 +32,16 @@ final class ReadTracker:
   private val ids: mutable.HashMap[Any, Int] = mutable.HashMap()
   private final class Collector:
     val reads: mutable.BitSet = mutable.BitSet()
-    var writes: immutable.Map[Any, Any] = immutable.Map()
+    var writes: SharedMap[Any, Any] = SharedMap.empty
   private var collectors: List[Collector] = Nil
 
-  // repeats a write of a reused result, or null
+  // repeats a write of a reused result, or null. The written state must only grow within a round (writes join with
+  // the current value) and may only be reset at the start of a round: a replay of the writes of a result that ran in
+  // the current round, or whose writes were replayed in it already, then changes nothing and is skipped.
   var replay: (Any, Any) => Unit = null
+  // whether the writes of a reused result are being replayed: `reuse` adds them to the current computation already,
+  // so the writes of the replay are not recorded again
+  private var replaying: Boolean = false
 
   private def idOf(key: Any): Int = ids.getOrElseUpdate(key, ids.size)
 
@@ -86,8 +98,9 @@ final class ReadTracker:
       case c :: _ => c.reads += id
       case Nil => ()
 
-  /** The current computation writes the value (the value of the key after the write). */
-  def write(key: Any, value: Any): Unit = collectors match
+  /** The current computation writes the value (the value of the key after the write). Writes of a replay (see
+   * `reuse`) are not recorded. */
+  def write(key: Any, value: Any): Unit = if (!replaying) collectors match
     case c :: _ => c.writes = c.writes.updated(key, value)
     case Nil => ()
 
@@ -102,7 +115,7 @@ final class ReadTracker:
         rest match
           case p :: _ =>
             p.reads |= c.reads
-            if c.writes.nonEmpty then p.writes = p.writes ++ c.writes
+            p.writes = ReadTracker.mergeWrites(p.writes, c.writes)
           case Nil => ()
         Collected(immutable.BitSet.fromBitMaskNoCopy(c.reads.toBitMask), c.writes, round)
       case Nil => ReadTracker.empty
@@ -121,9 +134,13 @@ final class ReadTracker:
     collectors match
       case c :: _ =>
         if r.reads.nonEmpty then c.reads |= r.reads
-        if r.writes.nonEmpty then c.writes = c.writes ++ r.writes
+        c.writes = ReadTracker.mergeWrites(c.writes, r.writes)
       case Nil => ()
-    if replay != null then r.writes.foreach(replay(_, _))
+    if (replay != null && r.writes.nonEmpty && r.round != round && r.replayedIn != round) {
+      r.replayedIn = round
+      replaying = true
+      try r.writes.foreachEntry(replay(_, _)) finally replaying = false
+    }
 
   /** The ids of the keys (keys that were never read have no id). */
   def idsOf(keys: IterableOnce[Any]): immutable.BitSet =
@@ -131,8 +148,19 @@ final class ReadTracker:
 
 object ReadTracker:
   /** The reads and writes of a computation, and the round in which it ran (the earliest one, for merged results). */
-  final case class Collected(reads: immutable.BitSet, writes: immutable.Map[Any, Any], round: Int = Int.MaxValue):
+  final case class Collected(reads: immutable.BitSet, writes: SharedMap[Any, Any], round: Int = Int.MaxValue):
+    // the last round in which `reuse` replayed the writes
+    private[ReadTracker] var replayedIn: Int = 0
     def merge(that: Collected): Collected =
       if that.reads.isEmpty && that.writes.isEmpty then this
-      else Collected(reads | that.reads, if that.writes.isEmpty then writes else writes ++ that.writes, math.min(round, that.round))
-  val empty: Collected = Collected(immutable.BitSet.empty, immutable.Map())
+      else Collected(reads | that.reads, mergeWrites(writes, that.writes), math.min(round, that.round))
+  val empty: Collected = Collected(immutable.BitSet.empty, SharedMap.empty)
+
+  // the writes of w1 followed by those of w2: a write of w2 replaces the write of the same key in w1. Returns w1 itself
+  // if w2 adds nothing, and skips the parts that both maps share.
+  private val later: (Any, Any) => MaybeChanged[Any] = (v1, v2) =>
+    if v1.asInstanceOf[AnyRef] eq v2.asInstanceOf[AnyRef] then Unchanged(v1) else Changed(v2)
+  def mergeWrites(w1: SharedMap[Any, Any], w2: SharedMap[Any, Any]): SharedMap[Any, Any] =
+    if w2.isEmpty then w1
+    else if w1.isEmpty then w2
+    else SharedMap.combine(w1, w2, later).get

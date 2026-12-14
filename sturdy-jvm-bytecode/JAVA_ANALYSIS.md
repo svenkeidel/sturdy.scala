@@ -181,14 +181,17 @@ within their kind.
 * **References** are sets of abstract objects and arrays, identified by allocation site (`abstractions.Site`), plus
   flags for "may be null" and "may be unknown" (objects the analysis does not know, e.g., returned by unmodeled library
   methods). Field accesses, virtual calls (dispatch on every possible receiver class), array operations, `instanceof`,
-  `checkcast` (which narrows the value to the objects that pass), reference equality and exception dispatch (each
-  abstract exception goes to the first matching handler) work on this domain.
+  `checkcast` (which narrows the value to the objects that pass) and exception dispatch (each abstract exception goes
+  to the first matching handler) work on this domain. Reference equality (`if_acmpeq`, `if_acmpne`) is not decided:
+  its boolean is the unit value like all numbers. A reference stores its objects and arrays as sparse bitsets
+  (`IdSet`) of integer ids that an interner (`AbstractInterpreter.Interners`, one per analyzed project) gives each
+  distinct abstract object and array, so joins and inclusion tests of references work on 64-bit words.
 * **Objects and arrays**: an abstract object summarizes all objects of its allocation site, so all heap updates are
   weak and fields are joined with their default value. All elements of an array are summarized by one abstract
   element. An array keeps the length that is known at its allocation (the constant pushed right before
   `newarray`/`anewarray`, or the number of elements of an array that a model allocates).
 * **Strings** have no fields and no backing arrays; their sites describe their contents. Literals are interned
-  (`Site.StringLiteral`: all literals with the same content are one object, so `==` on literals is exact). Strings
+  (`Site.StringLiteral`: all literals with the same content are one object). Strings
   that the models compute are `Site.ComputedString` objects with a prefix/suffix pattern (`StringPattern`: an exact
   string, or all strings with a given prefix and suffix). A reference holds at most 8 computed strings, none of which
   subsumes another; joins keep the longest common prefix and suffix, and strings are truncated, so ascending chains
@@ -261,7 +264,8 @@ The switches (below) refine this:
 * **Per-frame stability** (switch 4): a result is stable if its computation did not depend on a frame below it that
   is still iterating, instead of only when no recursion is active anywhere on the stack.
 * **Cache across rounds** (switch 5): all rounds run in one instance. A `ReadTracker` records the heap reads of each
-  cache entry; at the end of a round, `invalidateReads` removes the entries that are unstable or read a cell that
+  cache entry (a bitset) and its writes to the global state of switch 7 (a `SharedMap`, which the entries of the callers
+  share; the writes that a reused entry replays are not recorded again); at the end of a round, `invalidateReads` removes the entries that are unstable or read a cell that
   changed, and every entry that called a removed entry, transitively (`StackedStates` records the nodes and in-states
   each computation called). Kept entries read the same values as in the final round. Proven sound in `Rounds.lean`.
 * **One growing in-state per node** (switch 6): each node is computed with the join of all in-states with which it was
@@ -406,11 +410,11 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
   becomes unknown); `System.arraycopy` and `Arrays.fill` (write only compatible elements;
   an unknown source writes the top of the destination's component type).
 * **Strings**: `concat`, `substring`, `valueOf`, `trim`, case conversions, `replace`, `split`, `toCharArray`,
-  `getBytes`, the `toString` methods of primitives and boxes, `toHexString`, and string builders compute patterns;
-  `length`, `isEmpty`, `equals`, `startsWith`, `charAt`, `indexOf`, `contains`, `equalsIgnoreCase`, ... are decided by
-  the patterns. `String.valueOf(obj)` and `Object.toString` call the program's `toString` and `hashCode`.
-* **Enums**: the constructor stores name and ordinal, and `name`, `toString` and `ordinal` read them; `Object.equals`
-  and `Enum.equals` compare identities.
+  `getBytes`, the `toString` methods of primitives and boxes, `toHexString`, and string builders compute patterns.
+  The models of methods that return a boolean (`isEmpty`, `equals`, `startsWith`, `endsWith`, `contains`,
+  `equalsIgnoreCase`, ...) return the unit boolean and only decide their exceptions, because the unit domain cannot
+  represent a decision. `String.valueOf(obj)` and `Object.toString` call the program's `toString` and `hashCode`.
+* **Enums**: the constructor stores name and ordinal, and `name`, `toString` and `ordinal` read them.
 * **Printing**: `print`, `println`, `printf` and `format` of `PrintStream`, also on unknown receivers such as
   `System.out`; `print(Object)` calls the program's `toString`.
 * **Entry points behind library code**: SAX/DOM parsers call the registered handlers (`setContentHandler`, ...) from
@@ -432,8 +436,9 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
 `AbstractReflectionModel` (the analysis' instance of `ReflectionModels`, member lookup shared with the concrete
 interpreter in `ReflectionLookup`):
 
-* Comparisons of class objects are decided, and `getName`, `getSimpleName`, `isInstance`, `isAssignableFrom`,
-  `isInterface`, `isArray`, `isPrimitive`, `getSuperclass`, `getComponentType` and `cast` of known classes are exact.
+* `getName`, `getSimpleName`, `getSuperclass`, `getComponentType` and `cast` of known classes are exact. The boolean
+  queries (`isInstance`, `isAssignableFrom`, `isInterface`, `isArray`, `isPrimitive`, ...) only decide their
+  exceptions and return the unit boolean.
 * `Class.getEnumConstants` returns a copy of the array that `values()` of the enum of the program returns, `null` for
   classes that are no enums, and an unknown array for the enums of the library.
 * `Class.forName`, `getMethod`, `getDeclaredMethod`, `getField` and `getDeclaredField` resolve names that are string
@@ -524,7 +529,9 @@ For reading the results of older runs, the default changed as follows:
 
 Measured causes of the running time that are not addressed yet (see the profiles in the
 [Qualitas](src/test/scala/sturdy/language/bytecode/QualitasCallGraphs.md) and
-[NJR-1](src/test/scala/sturdy/language/bytecode/NjrSoundnessTest.md) results):
+[NJR-1](src/test/scala/sturdy/language/bytecode/NjrSoundnessTest.md) results; the data structures that cause the
+allocations and garbage collections are measured in
+[`QualitasMemory.md`](src/test/scala/sturdy/language/bytecode/QualitasMemory.md)):
 
 * Every round re-analyzes the recursive cycles, and the head of a cycle recomputes every frame of it. Possible fixes:
   invalidate cache entries along dependencies instead of dropping every unstable entry; seed a cycle with its result
@@ -533,7 +540,8 @@ Measured causes of the running time that are not addressed yet (see the profiles
   exceptions. Possible fix: one state per jump target that jumps join into.
 * Forks for alternatives that need none (field accesses on object sets, calls on receiver sets, `mayThrow` of the
   models). Possible fixes: a fast path that joins values without forking, and a non-aborting "may throw".
-* Hashing and equality of structural values: intern addresses to integers at allocation, hash-cons abstract objects.
+* Hashing and equality of structural values: intern addresses to integers at allocation. (References already store
+  their objects and arrays as bitsets of interned ids.)
 * The read tracking of switch 5: deduplicate reads per frame, or track reads per object.
 * `writeLibraryFields` asks OPAL whether a type is a library type for every field; cache the answer per class.
 * The record methods (`$object_methods$`) on unknown field values resolve to every implementation, which hurts
