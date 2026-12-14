@@ -203,10 +203,9 @@ final class IdSet[A <: AnyRef] private[analyses] (val interner: Interner[A], pri
     case s: IdSet[A] => union(s)
     case null => that match
       case s: IdSet[A] @unchecked if s.isEmpty => this
-      case _ =>
-        var r = this
-        that.iterator.foreach(a => r = r.incl(a))
-        r
+      // an empty set of another interner (e.g., of a reference created before the interner was replaced)
+      case s: IdSet[A] @unchecked if isEmpty => s
+      case _ => union(IdSet.from(interner, that))
 
   // the union of two sets of the same interner: this set if it contains the other one, and the other one if it
   // contains this set
