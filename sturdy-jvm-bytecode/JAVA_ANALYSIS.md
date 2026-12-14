@@ -471,7 +471,9 @@ For reading the results of older runs, the default changed as follows:
 
 Measured causes of the running time that are not addressed yet (see the profiles in the
 [Qualitas](src/test/scala/sturdy/language/bytecode/QualitasCallGraphs.md) and
-[NJR-1](src/test/scala/sturdy/language/bytecode/NjrSoundnessTest.md) results):
+[NJR-1](src/test/scala/sturdy/language/bytecode/NjrSoundnessTest.md) results; the data structures that cause the
+allocations and garbage collections are measured in
+[`QualitasMemory.md`](src/test/scala/sturdy/language/bytecode/QualitasMemory.md)):
 
 * Every round re-analyzes the recursive cycles, and the head of a cycle recomputes every frame of it. Possible fixes:
   invalidate cache entries along dependencies instead of dropping every unstable entry; seed a cycle with its result
