@@ -35,7 +35,9 @@ final class ReadTracker:
     var writes: SharedMap[Any, Any] = SharedMap.empty
   private var collectors: List[Collector] = Nil
 
-  // repeats a write of a reused result, or null
+  // repeats a write of a reused result, or null. The written state must only grow within a round (writes join with
+  // the current value) and may only be reset at the start of a round: a replay of the writes of a result that ran in
+  // the current round, or whose writes were replayed in it already, then changes nothing and is skipped.
   var replay: (Any, Any) => Unit = null
   // whether the writes of a reused result are being replayed: `reuse` adds them to the current computation already,
   // so the writes of the replay are not recorded again
@@ -134,7 +136,8 @@ final class ReadTracker:
         if r.reads.nonEmpty then c.reads |= r.reads
         c.writes = ReadTracker.mergeWrites(c.writes, r.writes)
       case Nil => ()
-    if (replay != null && r.writes.nonEmpty) {
+    if (replay != null && r.writes.nonEmpty && r.round != round && r.replayedIn != round) {
+      r.replayedIn = round
       replaying = true
       try r.writes.foreachEntry(replay(_, _)) finally replaying = false
     }
@@ -146,6 +149,8 @@ final class ReadTracker:
 object ReadTracker:
   /** The reads and writes of a computation, and the round in which it ran (the earliest one, for merged results). */
   final case class Collected(reads: immutable.BitSet, writes: SharedMap[Any, Any], round: Int = Int.MaxValue):
+    // the last round in which `reuse` replayed the writes
+    private[ReadTracker] var replayedIn: Int = 0
     def merge(that: Collected): Collected =
       if that.reads.isEmpty && that.writes.isEmpty then this
       else Collected(reads | that.reads, mergeWrites(writes, that.writes), math.min(round, that.round))
