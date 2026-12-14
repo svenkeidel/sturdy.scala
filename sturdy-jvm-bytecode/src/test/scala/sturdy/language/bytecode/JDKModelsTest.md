@@ -96,7 +96,7 @@ natives are version-specific). Switches: default 4, 5, 6, 7, 8, 11, 13. No resul
 
 ### 2026-12-14: models prompted by NJR-1; ModelCoverageTest
 
-Not yet committed at the time of the run (on `claude/relaxed-cerf-hbzyi7`). Switches: default 4, 5, 6, 7, 8, 11, 13.
+On branch `claude/relaxed-cerf-hbzyi7`. Switches: default 4, 5, 6, 7, 8, 11, 13.
 
 * New models: `Arrays.copyOf`/`copyOfRange`, `Vector.copyInto`, `Properties`, `Class.getEnumConstants`, `EnumSet`
   of the JDK's classes, program subclasses of containers calling overridden methods, comparisons in both directions,
@@ -104,5 +104,7 @@ Not yet committed at the time of the run (on `claude/relaxed-cerf-hbzyi7`). Swit
   `DriverAction.deregister`; summaries of about 1,800 frequently called JDK methods (`commonSummary`).
 * New targets: 27 in `JDKModelTargets` and 53 in `ModelTargets`.
 * An earlier run of the six suites had 23 failing tests (6 unsound models or summaries, and 5 targets that the
-  concrete interpreter cannot run); after the fixes all tests of the suite pass (results of the full run below).
+  concrete interpreter cannot run). After the fixes, all 1,649 tests of `JDKModelsTest`, `LibrarySummariesTest`,
+  `ModelCoverageTest`, `AbstractInterpreterTest`, `ReflectionAnalysisTest` and `InstructionSoundnessTest` passed
+  (6 min 52 s, 2026-12-14 12:10 UTC).
 
