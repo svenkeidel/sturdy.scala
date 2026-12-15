@@ -52,6 +52,18 @@ object ModelCoverage:
       .flatMap(m => LibrarySummaries.summaryRule(m, isSubtype).map(_ -> MethodModels.key(m)))
       .toSeq.groupMap(_._1)(_._2).view.mapValues(_.sorted).toMap
 
+  // whether the JDK of the tests has the method of the key (MethodModels.key)
+  def exists(key: String): Boolean =
+    val paren = key.indexOf('(')
+    val dot = key.lastIndexOf('.', paren)
+    project.classFile(ClassType(key.take(dot))).exists(_.findMethod(key.substring(dot + 1, paren), org.opalj.br.MethodDescriptor(key.drop(paren))).isDefined)
+
+  lazy val interfaces = {
+    val jdkModels = ConcreteInterpreter.Instance(project, Map()).jdkModels
+    Seq(jdkModels, jdkModels.reflection, jdkModels.unsafe, jdkModels.varHandles, jdkModels.fileSystem, jdkModels.methodHandleModel,
+      sturdy.language.bytecode.analyses.AbstractMethodHandleModel(RecordingAnalysis(project, globalHeap = false), null, null))
+  }
+
 class ModelCoverageTest extends AnyFunSuite:
   import ModelCoverage.*
 
@@ -139,18 +151,6 @@ class ModelCoverageTest extends AnyFunSuite:
     "javax/swing/SwingUtilities.isEventDispatchThread()Z" -> awtEventThread,
     "java/lang/System.setSecurityManager(Ljava/lang/SecurityManager;)V" ->
       "the concrete interpreter throws a NullPointerException (System's state of the security manager is not initialized)")
-
-  // whether the JDK of the tests has the method of the key (MethodModels.key)
-  def exists(key: String): Boolean =
-    val paren = key.indexOf('(')
-    val dot = key.lastIndexOf('.', paren)
-    project.classFile(ClassType(key.take(dot))).exists(_.findMethod(key.substring(dot + 1, paren), org.opalj.br.MethodDescriptor(key.drop(paren))).isDefined)
-
-  lazy val interfaces = {
-    val jdkModels = ConcreteInterpreter.Instance(project, Map()).jdkModels
-    Seq(jdkModels, jdkModels.reflection, jdkModels.unsafe, jdkModels.varHandles, jdkModels.fileSystem, jdkModels.methodHandleModel,
-      sturdy.language.bytecode.analyses.AbstractMethodHandleModel(RecordingAnalysis(project, globalHeap = false), null, null))
-  }
 
   test("every operation of the models of library methods is applied by a test"):
     // the models of methods that the JDK of the tests does not have (of other versions of the JDK, and the

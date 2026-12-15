@@ -175,7 +175,7 @@ object QualitasCallGraphs:
           w.println(s"# ${seconds}s depth ${frames.size}")
           frames.foreach { (dom, in) =>
             val d = dom match
-              case FixIn.Jump(pc, m) => s"${show(m)} @$pc"
+              case FixIn.Jump(pc, m, _) => s"${show(m)} @$pc"
               case d => d.toString
             w.println(s"$d\t${String.valueOf(in).take(4000)}")
           }

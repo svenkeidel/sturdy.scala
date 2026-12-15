@@ -38,6 +38,18 @@ object ModelCorrectness:
     val callbacksOfNestedModels: mutable.LinkedHashSet[Method] = mutable.LinkedHashSet()
     // the JDK methods that the call resolved to
     val callees: mutable.LinkedHashSet[Method] = mutable.LinkedHashSet()
+    // the models (keys of the operations, MethodModels.key, and rules of the summaries, summaryKey) that the analysis
+    // applied while the probe ran
+    val models: mutable.LinkedHashSet[String] = mutable.LinkedHashSet()
+    // of the deep analysis: the library methods without model and summary that it called (their results are unknown
+    // library values, which may be null)
+    val unmodeled: mutable.LinkedHashSet[String] = mutable.LinkedHashSet()
+    // of the deep analysis: per reference test of the JDK's bytecode, the successors that it took for values other
+    // than the default value of a field or array element (ProbeAnalysis.Default, and the null that comes with it): a
+    // successor that is missing was taken only for a default value or not at all; and the checks of arguments
+    // (ProbeAnalysis.checkClasses) on default values
+    val referenceTests: mutable.Map[(Method, Int), mutable.Set[Int]] = mutable.Map()
+    val defaultChecks: mutable.Set[(Method, Int)] = mutable.Set()
 
   // The analysis of a target with a flow-sensitive heap (the heap at the probe is the heap of the paths that reach
   // it), recording the probe. deep: the bytecode of library methods is analyzed instead of their models, and the
@@ -81,10 +93,13 @@ object ModelCorrectness:
 
     // the number of instructions that the analysis evaluated: a deep analysis that analyzes too much of the JDK stops
     var evaluated = 0L
+    private val deadline = System.nanoTime() + ProbeAnalysis.seconds * 1_000_000_000L
     override def eval(inst: org.opalj.br.instructions.Instruction, mth: Method, pc: Int)(using Fixed): Unit =
       evaluated += 1
       if evaluated > ProbeAnalysis.budget then
         throw IllegalStateException(s"the ${if deep then "deep " else ""}analysis evaluated more than ${ProbeAnalysis.budget} instructions (at ${mth.toJava}:$pc)")
+      if (evaluated & 0xfff) == 0 && System.nanoTime() > deadline then
+        throw IllegalStateException(s"the ${if deep then "deep " else ""}analysis ran longer than ${ProbeAnalysis.seconds} s (at ${mth.toJava}:$pc)")
       import org.opalj.br.instructions.{IFNULL, IFNONNULL, IF_ACMPEQ, IF_ACMPNE}
       if deep && mth != null && project.isLibraryType(mth.classFile.thisType) then inst match
         case IFNULL(offset) => nullTest(inst, mth, pc, pc + offset, jumpIfNull = true)
@@ -126,15 +141,27 @@ object ModelCorrectness:
         case v => stack.push(v)
       args.foreach(stack.push)
 
+    private def hasDefault(r: AbstractInterpreter.AbstractReference): Boolean =
+      r.objects.exists(_.oid.addrs.contains(Addr.Object(ProbeAnalysis.Default)))
+
     private def nullTest(inst: org.opalj.br.instructions.Instruction, mth: Method, pc: Int, target: Int, jumpIfNull: Boolean)(using Fixed): Unit =
       val v = stack.popOrAbort()
       val r = ref(v)
       val mayBeNull = r.mayBeNull
       val mayBeNonNull = r.unknown || r.objects.nonEmpty || r.arrays.nonEmpty
+      val next = inst.indexOfNextInstruction(pc)(using mth.body.get)
+      val (nullSucc, nonNullSucc) = if jumpIfNull then (target, next) else (next, target)
       if mayBeNull && mayBeNonNull then
+        // with a default value, its null does not count (it may stand for the value that the field has after its
+        // initialization, which the deep analysis does not know)
+        val default = hasDefault(r)
+        tookFor(mth, pc, Option.when(!default)(nullSucc) ++
+          Option.when(r.unknown || r.objects.exists(o => !isDefaultObject(o)) || r.arrays.nonEmpty)(nonNullSucc))
         stack.push(v)
         super.eval(inst, mth, pc)
-      else if mayBeNull == jumpIfNull then jump(target)
+      else
+        if !hasDefault(r) then tookFor(mth, pc, Seq(if mayBeNull then nullSucc else nonNullSucc))
+        if mayBeNull == jumpIfNull then jump(target)
 
     private def referenceTest(inst: org.opalj.br.instructions.Instruction, mth: Method, pc: Int, target: Int, jumpIfEqual: Boolean)(using Fixed): Unit =
       val v2 = stack.popOrAbort()
@@ -142,11 +169,28 @@ object ModelCorrectness:
       val (r1, r2) = (ref(v1), ref(v2))
       val mayBeEqual = r1.unknown || r2.unknown || (r1.maybeNull && r2.maybeNull) ||
         r1.objects.exists(r2.objects.contains) || r1.arrays.exists(r2.arrays.contains)
+      val next = inst.indexOfNextInstruction(pc)(using mth.body.get)
+      val (equalSucc, notEqualSucc) = if jumpIfEqual then (target, next) else (next, target)
       if mayBeEqual then
+        if hasDefault(r1) || hasDefault(r2) then
+          // equal only for the default values (the markers, or the nulls if one of them is a default value)?
+          val real = r1.unknown || r2.unknown || r1.arrays.exists(r2.arrays.contains) ||
+            r1.objects.exists(o => !isDefaultObject(o) && r2.objects.contains(o)) ||
+            (r1.maybeNull && r2.maybeNull && !hasDefault(r1) && !hasDefault(r2))
+          tookFor(mth, pc, Option.when(real)(equalSucc).toSeq :+ notEqualSucc)
+        else tookFor(mth, pc, Seq(equalSucc, notEqualSucc))
         stack.push(v1)
         stack.push(v2)
         super.eval(inst, mth, pc)
-      else if !jumpIfEqual then jump(target)
+      else
+        tookFor(mth, pc, Seq(notEqualSucc))
+        if !jumpIfEqual then jump(target)
+
+    private def isDefaultObject(o: AbstractObject): Boolean =
+      o.oid.addrs.contains(Addr.Object(ProbeAnalysis.Default))
+
+    private def tookFor(mth: Method, pc: Int, succs: Iterable[Int]): Unit =
+      if deep then record.referenceTests.getOrElseUpdate((mth, pc), mutable.Set()) ++= succs
 
     // The deep analysis analyzes the bytecode of the probe's JDK method and of the JDK methods that it calls, except
     // for the methods of the leaf classes (strings, boxes, Math): their models are used. Their bytecode works on the
@@ -154,14 +198,49 @@ object ModelCorrectness:
     // of the string code (e.g., the messages of the exceptions that the JDK constructs on paths that the unit values
     // cannot exclude). The models of the leaf classes are tested against the concrete interpreter (JDKModelsTest).
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
+      val keys = mutable.ArrayBuffer[String]()
+      firing.push(keys)
+      var applied = true
+      try
+        val result = invokeModelOrBytecode(mth, args)
+        applied = result.isDefined
+        result
+      finally
+        firing.pop()
+        // a model that throws is applied as well
+        if applied then keys.foreach: k =>
+          if inProbe > 0 then record.models += k
+          if context != null then appliedAt.getOrElseUpdate(k, mutable.LinkedHashSet()) += context
+
+    // The models that the analysis applied (the keys of the operations of the interfaces of the models, MethodModels.key,
+    // and the rules of the summaries, ModelCorrectness.summaryKey), with the call sites of the program that entered
+    // the library when the analysis applied them: the probes that test them (ModelCorrectnessCoverageTest). An
+    // operation that declines (returns None) is not applied: the analysis analyzes the method's bytecode, or uses
+    // its summary, instead.
+    val appliedAt: mutable.LinkedHashMap[String, mutable.LinkedHashSet[Site]] = mutable.LinkedHashMap()
+    private val firing = mutable.Stack[mutable.ArrayBuffer[String]]()
+
+    // called by the listeners of the models (MethodModels.listener, LibrarySummaries.summaryListener)
+    def fired(key: String): Unit = if firing.nonEmpty then firing.top += key
+
+    private def invokeModelOrBytecode(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
+      if deep && ProbeAnalysis.checkClasses.contains(mth.classFile.thisType.fqn) && args.exists(a => hasDefault(ref(a))) then site match
+        case Site.Instruction(m, pc) if m != null => record.defaultChecks += ((m, pc))
+        case _ => ()
       if deep && project.isLibraryType(mth.classFile.thisType) && !mth.isNative && mth.body.isDefined &&
           (site == probe || !ProbeAnalysis.isLeaf(mth.classFile.thisType)) then
         analyzedLibraryMethods += mth
         None
+      // the objects and arrays that the models allocate in the JDK's bytecode are distinguished by the call site of the
+      // program as well (qualified; e.g., the array of Array.newInstance in Arrays.copyOf)
       else if deep && inProbe > 0 then
         nestedModels += 1
-        try super.invokeModel(mth, args) finally nestedModels -= 1
-      else super.invokeModel(mth, args)
+        try super.invokeModel(mth, args)(using qualified(site)) finally nestedModels -= 1
+      else super.invokeModel(mth, args)(using qualified(site))
+
+    override protected def unmodeledLibraryCall(site: Site, mth: Method): Unit =
+      if deep then record.unmodeled += generic.MethodModels.key(mth)
+      super.unmodeledLibraryCall(site, mth)
 
     // the number of models of nested calls of the deep analysis that are running
     private var nestedModels = 0
@@ -178,6 +257,23 @@ object ModelCorrectness:
     private def defaultReference: Value =
       val marker = createObject(ClassType.Object)(using ProbeAnalysis.Default)
       Value.ReferenceValue(marker.asRef(using failure).copy(maybeNull = true))
+
+    // the static fields of class types of the JDK's classes have the default value as well (e.g., Collections.EMPTY_LIST
+    // is null before the static initializer stores the list)
+    override def fieldValue(field: org.opalj.br.Field)(using Site): Value =
+      if deep && field.isStatic && field.fieldType.isClassType && field.constantFieldValue.isEmpty &&
+          project.isLibraryType(field.classFile.thisType) then defaultReference
+      else super.fieldValue(field)
+
+    // The results of the library methods without model and summary that the deep analysis calls are unknown library
+    // values that may be null: their null comes with the marker of the default values as well, as the JDK's code
+    // usually does not return null where the analysis does not know the result
+    override def unknownResult(returnType: org.opalj.br.Type, declared: Seq[ClassType], others: Seq[ClassType], nonNull: Boolean,
+                               result: Option[Value])(using site: Site): Value =
+      super.unknownResult(returnType, declared, others, nonNull, result) match
+        case Value.ReferenceValue(r) if deep && r.mayBeNull && returnType.isClassType =>
+          Value.ReferenceValue(r.copy(objects = r.objects ++ defaultReference.asRef(using failure).objects))
+        case v => v
 
     override def buildFieldSeq(fields: Seq[org.opalj.br.Field])(using site: Site): Seq[(Value, Site, abstractions.FieldIdent)] =
       val built = super.buildFieldSeq(fields)
@@ -208,11 +304,17 @@ object ModelCorrectness:
             case _ => None
         case _ => None
 
-    // the call site in the program of the outermost call of a JDK method that is running (deep analysis)
+    // the call site in the program of the outermost call of a JDK method that is running
     private var context: Site = null
 
+    // The deep analysis analyzes the JDK's methods separately for each call site of the program that entered the JDK:
+    // otherwise the fixpoint analyzes a JDK method once for all its calls, with the join of their heaps as input, and
+    // returns the join to every call (e.g., the items that a later call passes to a TreeMap would be in the map at an
+    // earlier call). The analysis with the models analyzes no JDK methods.
+    override protected def fixContext: Any = if deep then context else null
+
     override def invoke(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Value =
-      val entersLibrary = deep && project.isLibraryType(mth.classFile.thisType) && (site match
+      val entersLibrary = project.isLibraryType(mth.classFile.thisType) && (site match
         case Site.Instruction(m, _) => m != null && !project.isLibraryType(m.classFile.thisType)
         case _ => false)
       if !entersLibrary then invokeInContext(mth, args)
@@ -230,8 +332,16 @@ object ModelCorrectness:
     override def createObject(classType: ClassType)(using site: Site): Value =
       super.createObject(classType)(using qualified(site))
 
+    // the call of the invoke instruction of the probe: a method of its name (not a static initializer that the call
+    // runs first, nor a method that a model of the call invokes at the same site, e.g., Method.invoke)
+    private def isProbedCall(mth: Method): Boolean = probe match
+      case Site.Instruction(m, pc) => m.body.get.instructions(pc) match
+        case i: MethodInvocationInstruction => i.name == mth.name
+        case _ => false
+      case _ => false
+
     private def invokeInContext(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Value =
-      if site == probe && inProbe == 0 then
+      if site == probe && inProbe == 0 && isProbedCall(mth) then
         record.callees += mth
         record.before += ((args, store.getState))
         inProbe += 1
@@ -246,12 +356,20 @@ object ModelCorrectness:
           }(using jvV)
         finally inProbe -= 1
       else
-        if inProbe > 0 && !project.isLibraryType(mth.classFile.thisType) then
+        // the static initializers of the program are not callbacks (the analyses initialize the classes at different calls).
+        // The callbacks are the calls of the JDK's bytecode and of the models (at the probe), not the calls of the
+        // program's methods among themselves, which the fixpoint does not repeat for a callback that it analyzed before
+        // with the same input (e.g., the call of compareTo(Item) by the bridge method compareTo(Object))
+        if inProbe > 0 && !project.isLibraryType(mth.classFile.thisType) && mth.name != "<clinit>" && (site == probe || (site match
+          case Site.Instruction(m, _) => m == null || project.isLibraryType(m.classFile.thisType)
+          case Site.InContext(_, _) => true
+          case _ => true)) then
           if nestedModels > 0 then record.callbacksOfNestedModels += mth else record.callbacks += mth
         super.invoke(mth, args)
 
   object ProbeAnalysis:
     val budget: Long = 2_000_000L
+    val seconds: Long = 30
 
     // the site of the marker of the default values of the cells of the JDK's objects (see defaultReference)
     val Default: Site = Site.LibraryView(abstractions.ViewKind.Returned, Site.External)
@@ -273,6 +391,9 @@ object ModelCorrectness:
     // the classes of the checks of arguments of the JDK, whose summaries the deep analysis uses (their bytecode
     // constructs the messages of the exceptions with String.format)
     lazy val checkClasses: Set[String] = Set("java/util/Objects", "jdk/internal/util/Preconditions")
+
+  // the key of the rule of a summary (LibrarySummaries.summaryRule) among the keys of the models
+  def summaryKey(rule: String): String = s"summary $rule"
 
   // the probe of a target: the last invoke instruction of the method
   def probeSite(target: Method): Site =
@@ -375,6 +496,120 @@ object ModelCorrectness:
     case at: ArrayType => s"${showType(at.componentType)}[]"
     case t => t.toJava
 
+  // The exceptions of the JDK that cannot occur at the calls of the program, but that the deep analysis throws on
+  // infeasible paths: by the simple name of the exception class and the JDK method that throws it (explicitly or by a
+  // check of its arguments; "Class.method", with the simple name of the class), and the reviewed reason. The paths
+  // are infeasible by invariants that the deep analysis does not know (the numbers and strings that it abstracts by
+  // unit values, the state of the VM, the static fields of the JDK), or by an assumption of the analysis (LIBRARY_MODELS.md,
+  // "Assumptions of the models"). An entry does not apply to the probed method itself (ProbeRecord.callees), whose
+  // exceptions the model must describe. ModelCorrectnessCoverageTest fails if no entry of a reason is used (the deep analysis
+  // is not deterministic in every detail: the order of its sets of objects varies between runs).
+  val infeasibleThrows: Seq[(String, String, String)] =
+    because("VM: the program runs after the initialization of the VM: its system class loader exists "
+        + "(ClassLoader.initLevel), its working directory is absolute, and its default charset has a legal name")(
+      "IllegalStateException" -> "ClassLoader.getSystemClassLoader",
+      "RuntimeException" -> "UnixFileSystem.<init>",
+      "IllegalCharsetNameException" -> "Charset.checkName") ++
+    because("assumption: no concurrent modification (no other thread, and no callback of the program, modifies a "
+        + "collection while the JDK iterates over it; the JDK's modCount checks do not fail)")(
+      "ConcurrentModificationException" -> "HashMap$HashIterator.nextNode",
+      "ConcurrentModificationException" -> "TreeMap$PrivateEntryIterator.nextEntry",
+      "ConcurrentModificationException" -> "ArrayList$Itr.next",
+      "ConcurrentModificationException" -> "ArrayList$Itr.checkForComodification",
+      "ConcurrentModificationException" -> "ArrayList$ListItr.set",
+      "ConcurrentModificationException" -> "ArrayList.sort",
+      "ConcurrentModificationException" -> "ArrayList.checkForComodification",
+      "ConcurrentModificationException" -> "ArrayList.hashCodeRange",
+      "ConcurrentModificationException" -> "ArrayList$ListItr.previous",
+      "ConcurrentModificationException" -> "ArrayList.equalsRange",
+      "ConcurrentModificationException" -> "ArrayList.equalsArrayList",
+      "ConcurrentModificationException" -> "LinkedHashMap$LinkedHashIterator.nextNode",
+      "ConcurrentModificationException" -> "LinkedList$ListItr.checkForComodification") ++
+    because("assumption: no concurrent modification (a ConcurrentHashMap's \"Recursive update\" and resizing states come "
+        + "from other threads, or from mapping functions that modify the map)")(
+      "IllegalStateException" -> "ConcurrentHashMap.putVal",
+      "IllegalStateException" -> "ConcurrentHashMap.transfer",
+      "IllegalStateException" -> "ConcurrentHashMap.compute",
+      "IllegalStateException" -> "ConcurrentHashMap.computeIfPresent",
+      "IllegalStateException" -> "ConcurrentHashMap.computeIfAbsent",
+      "IllegalStateException" -> "ConcurrentHashMap.replaceNode") ++
+    because("assumption: the collections have fewer than Integer.MAX_VALUE elements (\"Sorry, deque too big\")")(
+      "IllegalStateException" -> "ArrayDeque.newCapacity") ++
+    because("the JDK's loops call next() after hasNext() (or within the size), and set() after next(): the deep "
+        + "analysis abstracts the cursors and sizes by unit values")(
+      "NoSuchElementException" -> "ArrayList$Itr.next",
+      "NoSuchElementException" -> "ArrayDeque$DeqIterator.next",
+      "NoSuchElementException" -> "ImmutableCollections$ListItr.next",
+      "NoSuchElementException" -> "ImmutableCollections$Set12$1.next",
+      "NoSuchElementException" -> "ImmutableCollections$MapN$MapNIterator.next",
+      "NoSuchElementException" -> "Collections$EmptyIterator.next",
+      "NoSuchElementException" -> "LinkedList$ListItr.next",
+      "NoSuchElementException" -> "ArrayList$ListItr.previous",
+      "IllegalStateException" -> "ArrayList$ListItr.set") ++
+    because("the JDK's callers pass indexes within the size (Stack.pop and peek test empty(), Vector.removeElement removes "
+        + "the index that indexOf found, Collections.reverse and shuffle swap within the size): the deep analysis "
+        + "abstracts the sizes by unit values")(
+      "ArrayIndexOutOfBoundsException" -> "Vector.removeElementAt",
+      "ArrayIndexOutOfBoundsException" -> "Vector.elementAt",
+      "IndexOutOfBoundsException" -> "Vector.lastIndexOf",
+      "IndexOutOfBoundsException" -> "ArrayList.get",
+      "IndexOutOfBoundsException" -> "ArrayList.set",
+      "IndexOutOfBoundsException" -> "ArrayList.rangeCheckForAdd",
+      "IndexOutOfBoundsException" -> "LinkedList.checkPositionIndex",
+      "IllegalArgumentException" -> "Random.nextInt",
+      "IndexOutOfBoundsException" -> "StringTokenIterator.setStart") ++
+    because("the JDK passes constant capacities, sizes and names (e.g., new ArrayList<>(n) with a constant, the non-empty "
+        + "names of permissions): the deep analysis abstracts numbers and strings by unit values")(
+      "IllegalArgumentException" -> "ArrayList.<init>",
+      "IllegalArgumentException" -> "Hashtable.<init>",
+      "IllegalArgumentException" -> "WeakHashMap.<init>",
+      "IllegalArgumentException" -> "ConcurrentHashMap.<init>",
+      "IllegalArgumentException" -> "HashSet.newHashSet",
+      "IllegalArgumentException" -> "ThreadPoolExecutor.<init>",
+      "IllegalArgumentException" -> "SharedThreadContainer.create",
+      "IllegalArgumentException" -> "StackStreamFactory$FrameBuffer.<init>",
+      "IllegalArgumentException" -> "BasicPermission.init",
+      "IllegalArgumentException" -> "PropertyPermission.init",
+      "IllegalArgumentException" -> "PropertyPermission.getMask",
+      "IllegalArgumentException" -> "Thread.join",
+      "IllegalArgumentException" -> "InvalidPathException.<init>",
+      "NullPointerException" -> "InvalidPathException.<init>",
+      "IllegalArgumentException" -> "HashMap.<init>",
+      "IllegalArgumentException" -> "Thread.setPriority",
+      "IllegalArgumentException" -> "NativeLibraries$Unloader.<init>") ++
+    because("the JDK passes non-null keys, functions and objects to its own methods, and sets the cause of its exceptions "
+        + "once: the deep analysis does not know the values of the JDK's static fields and of the results of native "
+        + "methods")(
+      "NullPointerException" -> "ConcurrentHashMap.compute",
+      "NullPointerException" -> "ConcurrentHashMap.computeIfPresent",
+      "NullPointerException" -> "Cleaner.register",
+      "NullPointerException" -> "PhantomCleanable.<init>",
+      "IllegalStateException" -> "Throwable.initCause") ++
+    because("the JDK's synchronizers override the methods of AbstractQueuedSynchronizer that they use, and the JDK "
+        + "releases the locks that its thread holds: the deep analysis does not know the current thread and dispatches "
+        + "on the abstract synchronizer")(
+      "UnsupportedOperationException" -> "AbstractQueuedSynchronizer.tryAcquireShared",
+      "IllegalMonitorStateException" -> "ReentrantLock$Sync.tryRelease",
+      "IllegalMonitorStateException" -> "AbstractQueuedSynchronizer$ConditionObject.signalAll",
+      "IllegalMonitorStateException" -> "AbstractQueuedSynchronizer$ConditionObject.signal") ++
+    because("the threads that the JDK creates are platform threads that are not started yet, and its stack walkers are "
+        + "used in their walk: the deep analysis does not know the state of threads and stack frames")(
+      "IllegalThreadStateException" -> "ThreadPoolExecutor.addWorker",
+      "IllegalStateException" -> "SharedThreadContainer.start",
+      "IllegalArgumentException" -> "Thread.setDaemon",
+      "IllegalThreadStateException" -> "Thread.setDaemon",
+      "IllegalStateException" -> "StackStreamFactory$AbstractStackWalker.checkState") ++
+    because("the JDK's parallel sorts do not cancel their tasks")(
+      "CancellationException" -> "ForkJoinTask.uncheckedThrow") ++
+    because("the JDK's maps of charsets (PreHashedMap) are only read: the deep analysis dispatches put on the abstract map")(
+      "UnsupportedOperationException" -> "PreHashedMap.put")
+
+  private def because(reason: String)(throws: (String, String)*): Seq[(String, String, String)] =
+    throws.map((e, m) => (e, m, reason))
+
+  // the entries of infeasibleThrows that the comparisons used
+  val usedInfeasibleThrows: mutable.Set[(String, String, String)] = mutable.Set()
+
   // where the deep analysis raised an exception of the JDK
   enum ExcOrigin:
     // a new instruction of the JDK's bytecode (an exception that the JDK method throws)
@@ -386,6 +621,11 @@ object ModelCorrectness:
     // a check of the arguments of the JDK method (Objects.checkIndex, Preconditions, ..., ProbeAnalysis.checkClasses):
     // the JDK states the exceptions of its methods on their arguments with these checks
     case Check
+    // an exception of the JDK (explicit or of a check) that the JDK's bytecode throws only after a reference test of a
+    // default value (ProbeRecord.referenceTests), or a check of a default value (ProbeRecord.defaultChecks)
+    case Undecided
+    // an exception of the JDK on a path that is infeasible (infeasibleThrows)
+    case Infeasible
     // the analysis with the models (the origin is not compared)
     case Any
 
@@ -409,7 +649,8 @@ object ModelCorrectness:
   final case class IdentState(fields: Map[String, Obs], content: Content)
 
   // The observations of the values of a (garbage-collected) heap
-  final class Observer(heap: Heap, project: Project[URL]):
+  // record: the record of the deep analysis whose heap it observes (null: of the analysis with the models)
+  final class Observer(heap: Heap, project: Project[URL], record: ProbeRecord = null):
     private val index = HeapIndex(heap)
     // the objects and arrays of the program that the observations reached
     val idents: mutable.LinkedHashMap[Atom.Ident, mutable.Set[AbstractObject | AbstractArray]] = mutable.LinkedHashMap()
@@ -439,13 +680,55 @@ object ModelCorrectness:
       case Site.InContext(a, _) => withoutContext(a)
       case s => s
 
-    private def excOrigin(site: Site): ExcOrigin = site match
+    private def excOrigin(site: Site, cls: ClassType): ExcOrigin = site match
       case Site.Instruction(m, pc) if m != null && m.body.isDefined => m.body.get.instructions(pc) match
-        case _: org.opalj.br.instructions.NEW => ExcOrigin.Explicit
+        case _: org.opalj.br.instructions.NEW =>
+          if record != null && guarded(m, pc) then ExcOrigin.Undecided
+          else if record != null && infeasible(cls, m) then ExcOrigin.Infeasible
+          else ExcOrigin.Explicit
         case i: MethodInvocationInstruction =>
-          if ProbeAnalysis.checkClasses.contains(i.declaringClass.toJava.replace('.', '/')) then ExcOrigin.Check else ExcOrigin.Model
+          if ProbeAnalysis.checkClasses.contains(i.declaringClass.toJava.replace('.', '/')) then
+            if record != null && (record.defaultChecks.contains((m, pc)) || guarded(m, pc)) then ExcOrigin.Undecided
+            else if record != null && infeasible(cls, m) then ExcOrigin.Infeasible
+            else ExcOrigin.Check
+          else ExcOrigin.Model
         case _ => ExcOrigin.Jvm
       case _ => ExcOrigin.Any
+
+    // Whether every path from the entry of the method to the instruction passes a reference test that the deep analysis
+    // took to the instruction's side only for a default value (ExcOrigin.Undecided): the instruction is not reachable
+    // when the paths follow the reference tests only to the successors that the analysis took for other values
+    // (ProbeRecord.referenceTests; a reference test that the analysis did not reach has none). The tests of numbers and booleans, which the analysis does not decide either, do not count:
+    // the abstract inputs of the probe (e.g., a list of unknown size) usually allow both branches, which the model must
+    // describe as well; the exceptions that the deep analysis throws on infeasible paths (e.g., after two correlated
+    // tests of a size) are reviewed differences (ModelCorrectnessTest.justified).
+    private def guarded(m: Method, pc: Int): Boolean =
+      import org.opalj.br.instructions.*
+      val code = m.body.get
+      def successors(p: Int): Iterable[Int] = code.instructions(p) match
+        case _: IFXNullInstruction[?] | _: IFACMPInstruction[?] => record.referenceTests.getOrElse((m, p), Set())
+        case i => i.nextInstructions(p, regularSuccessorsOnly = true)(using code, project.classHierarchy)
+      val seen = mutable.BitSet()
+      val work = mutable.Stack(0)
+      while work.nonEmpty do
+        val p = work.pop()
+        if !seen(p) then
+          seen += p
+          successors(p).foreach(work.push)
+          code.exceptionHandlers.foreach(h => if h.startPC <= p && p < h.endPC then work.push(h.handlerPC))
+      !seen(pc)
+
+    private def allocates(site: Site, ct: ClassType): Boolean = identSite(site) match
+      case Site.Instruction(m, pc) => m.body.get.instructions(pc) match
+        case org.opalj.br.instructions.NEW(t) => t == ct
+        case _ => false
+      case _ => false
+
+    private def infeasible(exception: ClassType, thrower: Method): Boolean =
+      val at = s"${thrower.classFile.thisType.simpleName}.${thrower.name}"
+      !record.callees.contains(thrower) && (infeasibleThrows.find((e, m, _) => e == exception.simpleName && m == at) match
+        case Some(entry) => usedInfeasibleThrows += entry; true
+        case None => false)
 
     private def isThrowable(ct: ClassType) = project.classHierarchy.isSubtypeOf(ct, ClassType.Throwable)
 
@@ -460,7 +743,9 @@ object ModelCorrectness:
     private def objectAtoms(o: AbstractObject, withContents: Boolean = true): Seq[Atom] =
       val ct = o.cls.thisType
       val sites = sitesOf(o.oid)
-      val (program, library) = sites.partition(isProgramAllocation)
+      // the exception that the JVM raises at an allocating instruction of the program (e.g., the
+      // NegativeArraySizeException of a newarray instruction) is not the object that the instruction allocates
+      val (program, library) = sites.partition(s => isProgramAllocation(s) && !(isThrowable(ct) && !allocates(s, ct)))
       program.map(s => ident(s, ct, o)) ++ (if library.isEmpty then Seq() else
         if ct == ClassType.String then library.map:
           case Site.StringLiteral(s) => Atom.Str(Some(StringPattern.exactly(s)))
@@ -469,7 +754,7 @@ object ModelCorrectness:
         else if ct == ClassType.Class then library.map:
           case Site.ClassObject(t) => Atom.ClassObj(Some(t))
           case _ => Atom.ClassObj(None)
-        else if project.isLibraryType(ct) && isThrowable(ct) then library.map(s => Atom.Exc(ct, excOrigin(s), s match
+        else if project.isLibraryType(ct) && isThrowable(ct) then library.map(s => Atom.Exc(ct, excOrigin(s, ct), s match
           case Site.Instruction(m, pc) if m != null => s"${m.classFile.thisType.simpleName}.${m.name}:$pc"
           case _ => ""))
         else Seq(Atom.Lib(ct, if withContents then content(Seq(Left(o))) else Content(Set(), false))))
@@ -570,7 +855,8 @@ object ModelCorrectness:
 
   private val ErrorType = ClassType("java/lang/Error")
 
-  final class Comparison(project: Project[URL]):
+  // unmodeled: the library methods without model that the deep analysis called (ProbeRecord.unmodeled)
+  final class Comparison(project: Project[URL], unmodeled: collection.Set[String] = Set()):
     val findings: mutable.ArrayBuffer[Finding] = mutable.ArrayBuffer()
     private def violation(where: String, detail: String): Unit = findings += Finding(Verdict.Violation, where, detail)
     private def inconclusive(where: String, detail: String): Unit = findings += Finding(Verdict.Inconclusive, where, detail)
@@ -612,9 +898,12 @@ object ModelCorrectness:
           case Atom.Exc(c, _, _) if isSubtype(c, ErrorType) => ()
           // raised by the JVM or by the model of a nested call in the JDK's bytecode: they depend on invariants of
           // the JDK's objects (e.g., an index within the array of an ArrayList) that the deep analysis does not know
+          // any string (e.g., the contents of a builder that a library method without model made unknown)
+          case Atom.Str(None) => inconclusive(where, s"the deep analysis gives an unknown string, the model $shown")
+          case Atom.Str(Some(p)) if p.isTop => inconclusive(where, s"the deep analysis gives an unknown string, the model $shown")
           case Atom.Str(_) if m.exists { case Atom.Str(_) => true; case _ => false } =>
             inconclusive(where, s"the deep analysis gives $d, the model $shown")
-          case Atom.Exc(c, ExcOrigin.Jvm | ExcOrigin.Model, _) =>
+          case Atom.Exc(c, ExcOrigin.Jvm | ExcOrigin.Model | ExcOrigin.Undecided | ExcOrigin.Infeasible, _) =>
             inconclusive(where, s"the deep analysis gives $d, the model $shown")
           case _ => violation(where, s"the deep analysis gives $d, the model $shown")
 
@@ -626,7 +915,8 @@ object ModelCorrectness:
       if !m.unknown then
         if d.unknown then inconclusive(where, s"the value is unknown to the deep analysis, the model gives $m")
         if d.maybeNull && !m.maybeNull then
-          if d.default then inconclusive(where, s"the deep analysis gives null, maybe the default value of a field or array element of the JDK ($d), the model $m")
+          if unmodeled.nonEmpty then inconclusive(where, s"the deep analysis gives null, maybe the result of a library method without model (${unmodeled.take(3).mkString(", ")}${if unmodeled.size > 3 then ", ..." else ""}), the model $m")
+          else if d.default || d.unknown then inconclusive(where, s"the deep analysis gives null, maybe the default value of a field or array element of the JDK or an unknown value ($d), the model $m")
           else violation(where, s"the deep analysis gives null ($d), the model $m")
         atomsLeq(where, d.atoms, m.atoms, m.unknown, m.toString)
 
@@ -642,11 +932,11 @@ object ModelCorrectness:
   // the comparison of one outcome (returning or throwing): the arguments and the value, in the garbage-collected heaps
   final case class Outcome(args: Seq[Value], value: Value, heap: Heap)
 
-  def compareOutcome(project: Project[URL], c: Comparison, label: String, d: Seq[Outcome], m: Seq[Outcome]): Unit =
+  def compareOutcome(project: Project[URL], c: Comparison, label: String, d: Seq[Outcome], m: Seq[Outcome], dRecord: ProbeRecord): Unit =
     def collected(os: Seq[Outcome]) = os.map(o => o.copy(heap = AbstractGC.collect(o.heap, o.args :+ o.value)))
     val dc = collected(d)
     val mc = collected(m)
-    val dObservers = dc.map(o => Observer(o.heap, project))
+    val dObservers = dc.map(o => Observer(o.heap, project, dRecord))
     val mObservers = mc.map(o => Observer(o.heap, project))
     // the arguments: the receiver and the parameters of the JDK method
     val arity = d.map(_.args.size).max
@@ -677,29 +967,29 @@ object ModelCorrectness:
 
   // compares the records of the probe of the deep analysis (d) and of the analysis with the models (m)
   def compare(project: Project[URL], d: ProbeRecord, m: ProbeRecord): Result =
-    val c = Comparison(project)
+    val c = Comparison(project, d.unmodeled)
     // the inputs: the arguments in the heap before the call must be related, otherwise the comparison of the
     // outcomes says nothing about the model of the probe (the models of the calls before it differ)
-    val inputs = Comparison(project)
+    val inputs = Comparison(project, d.unmodeled)
     if d.before.nonEmpty && m.before.nonEmpty then
       compareOutcome(project, inputs, "before the call", d.before.toSeq.map((a, h) => Outcome(a, Value.Void, h)),
-        m.before.toSeq.map((a, h) => Outcome(a, Value.Void, h)))
+        m.before.toSeq.map((a, h) => Outcome(a, Value.Void, h)), d)
     // the outcomes
     if d.returns.nonEmpty then
       if m.returns.isEmpty then c.findings += Finding(Verdict.Violation, "returns", "the deep analysis returns, the model never returns")
-      else compareOutcome(project, c, "returns", d.returns.toSeq.map(Outcome.apply), m.returns.toSeq.map(Outcome.apply))
+      else compareOutcome(project, c, "returns", d.returns.toSeq.map(Outcome.apply), m.returns.toSeq.map(Outcome.apply), d)
     if d.throws.nonEmpty then
       if m.throws.isEmpty then
         // only the exceptions are compared (there is no heap of the model to compare with)
-        val dObs = d.throws.map((a, e, h) => Observer(h, project).obs(e)).foldLeft(Obs.empty)(_ ++ _)
+        val dObs = d.throws.map((a, e, h) => Observer(h, project, d).obs(e)).foldLeft(Obs.empty)(_ ++ _)
         c.obsLeq("throws: exception (the model throws nothing)", dObs.copy(maybeNull = false), Obs.empty)
       else
         // the heap at the throw is the join of the heaps of all exceptions: if the deep analysis throws exceptions
         // that the model does not throw (inconclusively, e.g., of an array access within the JDK), the heaps of their
         // paths are not heaps of the model's exceptions, and their differences are inconclusive as well
-        val t = Comparison(project)
-        compareOutcome(project, t, "throws", d.throws.toSeq.map(Outcome.apply), m.throws.toSeq.map(Outcome.apply))
-        val dExc = d.throws.map((a, e, h) => Observer(h, project).obs(e)).foldLeft(Obs.empty)(_ ++ _)
+        val t = Comparison(project, d.unmodeled)
+        compareOutcome(project, t, "throws", d.throws.toSeq.map(Outcome.apply), m.throws.toSeq.map(Outcome.apply), d)
+        val dExc = d.throws.map((a, e, h) => Observer(h, project, d).obs(e)).foldLeft(Obs.empty)(_ ++ _)
         val mExc = m.throws.map((a, e, h) => Observer(h, project).obs(e)).foldLeft(Obs.empty)(_ ++ _)
         val excluded = !mExc.unknown && (dExc.unknown || dExc.atoms.exists:
           case Atom.Exc(cd, _, _) => !mExc.atoms.exists { case Atom.Exc(cm, _, _) => cd == cm; case _ => false }

@@ -750,11 +750,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       if readTracker != null && Opts.cacheAcrossRounds && sys.env.get("STURDY_REDUNDANCY").contains("1") then
         val t = fix.RedundancyTracker(
           {
-            case FixIn.Jump(_, mth) => mth.toJava
+            case FixIn.Jump(_, mth, _) => mth.toJava
             case d => d.toString
           },
           {
-            case FixIn.Jump(0, _) => true
+            case FixIn.Jump(0, _, _) => true
             case _ => false
           },
           // STURDY_REDUNDANCY_DEBUG=<n>: prints the first n computations that repeat an earlier one with a different result
@@ -814,13 +814,13 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
               iteration = combinator
               // with Opts.restartFrames, recursive calls of a method restart its active frame with the joined in-state
               if Opts.restartFrames then iteration.setRestartable:
-                case FixIn.Jump(0, _) => true
+                case FixIn.Jump(0, _, _) => true
                 // with Opts.restartLoopsInInvocation, also the loop heads (the other jump targets), but only the frames
                 // of the current invocation of their method (the frames above the innermost frame of its entry)
-                case FixIn.Jump(_, _) => Opts.restartLoopsInInvocation
+                case FixIn.Jump(_, _, _) => Opts.restartLoopsInInvocation
                 case _ => false
               if Opts.restartFrames && Opts.restartLoopsInInvocation then iteration.setRestartOwner:
-                case FixIn.Jump(pc, mth) if pc != 0 => Some(FixIn.Jump(0, mth))
+                case FixIn.Jump(pc, mth, ctx) if pc != 0 => Some(FixIn.Jump(0, mth, ctx))
                 case _ => None
               combinator }
           )

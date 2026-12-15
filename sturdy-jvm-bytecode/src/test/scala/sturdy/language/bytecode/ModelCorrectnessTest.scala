@@ -5,6 +5,8 @@ import org.scalatest.funsuite.AnyFunSuite
 import sturdy.effect.SturdyThrowable
 import sturdy.language.bytecode.ModelCorrectness.*
 import sturdy.language.bytecode.RealPrograms.*
+import sturdy.language.bytecode.abstractions.Site
+import sturdy.language.bytecode.analyses.LibrarySummaries
 import sturdy.language.bytecode.generic.MethodModels
 
 // The correctness of the models of JDK methods against a deep analysis of their bytecode (see ModelCorrectness and
@@ -20,15 +22,25 @@ object ModelCorrectnessTargets:
       .filter(m => m.isPublic && m.isStatic && m.parameterTypes.isEmpty && m.body.isDefined)
       .sortBy(_.name)
 
-  // analyzes the target with the models (deep = false) or with the deep analysis
-  def analyze(target: Method, deep: Boolean): ProbeAnalysis =
-    val analysis = ProbeAnalysis(project, deep, probeSite(target))
+  // analyzes the target with the models (deep = false) or with the deep analysis, recording the probe (null: none)
+  // and the models that the analysis applies
+  def analyze(target: Method, deep: Boolean, probe: Site): ProbeAnalysis =
+    val analysis = ProbeAnalysis(project, deep, probe)
+    val modelListener = MethodModels.listener.get()
+    val summaryListener = LibrarySummaries.summaryListener.get()
+    MethodModels.listener.set(Some(k => analysis.fired(k)))
+    LibrarySummaries.summaryListener.set(Some(r => analysis.fired(summaryKey(r))))
     try analysis.invokeExternal(target) catch case _: SturdyThrowable => ()
+    finally
+      MethodModels.listener.set(modelListener)
+      LibrarySummaries.summaryListener.set(summaryListener)
     analysis
 
-  def check(target: Method): (Result, ProbeAnalysis, ProbeAnalysis) = withLargeStack:
-    val model = analyze(target, deep = false)
-    val deep = analyze(target, deep = true)
+  def check(target: Method): (Result, ProbeAnalysis, ProbeAnalysis) = check(target, probeSite(target))
+
+  def check(target: Method, probe: Site): (Result, ProbeAnalysis, ProbeAnalysis) = withLargeStack:
+    val model = analyze(target, deep = false, probe)
+    val deep = analyze(target, deep = true, probe)
     (compare(project, deep.record, model.record), deep, model)
 
   // A difference of the deep analysis that a review found to come from its imprecision, not from the model.
@@ -37,40 +49,12 @@ object ModelCorrectnessTargets:
 
   // The reviewed differences per target. A test fails if a violation has no justification, and also if a
   // justification justifies no violation (the deep analysis or the model changed, and the list must be reviewed).
+  // The exceptions of the JDK on infeasible paths are listed in ModelCorrectness.infeasibleThrows.
   val justified: Map[String, Seq[Justified]] = Map(
-    "arrayDequePush" -> Seq(
-      Justified("IllegalStateException(explicit at ArrayDeque.newCapacity",
-        "ArrayDeque throws it when the capacity would overflow an int (a deque of about Integer.MAX_VALUE elements), " +
-        "which the memory of the JVM excludes (like the OutOfMemoryError that the analysis ignores); the deep analysis " +
-        "abstracts the capacity by a unit value")),
-    "collectionsSort" -> Seq(
-      Justified("ConcurrentModificationException(explicit at ArrayList.sort",
-        "ArrayList.sort throws it when the modCount changed during the sort, i.e., when compareTo modifies the list, " +
-        "which Item.compareTo does not; the deep analysis abstracts the modCount by a unit value")),
-    "hashMapPutAll" -> Seq(
-      Justified("ConcurrentModificationException(explicit at HashMap$HashIterator.nextNode",
-        "the iterator over the argument checks its modCount, which putAll does not change (the maps differ); the deep " +
-        "analysis abstracts the modCount by a unit value"),
-      Justified("NoSuchElementException(explicit at HashMap$HashIterator.nextNode",
-        "putAll calls next only after hasNext, which the deep analysis abstracts by a unit boolean")),
-    "hashMapPutIfAbsent" -> Seq(
-      Justified("result: the deep analysis gives ModelCorrectnessTargets$Item@hashMapPutIfAbsent:38",
-        "putIfAbsent returns the previous value of the key, not its argument; the deep analysis reads the value that " +
-        "the call itself stored into the node of the key (weak updates, the loop over the bin joins the states)")),
     "linkedHashMapPut" -> Seq(
       Justified("result: the deep analysis gives ModelCorrectnessTargets$Item@linkedHashMapPut:38",
         "put returns the previous value of the key, not its argument; the deep analysis reads the value that the call " +
         "itself stored into the node of the key (weak updates, the loop over the bin joins the states)")),
-    "optionalGet" -> Seq(
-      Justified("NoSuchElementException(explicit at Optional.get",
-        "the Optional of Optional.of(item) holds item, which is not null, so get does not throw; the deep analysis " +
-        "initializes the field value with the default null, which the weak update of the constructor keeps")),
-    "stackPop" -> Seq(
-      Justified("ArrayIndexOutOfBoundsException(explicit at Vector.elementAt",
-        "Stack.pop calls peek, which throws EmptyStackException if the size is 0, before elementAt and removeElementAt " +
-        "check the index size() - 1 against the size; the deep analysis abstracts the sizes by unit values"),
-      Justified("ArrayIndexOutOfBoundsException(explicit at Vector.removeElementAt",
-        "as for elementAt: the index size() - 1 of a non-empty stack is within its bounds")),
     "treeMapGet" -> Seq(
       Justified("the deep analysis calls ModelCorrectnessTargets$Item.compareTo",
         "the TreeMap has a comparator (ByValue), so TreeMap.get never calls compareTo; the deep analysis reads the " +

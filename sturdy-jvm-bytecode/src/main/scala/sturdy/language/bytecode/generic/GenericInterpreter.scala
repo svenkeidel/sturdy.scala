@@ -52,7 +52,9 @@ type ThrowClass = Site => ClassType => Nothing
 
 enum FixIn:
   case Eval(inst: Instruction, mth: Method, pc: Int)
-  case Jump(pc: Int, mth: Method)
+  // context: distinguishes the analyses of the same code (the abstract interpreters of the tests set it, see
+  // GenericInterpreter.fixContext); null for the interpreters
+  case Jump(pc: Int, mth: Method, context: Any = null)
   // not evaluated, only identifies the effects whose state is stored in exceptions
   case Exception
 
@@ -1028,7 +1030,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     case FixIn.Eval(inst, mth, pc) =>
       eval(inst, mth, pc)
       FixOut.Eval()
-    case FixIn.Jump(pc, mth) =>
+    case FixIn.Jump(pc, mth, _) =>
       enterMethod_open(pc, mth)
       FixOut.Jump()
     case FixIn.Exception =>
@@ -1038,9 +1040,14 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
 
   // wraps run_open in fixed
   def enterMethod(pc: Int, mth: Method)(using fixed: Fixed): Unit =
-    fixed(FixIn.Jump(pc, mth)) match
+    fixed(FixIn.Jump(pc, mth, fixContext)) match
       case FixOut.Jump() => ()
       case out => throw new MatchError(out)
+
+  // the context of the fixpoint nodes of the code that runs (FixIn.Jump): the fixpoint analyzes the code in each
+  // context separately, e.g., the deep analysis of the correctness tests of the models analyzes the JDK's methods
+  // separately for each call site of the program (ModelCorrectnessTest)
+  protected def fixContext: Any = null
 
   def enterMethod_open(pc: Int, mth: Method)(using Fixed): Unit =
     except.tryCatch {

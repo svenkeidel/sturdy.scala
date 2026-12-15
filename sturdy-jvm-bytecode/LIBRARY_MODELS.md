@@ -11,7 +11,7 @@ The models are tested by [`JDKModelsTest`](src/test/scala/sturdy/language/byteco
 [`LibrarySummariesTest`](src/test/scala/sturdy/language/bytecode/LibrarySummariesTest.md) and
 [`ReflectionAnalysisTest`](src/test/scala/sturdy/language/bytecode/ReflectionAnalysisTest.md);
 [`ModelCorrectnessTest`](src/test/scala/sturdy/language/bytecode/ModelCorrectnessTest.md) compares the models of JDK
-methods with a deep analysis of their bytecode;
+methods with a deep analysis of their bytecode (`ModelCorrectnessCoverageTest` for every model and summary);
 [`ModelCoverageTest`](src/test/scala/sturdy/language/bytecode/ModelCoverageTest.md) checks that every model and summary
 is applied by a test.
 
@@ -159,7 +159,9 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
   `UnsupportedOperationException` for writes through views or to immutable collections, ...). The methods that take
   functions of the program (`forEach`, `forEachRemaining`, `removeIf`, `replaceAll`, `sort`, `computeIfAbsent`,
   `compute`, `merge`, ...) call them on the contents. The models call the program's `hashCode` and `equals` of keys of
-  hash-based collections, `compareTo` or the comparator of sorted collections and priority queues, `equals` for
+  hash-based collections (and `compareTo` of `Comparable` keys of `HashMap`, `HashSet` and `ConcurrentHashMap`, whose
+  bins of colliding keys are trees, and of `Set.copyOf`, which copies into a `HashSet`), `compareTo` or the comparator
+  of sorted collections and priority queues (and of their views with the bounds of the view), `equals` for
   `contains`/`indexOf`/`remove`, and `toString`, `equals` and `hashCode` of the contents (each nested container is
   visited once per call). Immutable factories (`List.of`, `Set.of`, `Map.of`, `Map.entry`, `copyOf`), `EnumMap`,
   `EnumSet` and Guava's `Lists`/`Sets`/`Maps` factories allocate collections of the model. Callbacks may not happen
@@ -187,8 +189,8 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
     in the array (`ArrayIndexOutOfBoundsException` if it is too short); `Properties.getProperty` returns the values
     that are strings (or the default value), `setProperty` puts the key and value.
 * **Other containers**: `Object.clone` (a shallow copy at the call site); `ThreadLocal` (the value at a synthetic
-  field; `get` also returns the initial value, which the program may override); `Reference` (the referent at a
-  synthetic field; `get` may also return `null`); `AtomicReference` (the value at a synthetic field; `get`, `set`,
+  field; `get` also returns the initial value, which the program may override); `Reference` (the referent and the queue at
+  synthetic fields; `get` may also return `null`); `AtomicReference` (the value at a synthetic field; `get`, `set`,
   `getAndSet`, `compareAndSet`, `compareAndExchange` and their variants of the memory order; `updateAndGet`,
   `accumulateAndGet`, ... call the function of the program once; a value stored in an unknown `AtomicReference`
   becomes unknown); `System.arraycopy` and `Arrays.fill` (write only compatible elements;
@@ -244,6 +246,25 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
 * **Proxies**: `Proxy.newProxyInstance` and `getProxyClass` give views that call the invocation handler at the calls
   of their methods.
 * **File system**: the analysis does not know the file system; the natives return unknown values and may throw.
+
+### Assumptions of the models
+
+The models describe the JDK's methods under assumptions that hold for the programs the analysis targets. The
+exceptions that the JDK throws only when an assumption is broken are not part of the models
+(`ModelCorrectness.infeasibleThrows` lists the JDK methods that throw them, and `ModelCorrectnessTest` checks that the
+models describe everything else):
+
+* **No concurrent modification.** No other thread, and no callback of the program (`equals`, `hashCode`,
+  `compareTo`, a comparator, `toString`), modifies a collection or map while the JDK iterates over it: the JDK's
+  fail-fast `ConcurrentModificationException` of its iterators, `sort`, `equals` and `hashCode`, and the
+  `IllegalStateException("Recursive update")` of `ConcurrentHashMap` (from other threads), are not modeled. The
+  exception is modeled where a function of the program that the method calls is expected to be able to modify the
+  map: `computeIfAbsent`, `computeIfPresent`, `compute` and `merge` throw `ConcurrentModificationException`, and
+  `IllegalStateException` for a `ConcurrentHashMap`.
+* **Bounded sizes.** Collections have fewer than `Integer.MAX_VALUE` elements (`ArrayDeque`'s "Sorry, deque too big").
+* **An initialized VM.** The program runs after the VM's initialization: the system class loader exists, the working
+  directory is absolute, the default charset has a legal name, and the threads that the JDK creates are platform
+  threads.
 
 ### Reflection
 

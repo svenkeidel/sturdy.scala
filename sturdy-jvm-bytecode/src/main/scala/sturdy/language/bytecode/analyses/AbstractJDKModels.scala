@@ -165,6 +165,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private val NoSuchElementException = ClassType("java/util/NoSuchElementException")
   private val ConcurrentModificationException = ClassType("java/util/ConcurrentModificationException")
+  private val ConcurrentHashMapType = ClassType("java/util/concurrent/ConcurrentHashMap")
   private val EmptyStackException = ClassType("java/util/EmptyStackException")
   private val IndexOutOfBoundsException = ClassType("java/lang/IndexOutOfBoundsException")
   private val UnsupportedOperationException = ClassType("java/lang/UnsupportedOperationException")
@@ -179,6 +180,11 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // the object whose contents a view gives access to
   private val Backing = FieldIdent(ClassType.Object, "$backing", ClassType.Object)
+
+  // the bounds of the views of a sorted collection or map (subSet, headMap, ...) in the collection or map: the JDK's
+  // views keep their bounds and compare the keys of their operations with them (e.g., TreeMap.NavigableSubMap.tooHigh),
+  // so compareKey compares the keys of the collection with them as well (found by ModelCorrectnessTest)
+  private val Bounds = FieldIdent(ClassType.Object, "$bounds", ClassType.Object)
 
   private def sites(o: AbstractObject): Set[Site] = o.oid.addrs.collect { case Addr.Object(s) => s }
 
@@ -1054,13 +1060,18 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private val ReferenceType = ClassType("java/lang/ref/Reference")
   private val Referent = FieldIdent(ReferenceType, "$referent", ClassType.Object)
+  private val Queue = FieldIdent(ReferenceType, "$queue", ClassType.Object)
 
   private def setReferent(reference: Value, referent: Value): Option[Value] =
     reference.asRef.objects.foreach(o => store.write(fieldAddr(o, Referent), referent))
     Some(void)
 
   override def referenceInit(reference: Value, referent: Value)(using site: Site, fixed: Fixed): Option[Value] = setReferent(reference, referent)
-  override def referenceInit(reference: Value, referent: Value, queue: Value)(using site: Site, fixed: Fixed): Option[Value] = setReferent(reference, referent)
+  // the queue is kept (it is reachable from the reference, ModelCorrectnessTest); the methods of ReferenceQueue have no
+  // models, their results are unknown
+  override def referenceInit(reference: Value, referent: Value, queue: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    reference.asRef.objects.foreach(o => store.write(fieldAddr(o, Queue), queue))
+    setReferent(reference, referent)
   // phantom references always return null
   override def referenceGet(reference: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(alternatives(reference.asRef.objects.toSeq.filterNot(o => isSubtype(o.cls.thisType, ClassType("java/lang/ref/PhantomReference")))
@@ -1076,6 +1087,11 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private def isSorted(o: AbstractObject): Boolean =
     isSubtype(o.cls.thisType, SortedMapType) || isSubtype(o.cls.thisType, SortedSetType) || isSubtype(o.cls.thisType, PriorityQueueType)
 
+  private val TreeifyingTypes = Seq(ClassType("java/util/HashMap"), ClassType("java/util/HashSet"),
+    ClassType("java/util/concurrent/ConcurrentHashMap"))
+
+  private def isTreeified(o: AbstractObject): Boolean = TreeifyingTypes.exists(t => isSubtype(o.cls.thisType, t))
+
   private def isHashed(o: AbstractObject): Boolean =
     !isSorted(o) && (isSubtype(o.cls.thisType, MapType) || isSubtype(o.cls.thisType, SetType) || isSubtype(o.cls.thisType, DictionaryType))
 
@@ -1086,13 +1102,26 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     val self = Value.ReferenceValue(objectRef(container))
     // the key is also compared with itself (TreeMap.put compares the first key with itself)
     val others = read(self, Slot.Elements).fold(key)(e => joinAll(Seq(() => e, () => key)))
-    if isSorted(container) then compare(read(self, Slot.Comparator), key, others)
+    if isSorted(container) then
+      val bounds = store.read(fieldAddr(container, Bounds)).toOption
+      compare(read(self, Slot.Comparator), key, bounds.fold(others)(b => joinAll(Seq(() => others, () => b))))
     else
       if isHashed(container) then callBack(key, ClassType.Object, "hashCode", "()I", Seq())
       // the library compares in either direction (HashMap: key.equals(k), AbstractCollection.contains: o.equals(e))
       alternatives(Seq(
         () => { callBack(key, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(others)); void },
         () => { callBack(others, ClassType.Object, "equals", "(Ljava/lang/Object;)Z", Seq(key)); void }))
+      // HashMap (and HashSet, LinkedHashMap, ...) and ConcurrentHashMap turn a bin of many colliding keys into a tree,
+      // which orders the keys that are Comparable by compareTo (HashMap.compareComparables: key.compareTo(k));
+      // found by ModelCorrectnessTest
+      if isTreeified(container) then treeBinCompare(key, others)
+
+  // the comparison of a key with the keys of a bin of a HashMap or ConcurrentHashMap that is a tree: compareTo of the
+  // key if it is Comparable (HashMap.compareComparables)
+  private def treeBinCompare(key: Value, others: Value)(using site: Site, fixed: Fixed): Unit =
+    val comparable = key.asRef.objects.filter(o => isProgramObject(o) && isSubtype(o.cls.thisType, ComparableType))
+    if comparable.nonEmpty then maybe(callBack(Value.ReferenceValue(AbstractReference(comparable, Set(), false, false)),
+      ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(others), InvokeType.Interface))
 
   // a comparison of the values a and b by the library, in either direction: with the comparator if it is not null,
   // otherwise (no comparator, or a comparator that may be null) with compareTo. The alternatives are separate
@@ -1460,6 +1489,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private def subSet(c: Value, bounds: Value*)(using Site, Fixed): Option[Value] = container(c): o =>
     bounds.foreach(compareKey(o, _))
+    bounds.foreach(b => joinField(fieldAddr(o, Bounds), b))
     mayThrow(view(ViewKind.Elements, selfOf(o), SortedSetType), IllegalArgumentException, ClassType.NullPointerException, ClassType.ClassCastException)
 
   private def cloned(c: Value)(using Site): Option[Value] = onContainer(c)(o => Option.when(!isView(o))(cloneObject(o)))
@@ -1665,6 +1695,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private def subMap(map: Value, bounds: Value*)(using Site, Fixed): Option[Value] = container(map): o =>
     bounds.foreach(compareKey(o, _))
+    bounds.foreach(b => joinField(fieldAddr(o, Bounds), b))
     mayThrow(view(ViewKind.Map, selfOf(o), SortedMapType), IllegalArgumentException, ClassType.NullPointerException, ClassType.ClassCastException)
 
   override def mapPut(map: Value, key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] = put(map, key, value)
@@ -1951,6 +1982,12 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       write(self, Slot.Elements, key)
       write(self, Slot.Values, Value.ReferenceValue(r.copy(maybeNull = false)))
 
+  // the exceptions of the library if the function modifies the map: ConcurrentModificationException, and
+  // IllegalStateException("Recursive update") of a ConcurrentHashMap (found by ModelCorrectnessTest)
+  private def modifiedByFunction(o: AbstractObject): Seq[ClassType] =
+    if isSubtype(o.cls.thisType, ConcurrentHashMapType) then Seq(ConcurrentModificationException, IllegalStateException)
+    else Seq(ConcurrentModificationException)
+
   // the result of the function on the key, which becomes the value of the key if it is not null; or the present value
   override def mapComputeIfAbsent(map: Value, key: Value, mappingFunction: Value)(using site: Site, fixed: Fixed): Option[Value] =
     onKey(map, key): (o, self) =>
@@ -1958,7 +1995,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         val computed = () =>
           val v = apply(f, FunctionType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", Seq(key))
           storeEntry(self, key, v)
-          mayThrow(v, ConcurrentModificationException)
+          mayThrow(v, modifiedByFunction(o)*)
         alternatives(read(self, Slot.Values).map(v => () => v).toSeq :+ computed)
 
   // null if the key is absent, otherwise the result of the function on the key and its value (its new value)
@@ -1969,7 +2006,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
           () =>
             val v = apply(f, BiFunctionType, "apply", ObjObj, Seq(key, old))
             storeEntry(self, key, v)
-            mayThrow(v, ConcurrentModificationException)
+            mayThrow(v, modifiedByFunction(o)*)
         alternatives(remapped.toSeq :+ (() => nullValue))
 
   // the result of the function on the key and its value (null if absent), which becomes the new value
@@ -1978,7 +2015,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       nonNull(remappingFunction): f =>
         val v = apply(f, BiFunctionType, "apply", ObjObj, Seq(key, elementOrNull(self, Slot.Values)))
         storeEntry(self, key, v)
-        mayThrow(v, ConcurrentModificationException)
+        mayThrow(v, modifiedByFunction(o)*)
 
   // the value if the key is absent, otherwise the result of the function on the present and the given value
   override def mapMerge(map: Value, key: Value, value: Value, remappingFunction: Value)(using site: Site, fixed: Fixed): Option[Value] =
@@ -1988,7 +2025,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
           () =>
             val m = apply(f, BiFunctionType, "apply", ObjObj, Seq(old, v))
             storeEntry(self, key, m)
-            mayThrow(m, ConcurrentModificationException)
+            mayThrow(m, modifiedByFunction(o)*)
         storeEntry(self, key, v)
         alternatives((() => v) +: merged.toSeq))
 
@@ -2163,7 +2200,10 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def listOfArray(elements: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(immutableFrom(ListType, elements, hashed = false))
   override def setOfArray(elements: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(immutableFrom(SetType, elements, hashed = true))
   override def listCopyOf(c: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(immutableFrom(ListType, c, hashed = false))
-  override def setCopyOf(c: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(immutableFrom(SetType, c, hashed = true))
+  // Set.copyOf copies a collection that is not an immutable set into a HashSet first (see compareKey)
+  override def setCopyOf(c: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    read(c, Slot.Elements).foreach(e => treeBinCompare(e, e))
+    Some(immutableFrom(SetType, c, hashed = true))
   override def mapCopyOf(map: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(immutableFrom(MapType, map, hashed = true, m => read(m, Slot.Values)))
   // the entries of the array: their keys and values
