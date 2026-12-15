@@ -21,6 +21,7 @@ described next to the tests:
 | [`ReflectionAnalysisTest`](src/test/scala/sturdy/language/bytecode/ReflectionAnalysisTest.md) | soundness of the reflection models of the analysis |
 | [`InstructionSoundnessTest`](src/test/scala/sturdy/language/bytecode/InstructionSoundnessTest.md) | property-based soundness of the analysis for every instruction |
 | [`JDKModelsTest`](src/test/scala/sturdy/language/bytecode/JDKModelsTest.md) | soundness of the models of JDK methods, instruction by instruction |
+| [`ModelCorrectnessTest`](src/test/scala/sturdy/language/bytecode/ModelCorrectnessTest.md) | the models of JDK methods describe the deep analysis of their bytecode (garbage-collected heaps, results, exceptions, callbacks) |
 | [`ModelCoverageTest`](src/test/scala/sturdy/language/bytecode/ModelCoverageTest.md) | every model and summary of a library method is applied by a test |
 | [OpenJDK tests](src/test/scala/sturdy/language/bytecode/OpenJdkTests.md) | both interpreters on OpenJDK's regression tests (JDK 21 and 25) |
 | [NJR-1 tests](src/test/scala/sturdy/language/bytecode/NjrSoundnessTest.md) | soundness of the analysis on 293 programs from GitHub, instruction by instruction |

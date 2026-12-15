@@ -421,6 +421,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
     // whether the index is within the bounds of the array: Some(true/false) if known, None otherwise
     private def inBounds(a: AbstractArray, idx: I32): Option[Boolean] = (a.length, idx) match
+      // an array of length 0 has no elements (e.g., the shared empty arrays of the JDK's collections): every index is
+      // out of bounds, also an unknown one
+      case _ if a.knownLength.contains(0) => Some(false)
       case (_, IntConst(i)) if a.knownLength.isDefined => Some(0 <= i && i < a.knownLength.get)
       case (_, IntConst(i)) if i < 0 => Some(false)
       case _ => None
@@ -978,7 +981,13 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // models (iterators, key sets, entries, ...) are plain objects that refer to the object whose contents they give
     // access to (AbstractJDKModels).
     private val containerKinds = scala.collection.mutable.HashMap[ClassType, Option[ContainerKind]]()
+    // whether the collections and maps of the JDK are AbstractCollections and AbstractMaps. An analysis that analyzes
+    // the bytecode of the JDK's collection classes instead of their models (the deep analysis of the correctness
+    // tests of the models, ModelCorrectnessTest) turns this off: the collections are plain objects with the fields
+    // of their classes, which the bytecode reads and writes.
+    protected def summarizesContainers: Boolean = true
     private def containerKind(oid: AddrSet, cls: ClassFile): Option[ContainerKind] =
+      if !summarizesContainers then return None
       val sites = oid.addrs.collect { case Addr.Object(s) => s }
       val owned = sites.nonEmpty && sites.forall { case Site.LibraryView(abstractions.ViewKind.Owned, _) => true; case _ => false }
       val view = sites.exists { case Site.LibraryView(_, _) => true; case _ => false }

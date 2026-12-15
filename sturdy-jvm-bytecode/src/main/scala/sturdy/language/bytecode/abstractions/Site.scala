@@ -16,6 +16,11 @@ enum Site:
   // abstract interpreters: the content of a string builder allocated at the builder site, as seen through the
   // reference that the append at the call site returned (see analyses.AbstractJDKModels)
   case BuilderVersion(builder: Site, call: Site)
+  // abstract interpreters: an allocation in library code, distinguished by the call site in the program that entered
+  // the library (the deep analysis of the correctness tests of the models, ModelCorrectnessTest, which analyzes the
+  // bytecode of the JDK: without the context, the internal objects of all collections of a class, e.g., the arrays
+  // of all ArrayLists, would be one abstract object)
+  case InContext(allocation: Site, context: Site)
   // abstract interpreters: the unique java.lang.Class object of a type
   case ClassObject(t: Type)
   // abstract interpreters: the java.lang.reflect objects (Method, Constructor, Field) that reflect a class member

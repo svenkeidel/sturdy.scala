@@ -10,6 +10,8 @@ assumptions](JAVA_ANALYSIS.md#soundness-assumptions)).
 The models are tested by [`JDKModelsTest`](src/test/scala/sturdy/language/bytecode/JDKModelsTest.md),
 [`LibrarySummariesTest`](src/test/scala/sturdy/language/bytecode/LibrarySummariesTest.md) and
 [`ReflectionAnalysisTest`](src/test/scala/sturdy/language/bytecode/ReflectionAnalysisTest.md);
+[`ModelCorrectnessTest`](src/test/scala/sturdy/language/bytecode/ModelCorrectnessTest.md) compares the models of JDK
+methods with a deep analysis of their bytecode;
 [`ModelCoverageTest`](src/test/scala/sturdy/language/bytecode/ModelCoverageTest.md) checks that every model and summary
 is applied by a test.
 

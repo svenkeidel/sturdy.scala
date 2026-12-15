@@ -1421,6 +1421,15 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private def get(c: Value, exceptions: AbstractObject => Seq[ClassType])(using Site): Option[Value] =
     container(c)(o => element(selfOf(o), Slot.Elements, exceptions(o)*))
 
+  // PriorityQueue.poll and remove() restore the heap after removing its head (siftDown): they compare the remaining
+  // elements among each other (found by the correctness test of the models, ModelCorrectnessTest)
+  private def restoreHeap(queue: Value)(using Site, Fixed): Unit = queue match
+    case Value.ReferenceValue(r) =>
+      r.objects.filter(o => !isView(o) && isSubtype(o.cls.thisType, PriorityQueueType)).foreach: o =>
+        val self = selfOf(o)
+        read(self, Slot.Elements).foreach(e => compare(read(self, Slot.Comparator), e, e))
+    case _ => ()
+
   private def getOrNull(c: Value)(using Site): Option[Value] = container(c)(o => elementOrNull(selfOf(o), Slot.Elements))
 
   private def indexException(o: AbstractObject): ClassType =
@@ -1544,7 +1553,9 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def sequencedRemoveFirst(c: Value)(using site: Site, fixed: Fixed): Option[Value] = get(c, _ => Seq(NoSuchElementException))
   override def sequencedRemoveLast(c: Value)(using site: Site, fixed: Fixed): Option[Value] = get(c, _ => Seq(NoSuchElementException))
   override def queueElement(queue: Value)(using site: Site, fixed: Fixed): Option[Value] = get(queue, _ => Seq(NoSuchElementException))
-  override def queueRemove(queue: Value)(using site: Site, fixed: Fixed): Option[Value] = get(queue, _ => Seq(NoSuchElementException))
+  override def queueRemove(queue: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    restoreHeap(queue)
+    get(queue, _ => Seq(NoSuchElementException))
   override def vectorFirstElement(vector: Value)(using site: Site, fixed: Fixed): Option[Value] = get(vector, _ => Seq(NoSuchElementException))
   override def vectorLastElement(vector: Value)(using site: Site, fixed: Fixed): Option[Value] = get(vector, _ => Seq(NoSuchElementException))
   override def sortedSetFirst(set: Value)(using site: Site, fixed: Fixed): Option[Value] = get(set, _ => Seq(NoSuchElementException))
@@ -1553,7 +1564,9 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def stackPop(stack: Value)(using site: Site, fixed: Fixed): Option[Value] = get(stack, _ => Seq(EmptyStackException))
   override def stackPeek(stack: Value)(using site: Site, fixed: Fixed): Option[Value] = get(stack, _ => Seq(EmptyStackException))
   override def queuePeek(queue: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(queue)
-  override def queuePoll(queue: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(queue)
+  override def queuePoll(queue: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    restoreHeap(queue)
+    getOrNull(queue)
   override def collectionPollFirst(c: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(c)
   override def collectionPollLast(c: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(c)
   override def dequePeekFirst(deque: Value)(using site: Site, fixed: Fixed): Option[Value] = getOrNull(deque)
