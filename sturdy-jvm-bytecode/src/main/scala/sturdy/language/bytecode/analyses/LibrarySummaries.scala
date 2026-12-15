@@ -339,16 +339,6 @@ object LibrarySummaries:
           c.mayThrow(IOException)
           c.mayThrow(UnsupportedOperationException))
 
-      // Enum.valueOf(Class enumClass, String name): NullPointerException if enumClass is null
-      // (enumClass.enumConstantDirectory()) or if there is no constant of the name and the name is null,
-      // IllegalArgumentException if the class is not an enum class or has no constant of the name. Reading the
-      // constants calls the static method values() of the enum class, which only clones the array of the constants.
-      case ("java/lang/Enum", "valueOf", "java.lang.Class,java.lang.String") =>
-        Some(checks: c =>
-          c.check(a.isNull(0), NullPointerException)
-          c.check(a.isNull(1), NullPointerException)
-          c.mayThrow(IllegalArgumentException))
-
       // ClassLoader.resources(String name): NullPointerException if name is null. The stream calls getResources(name)
       // of the class loader (which the program may override) when it is consumed, and wraps an IOException in an
       // UncheckedIOException.

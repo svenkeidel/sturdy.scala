@@ -2994,6 +2994,62 @@ public class JDKModelTargets {
         return rejected + arg + (pool.isShutdown() ? 1000 : 0) + (cached.isShutdown() ? 10000 : 0);
     }
 
+    // ExecutorService.submit and Future.get: a pool without core threads and with a SynchronousQueue (as
+    // Executors.newCachedThreadPool) starts a worker for each task, which runs it and stops (the keep-alive time is 0)
+    public static int executorFutures() throws Exception {
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(0, 4, 0, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.SynchronousQueue<>());
+        java.util.concurrent.Future<Eq> made = pool.submit(() -> new Eq(5));
+        Eq given = new Eq(6);
+        java.util.concurrent.Future<Eq> ran = pool.submit(() -> {}, given);
+        java.util.concurrent.Future<?> plain = pool.submit(() -> {});
+        java.util.concurrent.Future<Eq> failing = pool.submit((java.util.concurrent.Callable<Eq>) () -> { throw new IllegalStateException(); });
+        int failed = 0;
+        try { failing.get(); } catch (java.util.concurrent.ExecutionException e) { failed = e.getCause() instanceof IllegalStateException ? 1000 : 1; }
+        int npe = 0;
+        try { pool.submit((Runnable) null); } catch (NullPointerException e) { npe = 10000; }
+        pool.shutdown();
+        return made.get().value() + (ran.get(1, java.util.concurrent.TimeUnit.SECONDS) == given ? 10 : 0) + (plain.get() == null ? 100 : 0) + failed + npe;
+    }
+
+    // ScheduledExecutorService.schedule: a pool without core threads starts a worker for the task
+    public static int scheduledFutures() throws Exception {
+        java.util.concurrent.ScheduledThreadPoolExecutor pool = new java.util.concurrent.ScheduledThreadPoolExecutor(0);
+        java.util.concurrent.ScheduledFuture<Eq> made = pool.schedule(() -> new Eq(5), 0, java.util.concurrent.TimeUnit.SECONDS);
+        int npe = 0;
+        try { pool.schedule(() -> {}, 0, null); } catch (NullPointerException e) { npe = 10; }
+        int value = made.get().value();
+        pool.shutdown();
+        return value + npe;
+    }
+
+    // Enum.valueOf: the constant of the name (Hue.valueOf calls it), an IllegalArgumentException for another name or a
+    // class that is no enum, a NullPointerException for a null name. The constants of TimeUnit, an enum of the library,
+    // are unknown to the analysis.
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static int enumValueOf() {
+        Hue h = Enum.valueOf(Hue.class, "GREEN");
+        int iae = 0;
+        try { Enum.valueOf(Hue.class, "PINK"); } catch (IllegalArgumentException e) { iae = 10; }
+        int npe = 0;
+        try { Enum.valueOf(Hue.class, null); } catch (NullPointerException e) { npe = 100; }
+        int notEnum = 0;
+        try { Enum.valueOf((Class) Plain.class, "RED"); } catch (IllegalArgumentException e) { notEnum = 1000; }
+        return h.ordinal() + iae + npe + notEnum + (Hue.valueOf("BLUE") == Hue.BLUE ? 10000 : 0) +
+            (Enum.valueOf(java.util.concurrent.TimeUnit.class, "SECONDS") == java.util.concurrent.TimeUnit.SECONDS ? 100000 : 0);
+    }
+
+    // the result of a task: Future.get returns it, also for an executor that the analysis does not know (the result of
+    // Executors.newCachedThreadPool)
+    public static Object futureResult() throws Exception {
+        return java.util.concurrent.Executors.newCachedThreadPool().submit(() -> new Eq(1)).get();
+    }
+
+    // Enum.valueOf of a name that is known returns the constant of the name
+    public static Object enumConstantOfName() {
+        return Enum.valueOf(Hue.class, "GREEN");
+    }
+
     public static int objectMonitors() throws InterruptedException {
         Object lock = new Object();
         int r = 0;

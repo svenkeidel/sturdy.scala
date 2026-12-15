@@ -255,7 +255,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => Seq(Source.Unknown)
       // the contents of a lambda (whose method calls its implementation) are unknown
       case Some(ViewKind.Lambda(_, _)) => Seq(Source.Unknown)
-      case Some(ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader) => Seq(Source.Unknown)
+      case Some(ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader | ViewKind.Future) => Seq(Source.Unknown)
 
   // the contents of a slot, None if the slot is empty
   private def read(v: Value, slot: Slot)(using site: Site): Option[Value] =
@@ -2150,6 +2150,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     val r = cls.asRef
     val perObject = r.objects.toSeq.map(o => classObjectType(o) match
       case Some(ct: ClassType) => project.classFile(ct) match
+        // the class of a constant with a body is no enum class (Class.isEnum: its superclass is not Enum)
+        case Some(cf) if cf.isEnumDeclaration && !cf.superclassType.contains(EnumType) => (Seq(), true)
         case Some(cf) if cf.isEnumDeclaration && !project.isLibraryType(ct) =>
           cf.findMethod("values", MethodDescriptor(s"()[L${ct.fqn};")) match
             case Some(m) =>
@@ -2367,6 +2369,93 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         void,
       () => void,
       () => interp.throwClass(site)(ClassType("java/lang/IllegalThreadStateException")))))
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.concurrent.ExecutorService and Future: submit and schedule run the task when it is submitted, as start
+  // runs a thread (see above): the analyzed program has a single thread, and the task runs to completion before the
+  // program continues. Or the task does not run at all: the executor queues it for a worker that never takes it (in
+  // the single-threaded concrete interpreter, a worker that waits for a task never stops waiting), or the program
+  // ends before it runs. Both throw a NullPointerException for a null task (and schedule for a null time unit), and
+  // a RejectedExecutionException if the executor does not accept the task (e.g., after shutdown).
+  //
+  // The future is a view at the call site (Site.LibraryView(Future)) of the class that the executor's method returns
+  // (FutureTask for a ThreadPoolExecutor, see LibraryAllocations), or of the interface Future or ScheduledFuture if
+  // the class is not known (e.g., for unknown executors). Its synthetic fields record how the task ended, as the
+  // fields outcome and callable of a FutureTask do: $result, the result of a task that completed (the result of call,
+  // or for a Runnable the given result, or null), $failure, the exception of a task that threw, and $task and $given,
+  // the task and the given result of a task that did not run. The library fields of the executor become unknown (it
+  // keeps the task in its queue, its workers, ...).
+  //
+  // get returns the result of a completed task, and throws an ExecutionException if the task threw. If the task did
+  // not run, get waits: it never returns normally (unless the task is cancelled), and throws an InterruptedException
+  // (the thread is interrupted while it waits), a CancellationException (the future is cancelled while it waits, or
+  // before), or with a timeout, a TimeoutException. The futures of other library methods (e.g., CompletableFuture)
+  // have no model.
+
+  private val FutureType = ClassType("java/util/concurrent/Future")
+  private val ScheduledFutureType = ClassType("java/util/concurrent/ScheduledFuture")
+  private val CallableType = ClassType("java/util/concurrent/Callable")
+  private val FutureResult = FieldIdent(FutureType, "$result", ClassType.Object)
+  private val FutureFailure = FieldIdent(FutureType, "$failure", ClassType.Object)
+  private val FutureTask = FieldIdent(FutureType, "$task", ClassType.Object)
+  private val FutureGiven = FieldIdent(FutureType, "$given", ClassType.Object)
+  private val RejectedExecutionException = ClassType("java/util/concurrent/RejectedExecutionException")
+  private val ExecutionException = ClassType("java/util/concurrent/ExecutionException")
+  private val CancellationException = ClassType("java/util/concurrent/CancellationException")
+  private val TimeoutException = ClassType("java/util/concurrent/TimeoutException")
+  private val InterruptedException = ClassType("java/lang/InterruptedException")
+
+  override def executorSubmit(executor: Value, task: Value, callable: Boolean, result: Option[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(task)(t => submitted(executor, t, callable, result.getOrElse(nullValue), FutureType)))
+
+  override def executorSchedule(executor: Value, task: Value, unit: Value, callable: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(task)(t => nonNull(unit)(_ => submitted(executor, t, callable, nullValue, ScheduledFutureType))))
+
+  private def submitted(executor: Value, task: Value, callable: Boolean, result: Value, cls: ClassType)(using site: Site, fixed: Fixed): Value =
+    writeLibraryFields(Seq(executor))
+    def run(): Value =
+      if callable then callResult(task, CallableType, "call", "()Ljava/lang/Object;", Seq(), InvokeType.Interface)
+      else
+        callResult(task, RunnableType, "run", "()V", Seq(), InvokeType.Interface)
+        result
+    alternatives(Seq(
+      () =>
+        val future = interp.createObject(viewClass(cls))(using Site.LibraryView(ViewKind.Future, site))
+        def write(field: FieldIdent, v: Value): Unit = future.asRef.objects.foreach(o => store.write(fieldAddr(o, field), v))
+        alternatives(Seq(
+          // the task runs
+          () =>
+            interp.catchThrown[Unit](write(FutureResult, run()))(exc => write(FutureFailure, exc))
+            future,
+          // the task does not run
+          () =>
+            write(FutureTask, task)
+            if !callable then write(FutureGiven, result)
+            future)),
+      () => throwClass(RejectedExecutionException)))
+
+  private def isModeledFuture(o: AbstractObject): Boolean = viewKind(o).contains(ViewKind.Future)
+
+  override def futureGet(future: Value, unit: Option[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val r = future.asRef
+    val modeled = r.objects.filter(isModeledFuture)
+    Option.when(modeled.nonEmpty):
+      // other futures: any result, any exception
+      val other = r.unknown || r.arrays.nonEmpty || modeled.size < r.objects.size
+      def stored(field: FieldIdent): Seq[Value] = modeled.toSeq.flatMap(o => store.read(fieldAddr(o, field)).toOption)
+      val results = stored(FutureResult)
+      val failed = other || stored(FutureFailure).nonEmpty
+      val waits = other || stored(FutureTask).nonEmpty
+      def get(): Value = alternatives(
+        results.map(v => () => v) ++
+        Option.when(other)(() => unknownValue) ++
+        Option.when(failed)(() => throwClass(ExecutionException)) ++
+        Option.when(waits)(() => throwClass(InterruptedException)) ++
+        Option.when(waits)(() => throwClass(CancellationException)) ++
+        Option.when(waits && unit.isDefined)(() => throwClass(TimeoutException)))
+      unit match
+        case Some(u) => nonNull(u)(_ => get())
+        case None => get()
 
   // -------------------------------------------------------------------------------------------------------------
   // strings: the computed strings are objects at Site.ComputedString, whose pattern describes their content. The
@@ -2904,6 +2993,33 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   override def enumName(e: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumNameOf(e))
   override def enumToString(e: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumNameOf(e))
   override def enumOrdinal(e: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(enumField(e, EnumOrdinal))
+
+  // Enum.valueOf(Class enumClass, String name): the constants of the enum (enumConstants: the elements of the array
+  // that values() returns, which initializes the enum) whose name may be the name. Class.enumConstantDirectory, which
+  // maps the names to the constants, throws a NullPointerException for a null class and an IllegalArgumentException
+  // for a class that is no enum (also for a null name); valueOf throws a NullPointerException for a null name and an
+  // IllegalArgumentException if no constant has the name. The constants of the enums of the library are unknown.
+  override def enumValueOf(enumClass: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(enumClass): c =>
+      val (constants, mayNotBeEnum) = enumConstants(c)
+      val refs = constants.map(_.asRef)
+      val unknown = refs.exists(r => r.unknown || r.arrays.nonEmpty)
+      val n = name.asRef
+      val names = knownStrings(Value.ReferenceValue(n.copy(maybeNull = false)))
+      def nameOf(o: AbstractObject): Option[Seq[String]] = knownStrings(enumNameOf(Value.ReferenceValue(objectRef(o))))
+      // the constants whose name may be the name, and whether one of them has the name
+      val matching = refs.flatMap(_.objects).distinct.filter(o => (names, nameOf(o)) match
+        case (Some(ns), Some(cs)) => cs.exists(ns.contains)
+        case _ => true)
+      val found = !unknown && c.asRef.objects.size == 1 && !c.asRef.unknown && (names match
+        case Some(Seq(wanted)) => matching.exists(o => nameOf(o).contains(Seq(wanted)))
+        case _ => false)
+      val nonNullName = !n.isDefinitelyNull
+      alternatives(
+        Option.when(nonNullName && (matching.nonEmpty || unknown))(() =>
+          Value.ReferenceValue(AbstractReference(matching, Set(), false, unknown))).toSeq ++
+        Option.when(n.mayBeNull)(() => npe) ++
+        Option.when(mayNotBeEnum || (nonNullName && !found))(() => throwClass(IllegalArgumentException))))
 
   // -------------------------------------------------------------------------------------------------------------
   // java.io.PrintStream: printing has no effect on the program, except that print(Object) and println(Object) call

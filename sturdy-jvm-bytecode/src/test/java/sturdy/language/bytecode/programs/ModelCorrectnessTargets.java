@@ -44,6 +44,21 @@ public class ModelCorrectnessTargets {
         @Override public boolean test(Item i) { return i.value == 1; }
     }
 
+    public static final class MakeTask implements java.util.concurrent.Callable<Item> {
+        @Override public Item call() { return new Item(1); }
+    }
+
+    public static final class Fail implements java.util.concurrent.Callable<Item> {
+        @Override public Item call() { throw new IllegalStateException(); }
+    }
+
+    public static final class Mark implements Runnable {
+        Item seen;
+        @Override public void run() { seen = new Item(1); }
+    }
+
+    public enum Level { LOW, HIGH }
+
     // -------------------------------------------------------------------------------------------------------------
     // ArrayList
 
@@ -394,5 +409,43 @@ public class ModelCorrectnessTargets {
     public static StringBuilder stringBuilderAppend() {
         StringBuilder sb = new StringBuilder();
         return sb.append(new Item(1));
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // executors and futures: a pool without core threads and with a SynchronousQueue (as Executors.newCachedThreadPool)
+    // starts a worker for each task
+
+    private static java.util.concurrent.ThreadPoolExecutor pool() {
+        return new java.util.concurrent.ThreadPoolExecutor(0, 4, 0, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.SynchronousQueue<>());
+    }
+
+    public static java.util.concurrent.Future<Item> executorSubmit() {
+        return pool().submit(new MakeTask());
+    }
+
+    public static java.util.concurrent.Future<Item> executorSubmitRunnable() {
+        return pool().submit(new Mark(), new Item(2));
+    }
+
+    public static Item futureGet() throws Exception {
+        java.util.concurrent.Future<Item> f = pool().submit(new MakeTask());
+        return f.get();
+    }
+
+    public static Item futureGetFailing() throws Exception {
+        java.util.concurrent.Future<Item> f = pool().submit(new Fail());
+        return f.get();
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // enums
+
+    public static Level enumValueOf() {
+        return Enum.valueOf(Level.class, "HIGH");
+    }
+
+    public static Level enumValueOfMissing() {
+        return Enum.valueOf(Level.class, "MIDDLE");
     }
 }

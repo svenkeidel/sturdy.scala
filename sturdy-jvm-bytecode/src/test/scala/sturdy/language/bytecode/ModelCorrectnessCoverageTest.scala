@@ -148,16 +148,16 @@ object ModelCorrectnessCoverage:
           "the deep analysis does not distinguish, so it hashes the values as keys"),
       Justified("callbacks: the deep analysis calls JDKModelTargets$Item.equals(Ljava/lang/Object;)Z",
         "MapN keeps the keys and values in one array: see hashCode")),
-    "summary LibrarySummaries.scala:523" -> Seq(Justified("NullPointerException(check at String.join:6)",
+    "summary LibrarySummaries.scala:513" -> Seq(Justified("NullPointerException(check at String.join:6)",
       "the argument is List.of(\"x\", \"y\", \"z\"): the deep analysis of List.of (ImmutableCollections.listFromTrustedArray) " +
         "does not decide the switch on the length of the array and returns ImmutableCollections.EMPTY_LIST on one path, " +
         "a static field of the JDK whose static initializer it does not run")),
-    "summary LibrarySummaries.scala:661" -> Seq(Justified("IllegalArgumentException(explicit at System.checkKey",
+    "summary LibrarySummaries.scala:651" -> Seq(Justified("IllegalArgumentException(explicit at System.checkKey",
       "File.toPath reads system properties with constant, non-empty keys: the deep analysis abstracts the strings")),
-    "summary LibrarySummaries.scala:556" -> Seq(Justified("IllegalArgumentException(explicit at System.checkKey",
+    "summary LibrarySummaries.scala:546" -> Seq(Justified("IllegalArgumentException(explicit at System.checkKey",
       "the key is a non-empty string constant: the summary decides the empty key by the string, the deep analysis " +
         "abstracts the strings")),
-    "summary LibrarySummaries.scala:558" -> Seq(Justified("IllegalArgumentException(explicit at System.checkKey",
+    "summary LibrarySummaries.scala:548" -> Seq(Justified("IllegalArgumentException(explicit at System.checkKey",
       "the key is a non-empty string constant: the summary decides the empty key by the string, the deep analysis " +
         "abstracts the strings")),
     "java/util/Map.<init>(Ljava/lang/Class;)V" -> Seq(Justified("contents of EnumMap@enumMaps:0: the deep analysis gives Class(",
@@ -172,7 +172,7 @@ object ModelCorrectnessCoverage:
     "summary LibrarySummaries.scala:325" -> Seq(Justified("returns: the deep analysis returns, the model never returns",
       "the string is a constant with an invalid escape sequence: the summary decides it, the deep analysis abstracts " +
         "the strings")),
-    "summary LibrarySummaries.scala:577" -> Seq(Justified("IllegalArgumentException(explicit at Thread.setDaemon",
+    "summary LibrarySummaries.scala:567" -> Seq(Justified("IllegalArgumentException(explicit at Thread.setDaemon",
       "setDaemon(false) throws only for a virtual thread: the thread is a platform thread (new Thread), which the deep " +
         "analysis does not know")),
     "java/util/Collection.element()Ljava/lang/Object;" -> Seq(Justified("returns: the deep analysis returns, the model never returns",
@@ -229,18 +229,18 @@ object ModelCorrectnessCoverage:
       "java/util/ServiceLoader.reload()V") ++
     because("formatting and printing with a PrintWriter or PrintStream runs the JDK's locale data and charset encoders: " +
         "the deep analysis does not finish within 30 s")(
-      "summary LibrarySummaries.scala:508",
-      "summary LibrarySummaries.scala:510",
-      "summary LibrarySummaries.scala:675",
-      "summary LibrarySummaries.scala:676",
-      "summary LibrarySummaries.scala:677",
-      "summary LibrarySummaries.scala:678",
-      "summary LibrarySummaries.scala:680",
-      "summary LibrarySummaries.scala:682",
+      "summary LibrarySummaries.scala:498",
+      "summary LibrarySummaries.scala:500",
+      "summary LibrarySummaries.scala:665",
+      "summary LibrarySummaries.scala:666",
+      "summary LibrarySummaries.scala:667",
+      "summary LibrarySummaries.scala:668",
+      "summary LibrarySummaries.scala:670",
+      "summary LibrarySummaries.scala:672",
       "java/io/PrintStream.println(Ljava/lang/String;)V") ++
     because("the regular expressions of the JDK compile the pattern with the Unicode properties of its character classes: " +
         "the deep analysis does not finish within 30 s")(
-      "summary LibrarySummaries.scala:526") ++
+      "summary LibrarySummaries.scala:516") ++
     because("Runtime.exec starts a process (ProcessBuilder, the streams of the process): the deep analysis does not finish " +
         "within 30 s")(
       "summary LibrarySummaries.scala:334") ++

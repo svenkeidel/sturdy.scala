@@ -91,6 +91,15 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def stackStreamFactoryCheckStackWalkModes()(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
+  // java.util.concurrent: ExecutorService.submit (callable: the task is a Callable, otherwise a Runnable, with the
+  // result of the future if given), ScheduledExecutorService.schedule (with the time unit of the delay) and Future.get
+  // (with the time unit of the timeout if given)
+
+  def executorSubmit(executor: V, task: V, callable: Boolean, result: Option[V])(using Site, Fixed): Option[V] = None
+  def executorSchedule(executor: V, task: V, unit: V, callable: Boolean)(using Site, Fixed): Option[V] = None
+  def futureGet(future: V, unit: Option[V])(using Site, Fixed): Option[V] = None
+
+  // -------------------------------------------------------------------------------------------------------------
   // java.lang.ThreadLocal
 
   def threadLocalInit(threadLocal: V)(using Site, Fixed): Option[V] = None
@@ -193,6 +202,8 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def enumName(e: V)(using Site, Fixed): Option[V] = None
   def enumToString(e: V)(using Site, Fixed): Option[V] = None
   def enumOrdinal(e: V)(using Site, Fixed): Option[V] = None
+  // Enum.valueOf(Class enumClass, String name): the constant of the enum class with the name
+  def enumValueOf(enumClass: V, name: V)(using Site, Fixed): Option[V] = None
 
   // StringBuilder and StringBuffer: the constructors, append of strings, objects and primitive values (t is the type
   // of the parameter), toString and length
@@ -867,6 +878,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/Enum.name()$Str")(a => enumName(a(0))),
     op(s"java/lang/Enum.toString()$Str")(a => enumToString(a(0))),
     op(s"java/lang/Enum.ordinal()I")(a => enumOrdinal(a(0))),
+    op(s"java/lang/Enum.valueOf(Ljava/lang/Class;$Str)Ljava/lang/Enum;")(a => enumValueOf(a(0), a(1))),
 
     op(s"java/io/PrintStream.print(Z)V")(a => printStreamPrintBoolean(a(0), a(1))),
     op(s"java/io/PrintStream.print(C)V")(a => printStreamPrintChar(a(0), a(1))),
@@ -1069,9 +1081,25 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   private case class Family(types: Seq[ClassType], ops: Map[(String, String), Op])
 
   private val SaxInput = "Lorg/xml/sax/InputSource;"
+  private val Future = "Ljava/util/concurrent/Future;"
+  private val ScheduledFuture = "Ljava/util/concurrent/ScheduledFuture;"
+  private val TimeUnit = "Ljava/util/concurrent/TimeUnit;"
   private val Doc = "Lorg/w3c/dom/Document;"
 
   private lazy val families: Seq[Family] = Seq(
+    // executors and their futures (the implementations of the JDK: ThreadPoolExecutor, ScheduledThreadPoolExecutor, the
+    // executors of Executors, ForkJoinPool, FutureTask, CompletableFuture, ...)
+    Family(Seq(ClassType("java/util/concurrent/ExecutorService")), Map(
+      op("submit", s"(Ljava/util/concurrent/Callable;)$Future")(a => executorSubmit(a(0), a(1), callable = true, None)),
+      op("submit", s"(Ljava/lang/Runnable;)$Future")(a => executorSubmit(a(0), a(1), callable = false, None)),
+      op("submit", s"(Ljava/lang/Runnable;$Obj)$Future")(a => executorSubmit(a(0), a(1), callable = false, Some(a(2)))))),
+    Family(Seq(ClassType("java/util/concurrent/ScheduledExecutorService")), Map(
+      op("schedule", s"(Ljava/util/concurrent/Callable;J$TimeUnit)$ScheduledFuture")(a => executorSchedule(a(0), a(1), a(3), callable = true)),
+      op("schedule", s"(Ljava/lang/Runnable;J$TimeUnit)$ScheduledFuture")(a => executorSchedule(a(0), a(1), a(3), callable = false)))),
+    Family(Seq(ClassType("java/util/concurrent/Future")), Map(
+      op("get", s"()$Obj")(a => futureGet(a(0), None)),
+      op("get", s"(J$TimeUnit)$Obj")(a => futureGet(a(0), Some(a(2)))))),
+
     Family(Seq(ClassType("java/lang/ref/Reference")), Map(
       op("<init>", s"($Obj)V")(a => referenceInit(a(0), a(1))),
       op("<init>", s"(${Obj}Ljava/lang/ref/ReferenceQueue;)V")(a => referenceInit(a(0), a(1), a(2))),

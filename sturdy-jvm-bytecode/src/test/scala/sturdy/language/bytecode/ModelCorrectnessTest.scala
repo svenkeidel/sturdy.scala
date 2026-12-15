@@ -59,6 +59,21 @@ object ModelCorrectnessTargets:
       Justified("the deep analysis calls ModelCorrectnessTargets$Item.compareTo",
         "the TreeMap has a comparator (ByValue), so TreeMap.get never calls compareTo; the deep analysis reads the " +
         "default null of the field comparator, as the heap updates are weak")),
+    // the deep analysis does not run the tasks of a ThreadPoolExecutor: it starts the worker thread with the model of
+    // Thread.start, which only calls run methods of the program, and the worker is an object of the JDK. The task stays
+    // NEW, and the deep analysis does not decide the state of the FutureTask that the loop of awaitDone reads.
+    "futureGet" -> Seq(
+      Justified("ExecutionException(explicit at FutureTask.report",
+        "MakeTask.call does not throw, so the future does not complete exceptionally; the deep analysis does not run " +
+        "the task and does not decide the state of the FutureTask")),
+    "futureGetFailing" -> Seq(
+      Justified("the deep analysis returns, the model never returns",
+        "Fail.call always throws, so get never returns normally; the deep analysis does not run the task, does not " +
+        "decide the state of the FutureTask, and returns the default null of its field outcome")),
+    "enumValueOfMissing" -> Seq(
+      Justified("the deep analysis returns, the model never returns",
+        "Level has no constant MIDDLE, so valueOf always throws an IllegalArgumentException; the deep analysis does not " +
+        "decide the lookup of the name in the map of Class.enumConstantDirectory")),
   )
 
 class ModelCorrectnessTest extends AnyFunSuite:

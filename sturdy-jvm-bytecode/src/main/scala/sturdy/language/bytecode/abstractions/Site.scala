@@ -119,6 +119,9 @@ enum ViewKind:
   case Entry
   // a collection with its own contents (e.g., Collections.singletonList)
   case Owned
+  // the future of a task that an executor runs (ExecutorService.submit, see analyses.AbstractJDKModels): an object of
+  // the class that the executor returns, or of the interface Future, whose synthetic fields record how the task ended
+  case Future
   // a proxy (java.lang.reflect.Proxy, see analyses.AbstractReflectionModel)
   case Proxy
   // the class of proxies that Proxy.getProxyClass returns (a Class), and its constructor (a Constructor), whose

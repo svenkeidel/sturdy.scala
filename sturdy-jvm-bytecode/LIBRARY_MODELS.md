@@ -122,7 +122,7 @@ preconditions on it are decided only when the arguments alone decide them.
 | `insert(int, ...)` (all overloads) | `StringIndexOutOfBoundsException` if the offset is not in `[0, length]`; the variants with ranges and arrays as for `append`; `insert(int, Object)` calls `toString()` first |
 | `indexOf`/`lastIndexOf(String[, int])` | `NullPointerException` if the string is null |
 | constructors `StringBuilder/StringBuffer(int / String / CharSequence)` | `NegativeArraySizeException` for a negative capacity, `NullPointerException` for null |
-| `Enum.valueOf`, `ClassLoader.resources`, `System.setSecurityManager` | the exceptions of the JDK; `resources` is a deferred callback that wraps `IOException`s |
+| `ClassLoader.resources`, `System.setSecurityManager` | the exceptions of the JDK; `resources` is a deferred callback that wraps `IOException`s |
 
 The methods of the JDK that the NJR-1 benchmarks call most often without a model (`commonSummary`, prompted by the
 report of unmodeled calls in [`NjrSoundnessTest`](src/test/scala/sturdy/language/bytecode/NjrSoundnessTest.md)) have
@@ -138,7 +138,7 @@ declare, and call back the methods of the program that the JDK calls:
 | `System`, `Runtime`, `Thread`, `Class`, `Enum` | the accessors and property methods; `sleep`, `join`, `setDaemon`, `setPriority`, `setName`; the accessors of `Class` without parameters; `Enum.compareTo` (`ClassCastException` for enums of different classes, also through the bridge `compareTo(Object)`) |
 | `Objects`, `Arrays` | `equals`, `hashCode`, `hash`, `toString`, `compare`, `checkIndex`; `Arrays.toString`, `equals`, `hashCode`, `sort` and `binarySearch` call the methods of the elements (`toString`, `equals`, `hashCode`, `compareTo` or the comparator) |
 | `Random`, `Date`, `StringTokenizer`, `java.io` | the constructors and accessors; `PrintWriter.print(Object)` calls `toString`, `printf` and `format` format their arguments |
-| `Timer`, `EventQueue`, `SwingUtilities`, the executors of `java.util.concurrent` | `schedule`, `invokeLater`, `execute`, `submit`, ... run the task of the program (the run may not happen before the program ends) |
+| `Timer`, `EventQueue`, `SwingUtilities`, the executors of `java.util.concurrent` | `schedule`, `invokeLater`, `execute`, `scheduleAtFixedRate`, ... run the task of the program (the run may not happen before the program ends); `submit` and `schedule` of the executors have models (below) |
 
 The callbacks of a summary are effects (`Effect.CallBack` on a parameter, `Effect.CallBackOn` on a parameter, the
 elements of an array parameter, or an unknown `int`), which the analysis applies before the result: the methods of
@@ -241,6 +241,19 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
   result of the action's `run`; the checked exceptions of a `PrivilegedExceptionAction` are wrapped in a
   `PrivilegedActionException`, unchecked exceptions propagate.
 * **Threads**: `Thread.start` runs the `run` method of the program's thread or of its task, as an alternative.
+* **Executors and futures**: `ExecutorService.submit` (with a `Callable`, a `Runnable`, or a `Runnable` and a result)
+  and `ScheduledExecutorService.schedule` run the task when it is submitted, as `Thread.start` runs a thread, or not
+  at all (the task is queued for a worker that never takes it), or throw `RejectedExecutionException` (and
+  `NullPointerException` for a null task or time unit). They return a future (a view of the class that the executor
+  returns, `FutureTask` for a `ThreadPoolExecutor`, or the interface `Future`) that records the result or the
+  exception of the task, or the task if it did not run. `Future.get` returns the result, throws
+  `ExecutionException` if the task threw, and if the task did not run, never returns normally but throws
+  `InterruptedException`, `CancellationException` or, with a timeout, `TimeoutException`. The library fields of the
+  executor become unknown. The futures of other library methods (e.g., `CompletableFuture`) have no model.
+* **`Enum.valueOf`**: the constants of the enum of the program (from `values()`, after the enum's initialization)
+  whose name may be the given name, `IllegalArgumentException` if no constant may have the name or the class is no
+  enum (also a constant's class with a body), `NullPointerException` for a null class or name. The constants of the
+  JDK's enums are unknown.
 * **`Objects.requireNonNull`**: the argument, or a `NullPointerException`; with a `Supplier` of the message, the
   supplier is called before the exception is thrown.
 * **Proxies**: `Proxy.newProxyInstance` and `getProxyClass` give views that call the invocation handler at the calls
@@ -265,6 +278,9 @@ models describe everything else):
 * **An initialized VM.** The program runs after the VM's initialization: the system class loader exists, the working
   directory is absolute, the default charset has a legal name, and the threads that the JDK creates are platform
   threads.
+* **Tasks run when they start.** A started thread, and a task that an executor accepts, runs to completion before
+  the program continues, or never (as in the single-threaded concrete interpreter): the models do not interleave a
+  task with the code that follows `start` or `submit`.
 
 ### Reflection
 

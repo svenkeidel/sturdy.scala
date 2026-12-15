@@ -15,6 +15,27 @@ class ModelPrecisionTest extends AnyFunSuite:
 
   // Properties.getProperty with a key that is known exactly returns the values of the key, if the program allocated
   // the properties and every value was put with a known key (analyses.AbstractJDKModels, propertyValue)
+  // the objects of the result of a target, None if it may be an unknown object or null
+  private def objects(name: String): Option[Set[String]] =
+    val m = project.classFile(ClassType(s"$packageName/JDKModelTargets")).get
+      .findMethod(name, MethodDescriptor("()Ljava/lang/Object;")).get
+    withLargeStack(AbstractInterpreter.analyze(project)(_.invokeExternal(m)).result) match
+      case AbstractInterpreter.Value.ReferenceValue(r) if !r.unknown && !r.maybeNull && r.arrays.isEmpty =>
+        Some(r.objects.map(o => s"${o.cls.thisType.simpleName}@${o.oid.addrs.mkString(",")}"))
+      case _ => None
+
+  // ExecutorService.submit runs the task and Future.get returns its result (AbstractJDKModels.executorSubmit), also
+  // for an executor that the analysis does not know
+  test("Future.get returns the result of the task"):
+    val r = objects("futureResult")
+    assert(r.exists(os => os.size == 1 && os.head.startsWith("JDKModelTargets$Eq@") && os.head.contains("lambda$futureResult")), r)
+
+  // Enum.valueOf returns the constants of the enum (the analysis does not distinguish their names: the constructor of
+  // Enum is analyzed once for all constants)
+  test("Enum.valueOf returns the constants of the enum"):
+    val r = objects("enumConstantOfName")
+    assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Hue@"))), r)
+
   test("getProperty of a known key returns the value of the key"):
     val r = result("keyedProperty")
     assert(r.contains("valueA") && !r.contains("valueB"), r)
