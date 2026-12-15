@@ -32,7 +32,8 @@ import scala.jdk.CollectionConverters.*
 //
 // Usage: Test/runMain sturdy.language.bytecode.QualitasCallGraphs <out-dir> <project>...
 // Output in <out-dir>: <project>-callgraph.csv.gz (the call graph, JCG format), <project>.meta.tsv (status), and the
-// diagnostics <project>.visited.tsv, <project>.receivers.tsv and <project>.entries.tsv.
+// diagnostics <project>.visited.tsv, <project>.receivers.tsv, <project>.entries.tsv and <project>.unmodeled.tsv (the
+// library methods without a model or summary that return unknown objects, with their call sites).
 // Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME, STURDY_REDUNDANCY
 // (=1: <project>.redundancy.tsv, the computations of the fixpoint that repeat an earlier one with the same inputs).
 object QualitasCallGraphs:
@@ -129,6 +130,29 @@ object QualitasCallGraphs:
           case _ => ()
       super.eval(inst, mth, pc)
 
+    // the library methods without a model or summary whose result is an unknown object (a reference type other than
+    // String, whose results are computed strings), with the call sites where the analysis called them (all rounds):
+    // "resolved" are library methods that a call resolves to (AbstractInterpreter.Instance.libraryModel), "unknown
+    // receiver" are the declared targets of calls on unknown objects that are not summarized
+    val unmodeled = mutable.HashMap[(String, String), mutable.HashSet[(Method, Int)]]()
+
+    private def recordUnmodeled(kind: String, site: Site, method: String, returnType: org.opalj.br.Type): Unit =
+      if returnType.isReferenceType && returnType != ClassType.String then
+        val sites = unmodeled.getOrElseUpdate((kind, method), mutable.HashSet())
+        site match
+          case Site.Instruction(caller, pc) if caller != null => sites += ((caller, pc))
+          case _ => ()
+
+    override protected def unmodeledLibraryCall(site: Site, mth: Method): Unit =
+      recordUnmodeled("resolved", site, show(mth), mth.returnType)
+      super.unmodeledLibraryCall(site, mth)
+
+    override protected def unknownReceiverCall(site: Site, staticMethod: abstractions.StaticMethodDeclaration): Unit =
+      recordUnmodeled("unknown receiver", site,
+        s"${staticMethod.declaringClass.toJava}: ${staticMethod.descriptor.returnType.toJava} ${staticMethod.name}(${staticMethod.descriptor.parameterTypes.map(_.toJava).mkString(",")})",
+        staticMethod.descriptor.returnType)
+      super.unknownReceiverCall(site, staticMethod)
+
   // the receivers that an invoke instruction saw: unknown (not analyzed objects), possibly null, only null, the
   // maximum number of abstract objects, and views of library models
   class Receiver(val declared: String, var unknown: Boolean = false, var maybeNull: Boolean = false,
@@ -194,6 +218,17 @@ object QualitasCallGraphs:
         interp.foreach(i => if i.redundancy != null then
           val w = PrintWriter(File(out, s"$p.redundancy.tsv"))
           try i.redundancy.report(w) finally w.close())
+        // the library methods without a model that return unknown objects, with their number of call sites and the
+        // number of call sites in the application package
+        interp.foreach: i =>
+          val w = PrintWriter(File(out, s"$p.unmodeled.tsv"))
+          try
+            w.println("kind\tmethod\tsites\tapp_sites\texample_site")
+            for ((kind, m), sites) <- i.unmodeled.toSeq.sortBy((k, s) => (-s.size, k)) do
+              val app = sites.filter((c, _) => isApplicationClass(conf, c.classFile))
+              val example = (if app.nonEmpty then app else sites).headOption.map((c, pc) => s"${show(c)}@$pc").getOrElse("")
+              w.println(s"$kind\t$m\t${sites.size}\t${app.size}\t$example")
+          finally w.close()
         val entries = interp.toSeq.flatMap(_.entries.toSeq.sortBy(-_._2).take(300).map((m, n) => s"$n\t${show(m)}"))
         val ew = PrintWriter(File(out, s"$p.entries.tsv"))
         try

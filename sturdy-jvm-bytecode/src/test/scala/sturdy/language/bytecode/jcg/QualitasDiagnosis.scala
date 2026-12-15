@@ -36,6 +36,9 @@ import scala.util.matching.Regex
 //     return is followed to the instruction where the analysis gets stuck); a branch there only took one side; any
 //     other instruction always threw (e.g., a null pointer).
 //
+// For the visited sites with an unknown or null receiver, receiver_origin names the instructions of the caller that
+// push the receiver (e.g., the return of a JDK method without a model, a field, an array element or a parameter).
+//
 // Output: <analysis-dir>/diagnosis-<name>.json with, per project, the number of boundary edges and sites, the causes
 // of the sites (count and the sum of the largest closure of each site, an upper bound since closures overlap), the
 // diagnosis of the 50 sites with the largest closures, and that of all sites.
@@ -50,6 +53,14 @@ object QualitasDiagnosis:
 
   // a call site at the boundary: its targets that the analysis misses and the largest closure behind them
   case class Site(caller: String, line: Int, targets: Seq[String], closureMethods: Long, closureEdges: Long)
+
+  // an origin of a value in the backward walk of QualitasDiagnosis.diagnose (rootOrigins)
+  enum Origin:
+    case Leaf(desc: String)
+    case Param(m: String, lv: Int)
+    case Returned(m: String, pc: Int, callee: String)
+    case Field(cls: String, name: String, static: Boolean)
+    case Element(m: String, pc: Int)
 
   def lines(path: Path): Iterator[String] =
     val in = FileInputStream(path.toFile)
@@ -163,6 +174,130 @@ object QualitasDiagnosis:
             case _ => follow(rest)
       follow(appTargets.toList)
 
+    // Where the receiver of an invoke comes from: a backward walk over the bytecode of the caller to the instructions
+    // that push the receiver (through checkcast and dup, and through local variables to the values stored in them), over
+    // all predecessors (localOrigins). The walk continues across methods (rootOrigins), up to 10 levels: from a
+    // parameter to the arguments at the call sites of the method in the call graph of the analysis, from the return of a
+    // method of the program to the values that its targets in the analysis return, and from a field of the program to
+    // the values that the program stores into it. The root origins are e.g. "return of JDK method <m>", "JDK field <f>",
+    // "element of array from: <origin>", "receiver of <m>: <origin>" (a call of a method of the program that the
+    // analysis does not resolve), "parameter of <m>, which the analysis never calls" or "caught exception".
+    // the call sites of each method in the call graph of the analysis
+    lazy val callersOf: Map[String, Seq[(String, Int)]] =
+      siteEdges.toSeq.flatMap((site, ts) => ts.map(_ -> site)).groupMap(_._1)(_._2)
+    // the instructions that write each field of the program: (class, name) -> (method, pc)
+    lazy val fieldWrites: Map[(String, String), Seq[(String, Int)]] =
+      methods.toSeq.flatMap((name, m) => m.body.toSeq.flatMap(code => instructions(code).flatMap(pc => code.instructions(pc) match
+        case f: org.opalj.br.instructions.FieldWriteAccess => Some((f.declaringClass.toJava, f.name) -> (name, pc))
+        case _ => None))).groupMap(_._1)(_._2)
+    val predsCache = mutable.HashMap[String, Map[Int, Seq[Int]]]()
+    def predecessors(m: String, code: Code): Map[Int, Seq[Int]] = predsCache.getOrElseUpdate(m,
+      instructions(code).flatMap(q => successors(code, q).map(_ -> q)).groupMap(_._1)(_._2))
+
+    // the JDK is library code; the classes of the jars of the class path are analyzed ("program")
+    def kind(tpe: org.opalj.br.ReferenceType): String =
+      if tpe.isArrayType || proj.isLibraryType(tpe.asClassType) then "JDK" else "program"
+
+    // the origins of the value at depth d (0 = top) of the operand stack before the instruction at pc of m
+    def localOrigins(m: String, pc: Int, d: Int): Set[Origin] =
+      val code = codeOf(m).get
+      val preds = predecessors(m, code)
+      val handlers = code.exceptionHandlers.map(_.handlerPC).toSet
+      val method = methods(m)
+      val paramSlots = (if method.isStatic then 0 else 1) + method.parameterTypes.map(_.computationalType.operandSize.toInt).sum
+      val ctg: Int => org.opalj.br.ComputationalTypeCategory = _ => org.opalj.br.Category1ComputationalTypeCategory
+      val seen = mutable.Set[(Int, Int)]()
+      val result = mutable.Set[Origin]()
+      def before(pc: Int, d: Int): Unit =
+        if seen.add((pc, d)) && seen.size < 5000 then
+          val ps = preds.getOrElse(pc, Seq())
+          if handlers.contains(pc) && d == 0 then result += Origin.Leaf("caught exception")
+          else if ps.isEmpty then result += Origin.Leaf("method start")
+          ps.foreach(after(_, d))
+      def after(q: Int, d: Int): Unit =
+        val inst = code.instructions(q)
+        val mn = inst.mnemonic
+        mn match
+          case "checkcast" if d == 0 => before(q, 0)
+          case "dup" if d <= 1 => before(q, 0)
+          case "dup_x1" | "dup_x2" | "dup2" | "dup2_x1" | "dup2_x2" | "swap" | "pop2" => result += Origin.Leaf(s"$mn (not followed)")
+          case _ =>
+            val pushed = inst.numberOfPushedOperands(ctg)
+            if d >= pushed then before(q, d - pushed + inst.numberOfPoppedOperands(ctg))
+            else inst match
+              case i: MethodInvocationInstruction =>
+                val k = kind(i.declaringClass)
+                val callee = s"${i.declaringClass.toJava}.${i.name}${i.methodDescriptor.toJVMDescriptor}"
+                result += (if k == "program" then Origin.Returned(m, q, callee) else Origin.Leaf(s"return of $k method $callee"))
+              case f: org.opalj.br.instructions.FieldReadAccess =>
+                val k = kind(f.declaringClass)
+                result += (if k == "program" then Origin.Field(f.declaringClass.toJava, f.name, mn == "getstatic")
+                           else Origin.Leaf(s"$k field ${f.declaringClass.toJava}.${f.name}"))
+              case l: org.opalj.br.instructions.LoadLocalVariableInstruction =>
+                if l.lvIndex == 0 && !method.isStatic then result += Origin.Leaf("this")
+                else
+                  val stores = instructions(code).filter(s => code.instructions(s) match
+                    case st: org.opalj.br.instructions.StoreLocalVariableInstruction => st.lvIndex == l.lvIndex
+                    case _ => false)
+                  if l.lvIndex < paramSlots then result += Origin.Param(m, l.lvIndex)
+                  else if stores.isEmpty then result += Origin.Leaf("uninitialized local")
+                  stores.foreach(before(_, 0))
+              case _ if mn == "aaload" => result += Origin.Element(m, q)
+              case _ if mn == "aconst_null" => result += Origin.Leaf("null constant")
+              case _ if mn == "new" => result += Origin.Leaf("new")
+              case _ => result += Origin.Leaf(mn)
+      before(pc, d)
+      result.toSet
+
+    // the depth of the argument in local variable lv of the callee on the operand stack before the invoke at (c, pc)
+    def argumentDepth(c: String, pc: Int, callee: String, lv: Int): Option[Int] =
+      for code <- codeOf(c); inst <- Option(code.instructions(pc)).collect { case i: MethodInvocationInstruction => i }
+          ; cm <- methods.get(callee) yield
+        val slots = (if cm.isStatic then Seq() else Seq(1)) ++ cm.parameterTypes.map(_.computationalType.operandSize.toInt)
+        val index = slots.scanLeft(0)(_ + _).indexOf(lv)
+        val n = inst.methodDescriptor.parametersCount + (if inst.isInstanceOf[org.opalj.br.instructions.INVOKESTATIC] then 0 else 1)
+        n - 1 - index
+
+    // the root origins (descriptions) of the value at depth d before the instruction at pc of m
+    def rootOrigins(m: String, pc: Int, d: Int): Set[String] =
+      val seen = mutable.Set[Origin]()
+      def expand(o: Origin, level: Int): Set[String] =
+        if !seen.add(o) then Set()
+        else if level >= 10 then Set(s"(not followed) $o")
+        else o match
+          case Origin.Leaf(desc) => Set(desc)
+          case Origin.Param(pm, lv) =>
+            val callers = callersOf.getOrElse(pm, Seq()).filter((c, _) => codeOf(c).isDefined)
+            if callers.isEmpty then Set(s"parameter of ${pm.split(": ", 2)(0)}.${pm.split(" ").last.takeWhile(_ != '(')}, which the analysis never calls from the program")
+            else callers.toSet.flatMap((c, cpc) => argumentDepth(c, cpc, pm, lv).toSet.flatMap(ad => localOrigins(c, cpc, ad).flatMap(expand(_, level + 1))))
+          case Origin.Returned(rm, q, callee) =>
+            val targets = siteEdges.getOrElse((rm, q), Set()).toSeq.filter(t => codeOf(t).isDefined)
+            // a call that the analysis does not resolve: the receiver is unknown or null, follow its origins
+            if targets.isEmpty then
+              val receiverDepth = codeOf(rm).flatMap(c => Option(c.instructions(q))).collect {
+                case i: MethodInvocationInstruction if !i.isInstanceOf[org.opalj.br.instructions.INVOKESTATIC] => i.methodDescriptor.parametersCount }
+              receiverDepth match
+                case None => Set(s"return of program method $callee, which the analysis does not call there")
+                case Some(rd) => localOrigins(rm, q, rd).flatMap(expand(_, level + 1)).map(r => if r.startsWith("receiver of ") then r else s"receiver of $callee: $r")
+            else targets.toSet.flatMap(t => instructions(codeOf(t).get).filter(r => op(codeOf(t).get, r) == "areturn")
+              .flatMap(r => localOrigins(t, r, 0).flatMap(expand(_, level + 1))))
+          case Origin.Element(em, q) =>
+            // the elements of an array: the origins of the array, and the values that the program stores into arrays of
+            // these origins are not followed
+            localOrigins(em, q, 1).flatMap(expand(_, level + 1)).map(r => if r.startsWith("element of ") then r else s"element of array from: $r")
+          case Origin.Field(cls, name, static) =>
+            val writes = fieldWrites.getOrElse((cls, name), Seq())
+            if writes.isEmpty then Set(s"program field $cls.$name, never written")
+            else writes.toSet.flatMap((w, wpc) => localOrigins(w, wpc, 0).flatMap(expand(_, level + 1))) +
+              s"via program field $cls.$name"
+      localOrigins(m, pc, d).flatMap(expand(_, 0))
+
+    def origins(m: String, code: Code, pc: Int): Seq[String] =
+      val d = code.instructions(pc) match
+        case i: MethodInvocationInstruction => i.methodDescriptor.parametersCount
+        case _ => 0
+      rootOrigins(m, pc, d).toSeq.sorted
+
     def diag(site: Site): JsObject =
       val (c, pc) = (site.caller, site.line - 1)
       var d = Json.obj("caller" -> c, "line" -> site.line, "targets" -> site.targets.take(5),
@@ -183,7 +318,9 @@ object QualitasDiagnosis:
           case Some(r) if r.onlyNull && r.objects == 0 && !r.unknown => "visited, receiver null"
           case Some(r) if r.unknown => "visited, receiver objects and unknown"
           case Some(_) => "visited, receiver of other classes"
-        return d ++ Json.obj("cause" -> cause, "receiver" -> receivers.get((c, pc)).map(_.toJson))
+        val origin = Option.when(receivers.get((c, pc)).exists(r => r.unknown || r.onlyNull))(origins(c, code, pc))
+        return d ++ Json.obj("cause" -> cause, "receiver" -> receivers.get((c, pc)).map(_.toJson)) ++
+          origin.map(o => Json.obj("receiver_origin" -> o)).getOrElse(Json.obj())
       frontier(code, vt).filter(_ < pc).maxOption match
         case None => d + ("cause" -> JsString("not visited (no stop before site)"))
         case Some(s) =>
