@@ -1345,6 +1345,11 @@ public class JDKModelTargets {
     static Object registryKeyStroke() { return javax.swing.KeyStroke.getKeyStroke("control S"); }
     static Object registryCursor() { return java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR); }
     static Object registryBundle() { return java.util.ResourceBundle.getBundle("x"); }
+    // the tokens of a string that is one of known strings or of a string whose content is not tracked
+    static String partiallyKnownTokens() {
+        String s = System.nanoTime() > 0 ? "tokenA,tokenB" : new String(new char[] {'c'});
+        return new java.util.StringTokenizer(s, ",").nextToken();
+    }
     // properties that are also filled otherwise return the values of all keys
     static String untrackedProperty() throws Exception {
         java.util.Properties p = new java.util.Properties();

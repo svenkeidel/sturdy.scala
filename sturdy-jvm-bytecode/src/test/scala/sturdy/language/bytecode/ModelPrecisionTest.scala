@@ -23,6 +23,12 @@ class ModelPrecisionTest extends AnyFunSuite:
     val r = result("untrackedProperty")
     assert(r.contains("valueA") && r.contains("valueB"), r)
 
+  // StringTokenizer.nextToken: the tokens of the strings that are known, even if the tokenizer may also have a string
+  // whose content is not tracked (freemind's preferences: the classes of its modes)
+  test("nextToken returns the tokens of the known strings"):
+    val r = result("partiallyKnownTokens")
+    assert(r.contains("tokenA") && r.contains("tokenB"), r)
+
   // the factories of the JDK that return objects from registries (AbstractInterpreter.registryFactories): objects of
   // the class (the concrete interpreter cannot run them: they need the logging configuration, the time zones and the
   // security providers of the VM)

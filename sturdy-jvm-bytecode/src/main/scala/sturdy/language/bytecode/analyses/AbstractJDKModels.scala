@@ -2392,7 +2392,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private def partialStrings(v: Value): (Seq[String], Boolean) =
     val r = v.asRef
     val strings = r.objects.filter(_.cls.thisType == ClassType.String)
-    val c = if strings.isEmpty then Seq() else contentOf(Value.ReferenceValue(AbstractReference(strings, Set(), false, false)))
+    // per object: a string whose content is not tracked does not hide the strings that are known
+    val c = strings.toSeq.flatMap(o => contentOf(Value.ReferenceValue(AbstractReference(Set(o), Set(), false, false))))
     (c.flatMap(_.exact).distinct, r.unknown || c.exists(_.exact.isEmpty) || strings.size < r.objects.size)
 
   // the token after the change of the delimiters starts at the position of the previous token, which the model does
