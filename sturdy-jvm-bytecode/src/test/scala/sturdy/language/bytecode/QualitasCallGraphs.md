@@ -828,3 +828,46 @@ of + 16 against + 16, 17, 18: javacc-8.1.0 95 s against 93 s, xerces-2.12.2 348 
 * Conclusion: reusing entries across rounds saves at most about 10 % on the largest completed project and nothing on
   the others, so 17 and 18 stay off. Not determined: how many of the remaining redundant computations (about 1,400 on
   javacc-8.1.0) match an older computation of the node rather than its latest one, which a revival cannot see.
+
+### 2026-12-14 15:11 UTC: 60 minutes per project
+
+Commit `3848276`. Switches: default 4, 5, 6, 7, 8, 11, 13. 3,600 s per project (`CG_TIMEOUT=3600`), with the JDKs of
+JCG's Docker image (the first results with them, see 2026-12-10). Three projects at a time on 4 cores with 4 GB
+each; commons-collections ran alone with 11 GB. Precision and recall are JCG's (`jcg.QualitasPrecisionRecall`, scope
+`compare_package`); P, R, |A|, |G| and TP are those of the edges with the line numbers of their call sites, *P/R
+methods* those of the reachable methods. *Time* is the time of the analysis, without loading the classes.
+
+| Project | Java | Status (rounds) | Time | P | R | \|A\| | \|G\| | TP | P methods | R methods |
+|---|---|---|---|---|---|---|---|---|---|---|
+| antlr-4.13.2 | 25 | Timeout (2) | 3,660 s | 0.638 | 0.142 | 3,609 | 16,207 | 2,301 | 0.846 | 0.069 |
+| axion-1.0-M2 | 8 | Completed (6) | 30 s | 0.523 | 0.759 | 7,283 | 5,021 | 3,812 | 0.809 | 0.790 |
+| batik-1.19 | 25 | out of memory after 42 min | | | | | | | | |
+| batik-1.7 | 8 | Completed (7) | 1,817 s | 0.399 | 0.820 | 39,987 | 19,466 | 15,963 | 0.575 | 0.871 |
+| checkstyle-14.3.0 | 25 | out of memory after 54 min | | | | | | | | |
+| commons-collections-4.6.0 | 25 | Timeout (1) | 3,600 s | 0.657 | 0.220 | 27,569 | 82,457 | 18,126 | 0.919 | 0.258 |
+| freemind-1.0.1 | 8 | Completed (4) | 6 s | 0.721 | 0.083 | 2,398 | 20,872 | 1,730 | 0.856 | 0.082 |
+| hsqldb-2.0.0 | 8 | out of memory after 58 min | | | | | | | | |
+| hsqldb-2.7.4 | 25 | Timeout (1) | 3,601 s | 0.408 | 0.800 | 45,268 | 23,085 | 18,469 | 0.718 | 0.814 |
+| htmlunit-5.5.0 | 25 | Timeout (1) | 3,600 s | 0.389 | 0.238 | 21,893 | 35,774 | 8,515 | 0.461 | 0.200 |
+| jasml-0.10 | 8 | Completed (3) | 9 s | 0.740 | 0.960 | 2,829 | 2,180 | 2,093 | 0.901 | 1.000 |
+| javacc-5.0 | 8 | Completed (10) | 22 s | 0.644 | 0.981 | 12,644 | 8,295 | 8,137 | 0.731 | 1.000 |
+| javacc-8.1.0 | 25 | Completed (6) | 37 s | 0.587 | 0.974 | 12,991 | 7,834 | 7,631 | 0.677 | 1.000 |
+| jgrapht-1.5.3 | 25 | Timeout (1) | 3,600 s | 0.376 | 0.692 | 29,687 | 16,116 | 11,148 | 0.805 | 0.863 |
+| log4j-2.26.1 | 25 | Timeout (11), out of memory writing the call graph | 3,602 s | | | | | | | |
+| lucene-10.4.0 | 25 | Timeout (5) | 3,603 s | 0.067 | 0.869 | 104,684 | 8,011 | 6,963 | 0.100 | 0.980 |
+| proguard-4.9 | 8 | Completed (7) | 1,366 s | 0.540 | 0.997 | 22,174 | 12,011 | 11,974 | 0.643 | 1.000 |
+| proguard-7.9.1 | 25 | out of memory after 29 min | | | | | | | | |
+| xerces-2.10.0 | 8 | Completed (5) | 15 s | 0.189 | 0.186 | 4,858 | 4,927 | 917 | 0.258 | 0.218 |
+| xerces-2.12.2 | 25 | Completed (7) | 159 s | 0.200 | 0.986 | 24,550 | 4,981 | 4,910 | 0.261 | 0.989 |
+
+* With 60 minutes, batik-1.7 (30 min) and proguard-4.9 (23 min) complete, which time out with 600 s; nine projects
+  complete in all. The other completed projects need at most 159 s.
+* The completed projects jasml, javacc-5.0, javacc-8.1.0, xerces-2.12.2 and proguard-4.9 reach a recall of
+  0.96–0.997. freemind and xerces-2.10.0 complete within seconds with a recall of 0.08 and 0.19: the analysis does
+  not reach most of their code, independently of the time.
+* Precision is low on lucene (0.067, 104,684 analysis edges against 8,011 of the ground truth) and xerces-2.12.2
+  (0.200), and about 0.4 on batik-1.7, hsqldb-2.7.4, htmlunit and jgrapht.
+* antlr (round 2), htmlunit and commons-collections (round 1) still time out with a recall of 0.14–0.24.
+* 4 GB are not enough for runs of 60 minutes: five projects ran out of memory, four during the analysis and log4j
+  while it converted its call graph after the timeout in round 11. A rerun of these with 7 GB was interrupted
+  (the machine was restarted), so they have no results.
