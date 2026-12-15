@@ -56,7 +56,16 @@ about the receivers at invoke instructions (`<p>.receivers.tsv`), and the method
 (`<p>.entries.tsv`). `jcg.QualitasDiagnosis` classifies each call site at the false-negative boundary: the analysis
 calls other targets there; the receiver is unknown or only null; or the site is not reached. In the last case it
 finds the *stop*, the visited instruction closest before the site whose successors were not all visited, and follows
-callees that never return down to the instruction where the analysis gets stuck. `CG_TRACE=<part of a method name>`
+callees that never return down to the instruction where the analysis gets stuck. For a visited site with an unknown or
+null receiver, it follows the receiver back to its *root origins* (`receiver_origin`): over the bytecode of the caller,
+then across methods along the call graph of the analysis (parameters to the arguments of the callers, returns of
+methods of the program to the values they return, fields to the values stored into them, calls of JDK methods on
+unknown receivers to the origins of the receivers), up to e.g. a JDK method without a model or a reflective call. The
+walk is static, so it may name origins on paths that the analysis does not take; with `<p>.unmodeled.tsv` it only
+reports JDK methods as origins of unknown objects if they have no model, or if they return unknown objects although
+they have one (`return of JDK method with model`). `QualitasCallGraphs` writes `<p>.unmodeled.tsv`: the library
+methods without a model or summary whose result is an unknown object, with their call sites (see
+[`QualitasUnmodeledMethods.md`](QualitasUnmodeledMethods.md)). `CG_TRACE=<part of a method name>`
 traces the operand stack per instruction of matching methods, `CG_FRAMES=<file>` writes the active fixpoint frames,
 `CG_PROFILE=1` prints the fixpoint counters and the instructions evaluated per round, and an error of the interpreter
 prints the instruction where it escapes (`CRASH-AT` on stderr). `HeapComposition` dumps, for every address of the
@@ -84,7 +93,7 @@ only read for its class files.
 sbt "project sturdy_jvm_bytecode" "export Test/fullClasspath" | tail -1 > cp.txt
 
 # analyze one or more projects (output: <p>-callgraph.csv.gz, <p>.meta.tsv, <p>.visited.tsv, <p>.receivers.tsv,
-# <p>.entries.tsv)
+# <p>.entries.tsv, <p>.unmodeled.tsv)
 CG_TIMEOUT=600 java -Xmx4g -Xss64m -cp "$(cat cp.txt)" sturdy.language.bytecode.QualitasCallGraphs out antlr-4.13.2
 
 # precision and recall as JCG computes them (<p>-package-precision-recall.json, the classifications
@@ -871,3 +880,85 @@ methods* those of the reachable methods. *Time* is the time of the analysis, wit
 * 4 GB are not enough for runs of 60 minutes: five projects ran out of memory, four during the analysis and log4j
   while it converted its call graph after the timeout in round 11. A rerun of these with 7 GB was interrupted
   (the machine was restarted), so they have no results.
+
+### 2026-12-15 05:50 UTC: why the completed projects miss edges at the false-negative boundary
+
+The diagnostics of the origins of the receivers and of the unmodeled methods (`QualitasDiagnosis`, `<p>.unmodeled.tsv`;
+the analysis is that of `3848276`), for the nine projects that complete with 60 minutes (see the results of 2026-12-14 15:11). The call graphs are
+those of that run; the nine projects were analyzed again for `<p>.unmodeled.tsv` with the same rounds and the same
+edges (except 3 edges to `AbstractStringBuilder.charAt` in xerces-2.12.2, which depend on the order of evaluation, see
+2026-12-14 21:30). `QualitasPrecisionRecall --false-negative-closure-size` and
+`QualitasDiagnosis` (scope `compare_package`). An edge at the boundary is a false negative (with the line number of
+its call site) whose caller is a true-positive method; *closure* is the sum, over the call sites, of the largest
+transitive closure of false negatives behind the site (an upper bound, since closures overlap), i.e., how many missed
+edges the site hides.
+
+| Project | Edges | Views | Unknown receiver | Other targets | Null receiver | Not reached | Caller not analyzed | Non-invoke |
+|---|---|---|---|---|---|---|---|---|
+| axion-1.0-M2 | 413 | 91 | 218 | 89 | 0 | 0 | 3 | 12 |
+| batik-1.7 | 1,184 | 105 | 817 | 205 | 13 | 41 | 2 | 1 |
+| freemind-1.0.1 | 217 | 26 | 52 | 35 | 11 | 78 | 15 | 0 |
+| jasml-0.10 | 85 | 0 | 84 | 0 | 0 | 0 | 0 | 1 |
+| javacc-5.0 | 153 | 153 | 0 | 0 | 0 | 0 | 0 | 0 |
+| javacc-8.1.0 | 191 | 189 | 0 | 2 | 0 | 0 | 0 | 0 |
+| proguard-4.9 | 11 | 10 | 0 | 0 | 0 | 0 | 0 | 1 |
+| xerces-2.10.0 | 29 | 0 | 25 | 4 | 0 | 0 | 0 | 0 |
+| xerces-2.12.2 | 30 | 20 | 0 | 10 | 0 | 0 | 0 | 0 |
+| **total** | **2,313** | **594** | **1,196** | **345** | **24** | **119** | **20** | **15** |
+
+**Causes**, with the number of edges and the closure behind them:
+
+1. **Calls on model objects (views) of JDK collections** (594 edges, 26 %, closure 0): the receiver is a model object
+   of a JDK collection, map or iterator (e.g. the iterator of an `ArrayList`). The analysis evaluates the call with the
+   model and records an edge to the abstract interface method, which `JcgCallGraph` drops; JCG records an edge to the
+   JDK class (`ArrayList$Itr.hasNext`, `TreeMap$ValueIterator.next`, ...). No method of the program is behind these
+   edges. They are all that javacc-5.0, javacc-8.1.0 and proguard-4.9 miss (besides one edge at a non-invoke
+   instruction), and most of xerces-2.12.2. Recording the edge to the class of the modeled object (e.g. the JDK class
+   that the model stands for) would remove them.
+2. **Unknown receiver** (1,196 edges, 52 %, closure 19,741): the analysis evaluates the site, but the receiver is (also)
+   unknown, so it calls nothing there. The root origins of the receivers (the primary root per edge, in this order):
+   * a JDK method without a model or summary: 498 edges, closure 4,003. Mostly Java 2D in batik
+     (`BufferedImage.createGraphics` 195 edges, `AffineTransform.createTransformedShape` 90,
+     `AttributedString.getIterator` 70, `RectangularShape.clone` 48, `RenderContext.getAreaOfInterest`,
+     `Font.createGlyphVector`/`getLineMetrics`, `GlyphMetrics.getBounds2D`), and `AccessController.doPrivileged` (25
+     edges in xerces-2.10.0: its `ObjectFactory` loads the parser configuration with the class loader that a
+     privileged action returns, and the analysis neither calls the action nor knows its result);
+   * reflection and class loading with names that the analysis does not know: 349 edges, closure 1,051.
+     `Class.forName` (333) of class names from configuration files or system properties, followed by
+     `newInstance`: the data types and indices of axion (from `axiondb.properties`) and commons-logging's
+     `LogFactory` in axion, the modes of freemind; `DocumentBuilderFactory.newInstance` in jasml (the JAXP lookup
+     returns an unknown factory, so the parsed DOM is unknown; for most of jasml's 84 edges the walk ends in the loop
+     over the child nodes and counts as not determined);
+   * an element of a JDK collection whose contents are unknown (after an unmodeled method got the collection, or
+     elements of unknown origin were added): 56 edges, closure 7,022. In freemind, the modes map of `Controller`
+     (`Map.get`), filled with the modes that `ModesCreator` creates by reflection; its two sites
+     (`Controller.createNewMode`, `FreeMind.loadMaps`) hide about 6,700 edges each, most of freemind;
+   * other models that return unknown objects (`Shape.getBounds2D`, `Shape.getPathIterator` on unknown shapes, ...),
+     caught exceptions thrown by unanalyzed code, uninitialized static fields of JDK classes
+     (`Collections.EMPTY_LIST`), parameters of callbacks that only the JDK calls: 70 edges;
+   * not determined (the static walk ends in a cycle or finds no origin of unknown objects): 223 edges, closure 7,505,
+     mostly batik's CSS values and AWT shapes.
+3. **Other targets** (345 edges, closure 16,088): the analysis calls other targets at the site. In 251 edges the
+   receiver is also unknown, so the missing class hides in the unknown part (causes as in 2.). In 86 edges (closure
+   13,129) the receiver has objects only, but not of the missing class: the call is in an inherited method whose
+   receiver (`this`) is, at runtime, an object that the program creates by reflection or through a service registry
+   (axion's data types `BigDecimalType`, `LOBType`, ...; batik's extension bridges; freemind's plugins and
+   `XMLElementAdapter`; xerces' `XML11Configuration`). In the analysis these objects are unknown, and the methods of
+   unknown objects are not analyzed, so the inherited method is never analyzed with them as receiver.
+4. **Receiver only null** (24) and **site not reached** (119 edges, closure 7,704): in freemind, no map module is
+   opened in the analysis (it would be opened through the modes of 2.), so `Controller.afterMapModuleChange` calls
+   `getView()` on a module that is always null (75 edges, closure 7,450), and the iterator over the map modules is
+   empty. In batik, `StaticRenderer.<clinit>` calls `new RenderingHints(null)`; the models of the constructors of maps
+   apply to `RenderingHints` (it implements `Map`), and `containerInitFromMap` throws a `NullPointerException` for a
+   null map, which the constructor of `RenderingHints` accepts. The class is never initialized (23 edges at
+   `new StaticRenderer` and the edges of its callers): a soundness bug of the models.
+5. **Callers that the analysis never evaluates** (20) and **edges at non-invoke instructions** (15: JCG records edges at
+   `checkcast`, `arraylength`, `bastore` and `idiv`, e.g. of class loading and exceptions of the JVM).
+
+* Most of the recall that the completed projects miss is behind few call sites: the closures of the sites with an
+  unknown receiver or a receiver of other classes are 35,829 edges in all (overlapping), against 594 edges of views
+  without a closure.
+* The JDK methods without a model that return unknown objects are listed in
+  [`QualitasUnmodeledMethods.md`](QualitasUnmodeledMethods.md): 165 methods without a model or summary, and 218
+  methods that the analysis only calls on unknown receivers.
+

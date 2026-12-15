@@ -36,8 +36,9 @@ import scala.util.matching.Regex
 //     return is followed to the instruction where the analysis gets stuck); a branch there only took one side; any
 //     other instruction always threw (e.g., a null pointer).
 //
-// For the visited sites with an unknown or null receiver, receiver_origin names the instructions of the caller that
-// push the receiver (e.g., the return of a JDK method without a model, a field, an array element or a parameter).
+// For the visited sites with an unknown or null receiver, receiver_origin names the root origins of the receiver (see
+// rootOrigins), e.g. the return of a JDK method without a model (with <project>.unmodeled.tsv of QualitasCallGraphs:
+// calls of JDK methods on unknown receivers are followed to the origins of their receivers).
 //
 // Output: <analysis-dir>/diagnosis-<name>.json with, per project, the number of boundary edges and sites, the causes
 // of the sites (count and the sum of the largest closure of each site, an upper bound since closures overlap), the
@@ -61,6 +62,7 @@ object QualitasDiagnosis:
     case Returned(m: String, pc: Int, callee: String)
     case Field(cls: String, name: String, static: Boolean)
     case Element(m: String, pc: Int)
+    case JdkReturn(m: String, pc: Int, callee: String)
 
   def lines(path: Path): Iterator[String] =
     val in = FileInputStream(path.toFile)
@@ -111,6 +113,10 @@ object QualitasDiagnosis:
       val Array(c, pc, decl, unk, mn, on, objs, views) = l.split("\t", -1): @unchecked
       (c, pc.toInt) -> Receiver(decl, unk == "true", mn == "true", on == "true", objs.toInt, views == "true")
     .toMap
+    // the library methods without a model that return unknown objects (<p>.unmodeled.tsv of QualitasCallGraphs, if present)
+    val unmodeled: Map[String, Set[String]] =
+      val f = dir.resolve(s"$p.unmodeled.tsv")
+      if !Files.exists(f) then Map() else lines(f).drop(1).map(_.split("\t", -1)).toSeq.groupMap(_(1))(_(0)).view.mapValues(_.toSet).toMap
     val timedOut = QualitasPrecisionRecall.readMeta(dir.resolve(s"$p.meta.tsv")).getOrElse("status", "").startsWith("Timeout")
 
     // the bytecode of the methods, by their names in the call graphs
@@ -176,7 +182,7 @@ object QualitasDiagnosis:
 
     // Where the receiver of an invoke comes from: a backward walk over the bytecode of the caller to the instructions
     // that push the receiver (through checkcast and dup, and through local variables to the values stored in them), over
-    // all predecessors (localOrigins). The walk continues across methods (rootOrigins), up to 10 levels: from a
+    // all predecessors (localOrigins). The walk continues across methods (rootOrigins), up to 16 levels: from a
     // parameter to the arguments at the call sites of the method in the call graph of the analysis, from the return of a
     // method of the program to the values that its targets in the analysis return, and from a field of the program to
     // the values that the program stores into it. The root origins are e.g. "return of JDK method <m>", "JDK field <f>",
@@ -228,7 +234,7 @@ object QualitasDiagnosis:
               case i: MethodInvocationInstruction =>
                 val k = kind(i.declaringClass)
                 val callee = s"${i.declaringClass.toJava}.${i.name}${i.methodDescriptor.toJVMDescriptor}"
-                result += (if k == "program" then Origin.Returned(m, q, callee) else Origin.Leaf(s"return of $k method $callee"))
+                result += (if k == "program" then Origin.Returned(m, q, callee) else Origin.JdkReturn(m, q, callee))
               case f: org.opalj.br.instructions.FieldReadAccess =>
                 val k = kind(f.declaringClass)
                 result += (if k == "program" then Origin.Field(f.declaringClass.toJava, f.name, mn == "getstatic")
@@ -263,7 +269,7 @@ object QualitasDiagnosis:
       val seen = mutable.Set[Origin]()
       def expand(o: Origin, level: Int): Set[String] =
         if !seen.add(o) then Set()
-        else if level >= 10 then Set(s"(not followed) $o")
+        else if level >= 16 then Set(s"(not followed) $o")
         else o match
           case Origin.Leaf(desc) => Set(desc)
           case Origin.Param(pm, lv) =>
@@ -281,6 +287,22 @@ object QualitasDiagnosis:
                 case Some(rd) => localOrigins(rm, q, rd).flatMap(expand(_, level + 1)).map(r => if r.startsWith("receiver of ") then r else s"receiver of $callee: $r")
             else targets.toSet.flatMap(t => instructions(codeOf(t).get).filter(r => op(codeOf(t).get, r) == "areturn")
               .flatMap(r => localOrigins(t, r, 0).flatMap(expand(_, level + 1))))
+          case Origin.JdkReturn(jm, q, callee) =>
+            // a JDK method without a model returns an unknown object. Called on an unknown receiver, the cause is the
+            // receiver: follow it. A JDK method with a model is no origin of unknown objects.
+            val inst = codeOf(jm).get.instructions(q).asInstanceOf[MethodInvocationInstruction]
+            val key = s"${inst.declaringClass.toJava}: ${inst.methodDescriptor.returnType.toJava} ${inst.name}(${inst.methodDescriptor.parameterTypes.map(_.toJava).mkString(",")})"
+            val resolved = unmodeled.get(key).exists(_.contains("resolved"))
+            val unknownReceiver = receivers.get((jm, q)).exists(_.unknown)
+            if unmodeled.isEmpty then Set(s"return of JDK method $callee")
+            else if resolved then Set(s"return of JDK method without model $key")
+            else if unknownReceiver && !inst.isInstanceOf[org.opalj.br.instructions.INVOKESTATIC] then
+              localOrigins(jm, q, inst.methodDescriptor.parametersCount).flatMap(expand(_, level + 1))
+                .map(r => if r.startsWith("receiver of ") then r else s"receiver of $key: $r") +
+                s"(called on an unknown receiver) $key"
+            // a model may return unknown objects too (e.g. reflection on an unknown class name)
+            else if inst.methodDescriptor.returnType != org.opalj.br.ClassType.String then Set(s"return of JDK method with model $key")
+            else Set()
           case Origin.Element(em, q) =>
             // the elements of an array: the origins of the array, and the values that the program stores into arrays of
             // these origins are not followed
@@ -300,7 +322,7 @@ object QualitasDiagnosis:
 
     def diag(site: Site): JsObject =
       val (c, pc) = (site.caller, site.line - 1)
-      var d = Json.obj("caller" -> c, "line" -> site.line, "targets" -> site.targets.take(5),
+      var d = Json.obj("caller" -> c, "line" -> site.line, "targets" -> site.targets,
         "closure_methods" -> site.closureMethods, "closure_edges" -> site.closureEdges)
       val analysisTargets = siteEdges.get((c, pc)).map(_.toSet).getOrElse(Set[String]()).toSeq.sorted
       if analysisTargets.nonEmpty then
