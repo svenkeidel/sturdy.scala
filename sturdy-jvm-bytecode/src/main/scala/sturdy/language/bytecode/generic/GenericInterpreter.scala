@@ -52,7 +52,8 @@ type ThrowClass = Site => ClassType => Nothing
 
 enum FixIn:
   case Eval(inst: Instruction, mth: Method, pc: Int)
-  case Jump(pc: Int, mth: Method)
+  // the context of the invocation (see GenericInterpreter.calleeContext): empty unless the analysis is object-sensitive
+  case Jump(pc: Int, mth: Method, ctx: List[Site])
   // not evaluated, only identifies the effects whose state is stored in exceptions
   case Exception
 
@@ -978,7 +979,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     except.tryCatch {
       stack.withNewFrame(0):
         frame.withNew(0, initialLocals(mth, args, body.maxLocals).zipWithIndex.map((x, y) => (y, x)), site):
-          enterMethod(0, mth)
+          enterMethodIn(0, mth, calleeContext(mth, args))
           if mth.descriptor.returnType.isVoidType then
             voidOps.value()
           else
@@ -1028,17 +1029,30 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
     case FixIn.Eval(inst, mth, pc) =>
       eval(inst, mth, pc)
       FixOut.Eval()
-    case FixIn.Jump(pc, mth) =>
-      enterMethod_open(pc, mth)
+    case FixIn.Jump(pc, mth, ctx) =>
+      val saved = currentContext
+      currentContext = ctx
+      try enterMethod_open(pc, mth)
+      finally currentContext = saved
       FixOut.Jump()
     case FixIn.Exception =>
       throw IllegalStateException("FixIn.Exception is not evaluated")
 
   inline def external[A](f: Fixed ?=> A): A = f(using fixed)
 
-  // wraps run_open in fixed
-  def enterMethod(pc: Int, mth: Method)(using fixed: Fixed): Unit =
-    fixed(FixIn.Jump(pc, mth)) match
+  // the context of the code that the interpreter evaluates (FixIn.Jump): the context of the invocation of its method
+  protected var currentContext: List[Site] = Nil
+  def invocationContext: List[Site] = currentContext
+
+  // the context of an invocation of the method with the arguments (the receiver first): the context of the caller,
+  // unless the analysis distinguishes the invocations (e.g., by the allocation sites of their receivers)
+  def calleeContext(mth: Method, args: Seq[V]): List[Site] = currentContext
+
+  // wraps run_open in fixed (in the current context: pc is a jump target in the method that is being evaluated)
+  def enterMethod(pc: Int, mth: Method)(using fixed: Fixed): Unit = enterMethodIn(pc, mth, currentContext)
+
+  def enterMethodIn(pc: Int, mth: Method, ctx: List[Site])(using fixed: Fixed): Unit =
+    fixed(FixIn.Jump(pc, mth, ctx)) match
       case FixOut.Jump() => ()
       case out => throw new MatchError(out)
 

@@ -76,7 +76,7 @@ class RecordingAnalysis(proj: Project[URL], initStore: Map[abstractions.Addr, AV
   override def enterMethod_open(pc: Int, mth: Method)(using Fixed): Unit =
     if !logging then super.enterMethod_open(pc, mth)
     else
-      val dom = FixIn.Jump(pc, mth)
+      val dom = FixIn.Jump(pc, mth, invocationContext)
       val key = (dom, effectStack.getInState(dom))
       val saved = current
       current = java.util.IdentityHashMap()

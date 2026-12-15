@@ -42,6 +42,15 @@ enum Site:
   case VMException(cls: ClassType)
   // not created within the program
   case External
+  // object sensitivity with heap cloning (analyses.AbstractInterpreter.ObjectSensitivity): an allocation site
+  // (Instruction) of the objects that methods allocate in a context: the allocation sites of the receivers of the
+  // invocations that lead to the allocation, the innermost first
+  case InContext(site: Site, context: List[Site])
+
+  // the site without its context (see InContext)
+  def base: Site = this match
+    case InContext(s, _) => s
+    case s => s
 
   // the hash code is computed once (addresses, sites and field identifiers are keys of the heap, of the fixpoint
   // cache and of the read tracker, and their hash codes hash the nested sites recursively). Races are benign: every

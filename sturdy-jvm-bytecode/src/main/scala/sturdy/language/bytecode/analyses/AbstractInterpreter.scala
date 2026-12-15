@@ -712,16 +712,40 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
   // Runs the constant analysis: with a global heap (the default) in rounds, returning the instance and result of the
   // final round; with a flow-sensitive heap (globalHeap = false) in a single instance.
-  def analyze[R](proj: Project[URL], globalHeap: Boolean = true)(run: Instance => R): Rounds[Instance, R] =
-    if globalHeap then inRounds(heap => Instance(proj, heap, globalHeap = true))(run)
+  def analyze[R](proj: Project[URL], globalHeap: Boolean = true, objectSensitivity: ObjectSensitivity = ObjectSensitivity.configured)
+                (run: Instance => R): Rounds[Instance, R] =
+    if globalHeap then inRounds(heap => Instance(proj, heap, globalHeap = true, objectSensitivity))(run)
     else
-      val interp = Instance(proj, Map(), globalHeap = false)
+      val interp = Instance(proj, Map(), globalHeap = false, objectSensitivity)
       Rounds(interp, run(interp), 1)
+
+  // Object sensitivity: the analysis distinguishes the invocations of an instance method by the allocation sites of
+  // their receiver, of the receiver of the method that allocated the receiver, and so on, up to k sites (k-object
+  // sensitivity; static methods are analyzed in the context of their caller). With heap cloning (heap > 0), the
+  // objects (and their fields and the elements of arrays) that a method allocates in a context are distinguished by
+  // the first `heap` sites of the context (Site.InContext). k = 0 (the default) is the context-insensitive analysis.
+  // The environment variable STURDY_OBJ_SENS (or the system property sturdy.objSens) sets the default: "k" (with
+  // heap = k - 1, e.g., "2" is 2-object sensitivity with a 1-object heap) or "k,heap".
+  case class ObjectSensitivity(k: Int, heap: Int):
+    require(k >= 0 && heap >= 0 && heap <= k, s"invalid object sensitivity: k = $k, heap = $heap")
+    def enabled: Boolean = k > 0
+    override def toString: String = if !enabled then "context-insensitive" else s"$k-object sensitive, heap context $heap"
+
+  object ObjectSensitivity:
+    val none: ObjectSensitivity = ObjectSensitivity(0, 0)
+    def parse(spec: String): ObjectSensitivity = spec.split(",").map(_.trim).filter(_.nonEmpty).map(_.toInt).toSeq match
+      case Seq() => none
+      case Seq(k) => ObjectSensitivity(k, (k - 1).max(0))
+      case Seq(k, h) => ObjectSensitivity(k, h)
+      case _ => throw IllegalArgumentException(s"invalid object sensitivity: $spec")
+    lazy val configured: ObjectSensitivity =
+      sys.env.get("STURDY_OBJ_SENS").orElse(sys.props.get("sturdy.objSens")).map(parse).getOrElse(none)
 
   // globalHeap: the store is a global state that only grows (see Instance.stateEffects); the analysis must then be run
   // in rounds (analyze, inRounds). With globalHeap = false, the heap is flow-sensitive and part of the states of the
   // fixpoint algorithm.
-  class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = true) extends GenericInstance:
+  class Instance(proj: Project[URL], initStore: Map[abstractions.Addr, Value], globalHeap: Boolean = true,
+                 val objectSensitivity: ObjectSensitivity = ObjectSensitivity.configured) extends GenericInstance:
     useInternersOf(proj)
     // Whether the store is a global state that only grows (its updates are weak). A global store is not part of the
     // states of the effect stack: not of the in- and out-states of fixpoint nodes, not of the states of jumps,
@@ -747,11 +771,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       if readTracker != null && Opts.cacheAcrossRounds && sys.env.get("STURDY_REDUNDANCY").contains("1") then
         val t = fix.RedundancyTracker(
           {
-            case FixIn.Jump(_, mth) => mth.toJava
+            case FixIn.Jump(_, mth, _) => mth.toJava
             case d => d.toString
           },
           {
-            case FixIn.Jump(0, _) => true
+            case FixIn.Jump(0, _, _) => true
             case _ => false
           },
           // STURDY_REDUNDANCY_DEBUG=<n>: prints the first n computations that repeat an earlier one with a different result
@@ -811,13 +835,13 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
               iteration = combinator
               // with Opts.restartFrames, recursive calls of a method restart its active frame with the joined in-state
               if Opts.restartFrames then iteration.setRestartable:
-                case FixIn.Jump(0, _) => true
+                case FixIn.Jump(0, _, _) => true
                 // with Opts.restartLoopsInInvocation, also the loop heads (the other jump targets), but only the frames
                 // of the current invocation of their method (the frames above the innermost frame of its entry)
-                case FixIn.Jump(_, _) => Opts.restartLoopsInInvocation
+                case FixIn.Jump(_, _, _) => Opts.restartLoopsInInvocation
                 case _ => false
               if Opts.restartFrames && Opts.restartLoopsInInvocation then iteration.setRestartOwner:
-                case FixIn.Jump(pc, mth) if pc != 0 => Some(FixIn.Jump(0, mth))
+                case FixIn.Jump(pc, mth, ctx) if pc != 0 => Some(FixIn.Jump(0, mth, ctx))
                 case _ => None
               combinator }
           )
@@ -835,13 +859,38 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // exceptions with the same target are joined, including the effect states they carry (see Exceptions)
     private given Lazy[EffectStack] = lazily(effectStack)
     override val except: JoinedExcept[Exc, ExcV] = new JoinedExcept[Exc, ExcV]
-    override val objAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext(site => PowersetAddr(Addr.Object(site)))
+    // object sensitivity (ObjectSensitivity): the context of an invocation of an instance method is the allocation
+    // site of its receiver followed by the context of the receiver's site (its heap context), up to k sites; the
+    // invocations on receivers that the analysis does not know exactly (several sites, arrays, unknown objects) are
+    // analyzed in the empty context. Static methods are analyzed in the context of their caller.
+    override def calleeContext(mth: Method, args: Seq[Value]): List[Site] =
+      if !objectSensitivity.enabled || mth.isStatic then currentContext
+      else args.headOption match
+        case Some(Value.ReferenceValue(r)) if !r.unknown && r.arrays.isEmpty && r.objects.size == 1 =>
+          r.objects.head.oid.addrs.toSeq match
+            case Seq(Addr.Object(s)) => receiverContext(s)
+            case _ => Nil
+        case _ => Nil
+
+    private def receiverContext(s: Site): List[Site] = s match
+      case Site.InContext(base, heapContext) => (base :: heapContext).take(objectSensitivity.k)
+      case base => List(base)
+
+    // heap cloning: the allocation sites of the instructions of the methods that are analyzed in a context are
+    // qualified by the context (its first `heap` sites). The fields of an object and the elements of an array are
+    // allocated together with the object or array, in the same context.
+    private def heapSite(site: Site): Site = site match
+      case Site.Instruction(_, _) if objectSensitivity.heap > 0 && currentContext.nonEmpty =>
+        Site.InContext(site, currentContext.take(objectSensitivity.heap))
+      case _ => site
+
+    override val objAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext(site => PowersetAddr(Addr.Object(heapSite(site))))
     override val objFieldAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
-      case Site.FieldInitialization(s, ident) => PowersetAddr(Addr.Field(s, ident))
+      case Site.FieldInitialization(s, ident) => PowersetAddr(Addr.Field(heapSite(s), ident))
       case site => throw IllegalArgumentException(s"unexpected site for field allocation: $site")
-    override val arrayAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext(site => PowersetAddr(Addr.Array(site)))
+    override val arrayAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext(site => PowersetAddr(Addr.Array(heapSite(site))))
     override val arrayValAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
-      case Site.ArrayElementInitialization(s, ix) => PowersetAddr(Addr.ArrayElement(s, ix))
+      case Site.ArrayElementInitialization(s, ix) => PowersetAddr(Addr.ArrayElement(heapSite(s), ix))
       case site => throw IllegalArgumentException(s"unexpected site for array allocation: $site")
     override val staticAlloc: Allocator[AddrSet, Site] = AAllocatorFromContext:
       case Site.StaticInitialization(ident) => PowersetAddr(Addr.Static(ident))

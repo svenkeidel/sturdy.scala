@@ -175,7 +175,7 @@ object QualitasCallGraphs:
           w.println(s"# ${seconds}s depth ${frames.size}")
           frames.foreach { (dom, in) =>
             val d = dom match
-              case FixIn.Jump(pc, m) => s"${show(m)} @$pc"
+              case FixIn.Jump(pc, m, ctx) => s"${show(m)} @$pc${if ctx.isEmpty then "" else ctx.mkString(" [", ", ", "]")}"
               case d => d.toString
             w.println(s"$d\t${String.valueOf(in).take(4000)}")
           }
@@ -199,7 +199,7 @@ object QualitasCallGraphs:
     val projects = if argv.length > 1 then argv.tail.toSeq else root.listFiles().filter(_.isDirectory).map(_.getName).sorted.toSeq
     for p <- projects do
       val conf = readConf(p)
-      println(s"[$p] loading (java ${conf.java})")
+      println(s"[$p] loading (java ${conf.java}), ${AbstractInterpreter.ObjectSensitivity.configured}")
       val t0 = System.nanoTime()
       val proj = loadProject(conf)
       val appClasses = proj.allProjectClassFiles.size
@@ -252,6 +252,7 @@ object QualitasCallGraphs:
       try
         pw.println(s"status\t$status")
         pw.println(s"millis\t$millis")
+        pw.println(s"sensitivity\t${AbstractInterpreter.ObjectSensitivity.configured}")
         pw.println(s"outcome\t$outcome")
         pw.println(s"edges\t${edges.length}")
         pw.println(s"abstract_callees_dropped\t${edges.count(_._3.isAbstract)}")

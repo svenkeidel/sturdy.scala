@@ -59,7 +59,7 @@ object NjrProfiling:
     override def enterMethod_open(pc: Int, mth: Method)(using Fixed): Unit =
       val key = (mth, pc)
       counters.jumps(key) = counters.jumps.getOrElse(key, 0L) + 1
-      counters.jumpInStates.getOrElseUpdate(key, mutable.Set()) += effectStack.getInState(FixIn.Jump(pc, mth)).hashCode()
+      counters.jumpInStates.getOrElseUpdate(key, mutable.Set()) += effectStack.getInState(FixIn.Jump(pc, mth, invocationContext)).hashCode()
       val storeSize = if globalHeap then 0 else store.getState.size
       counters.storeSizeSum += storeSize
       counters.maxStoreSize = counters.maxStoreSize max storeSize
