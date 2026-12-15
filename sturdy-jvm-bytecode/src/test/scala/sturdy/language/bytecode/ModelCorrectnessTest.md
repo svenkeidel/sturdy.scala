@@ -179,7 +179,7 @@ are in 6 targets (`linkedHashMapPut`, `treeMapGet`; `futureGet`, `futureGetTimeo
 deep analysis does not run the tasks of a `ThreadPoolExecutor`; `enumValueOfMissing`); the infeasible exceptions of the JDK in `arrayDequePush`,
 `collectionsSort`, `hashMapPutAll` and `stackPop` are in `ModelCorrectness.infeasibleThrows`.
 
-**Coverage.** The analysis applies 906 models on the targets (operations and summary rules). About 608 are tested
+**Coverage.** The analysis applies 906 models on the targets (operations and summary rules). About 607 are tested
 by a probe whose comparison passes; 218 are excluded as `notDeep` (method handles, reflection, `Class`, XML parsers),
 18 are models of native methods, 29 are applied by the deep analysis as well (the leaf classes: `String`,
 `StringBuilder`, `Integer`, ...), and 37 are listed in `untested` (the deep analysis does not return from the
