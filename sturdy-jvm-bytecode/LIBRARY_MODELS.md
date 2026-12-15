@@ -43,7 +43,14 @@ summary (see [Summaries of library methods](#summaries-of-library-methods)), or 
 
 **Unmodeled library methods** return an unknown value of their return type; a method declared to return a `String`
 returns a computed string or `null` (a string only, for the methods in `LibraryResults`). They may throw the
-exceptions of their `throws` clause, including any subclass. Their effects on the program:
+exceptions of their `throws` clause, including any subclass. If the method returns an object of a library class,
+`LibraryAllocations` (strict mode) reads the bytecode of the method (and of the library methods it calls, the
+constructors of the receiver's class and the static initializers) to find what it returns: new objects of a class
+(with exact receivers, e.g., the `Rectangle2D.Double` of `Rectangle2D.Double.createIntersection` or the `Path2D.Double`
+of `AffineTransform.createTransformedShape`), the receiver or arguments (e.g., `Container.add` returns its argument,
+`PrintWriter.append` the receiver), and `null`. The result is then an object of the class at a view site of the call
+(`ViewKind.Returned`, the fields unknown) joined with the returned receiver and arguments, instead of an unknown value.
+Their effects on the program:
 
 * the contents of the collections and maps they get as arguments become unknown, since they may add anything (except
   for methods of immutable value classes such as boxes, `String`, `BigInteger`, `UUID`, and Guava's immutable
@@ -177,6 +184,30 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
   registered drivers and `deregister` of the `DriverAction` that `deregisterDriver` finds; template methods of the JDK (`AbstractCollection`, `AbstractList`, default methods,
   `InputStream.read(byte[])`, `DocumentBuilder.parse(InputStream)`, ...) are analyzed when the receiver only points to
   objects of the program.
+* **Views of the JDK**: the objects that the models allocate for the views of the JDK (iterators, key sets, entry
+  sets, enumerations, the wrappers of `Collections`, ...) have the private class of the JDK that the method returns,
+  e.g., `ArrayList.iterator()` returns an `ArrayList$Itr`, `HashMap.keySet()` a `HashMap$KeySet` and
+  `LinkedHashSet.iterator()` a `LinkedHashMap$LinkedKeyIterator`. `LibraryAllocations` (lenient mode) finds the class
+  from the bytecode of the method, following the fields that the receiver's constructors store; if the method may
+  return objects of several classes without a common subclass of the declared type (e.g., `Hashtable.keys` of an empty
+  table), the view has the declared type.
+* **Resources and properties**: `Class.getResourceAsStream`, `ClassLoader.getResourceAsStream`,
+  `getSystemResourceAsStream`, `getResource`, `getSystemResource` and `URL.openStream` of such URLs find the resources
+  of the program (`ProjectResources`, the class path of the project) and return a stream with their content (a view
+  `ViewKind.Resource`), or `null` if there is none. `Class.getClassLoader` returns one view of the abstract class
+  `ClassLoader` (`ViewKind.ClassLoader`) or `null`, so these models also apply to `getClass().getClassLoader()`.
+  `Properties.load` of such a stream parses the properties and puts the keys and values as string literals (one
+  abstract object per string, so that hundreds of values do not widen to an unknown string), so `getProperty` returns
+  the strings of the file (e.g., class names for `Class.forName`); other streams make the properties unknown (the
+  values already put are kept). `Properties(Properties defaults)`: `getProperty` also looks up the defaults;
+  `propertyNames` and `stringPropertyNames` return the keys.
+* **`StringTokenizer`**: the constructors store the string and the delimiters; `nextToken` and `nextElement` return
+  the tokens (string literals) of the strings that are known exactly (with or without the delimiters as tokens), any
+  string if the string may also be unknown, or `NoSuchElementException`. `nextToken(String)` changes the delimiters:
+  the later tokens are any string.
+* **`AccessController.doPrivileged`** (and `doPrivilegedWithCombiner`, with or without context and permissions): the
+  result of the action's `run`; the checked exceptions of a `PrivilegedExceptionAction` are wrapped in a
+  `PrivilegedActionException`, unchecked exceptions propagate.
 * **Threads**: `Thread.start` runs the `run` method of the program's thread or of its task, as an alternative.
 * **`Objects.requireNonNull`**: the argument, or a `NullPointerException`; with a `Supplier` of the message, the
   supplier is called before the exception is thrown.
@@ -199,6 +230,8 @@ interpreter in `ReflectionLookup`):
   literals, several literals, or computed patterns to all classes and members of the program whose names match (at
   most 64 classes for a pattern). Lookups with a known class and name are exact for methods without parameters;
   otherwise the parameter types only exclude candidates, and `NoSuchMethodException` is possible.
+* `ClassLoader.loadClass(String)` resolves the name as `Class.forName`, without initializing the class (the analysis
+  has a single class namespace). For class loaders of the program, their `findClass` is called as an alternative.
 * `Method.invoke`, `Constructor.newInstance`, `Class.newInstance`, `Field.get/set` (and the primitive variants),
   `setAccessible` and `Array.newInstance/getLength/get/set` access the reflected members with the checks of the JVM,
   decided in three-valued logic, pass only arguments of the parameter type, and wrap the exceptions of invoked methods

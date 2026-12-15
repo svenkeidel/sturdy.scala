@@ -5,7 +5,7 @@ import org.opalj.br.analyses.Project
 import sturdy.data.MayJoin.WithJoin
 import sturdy.effect.failure.Failure
 import sturdy.language.bytecode.abstractions.{Addr, AddrSet, FieldIdent, InvokeType, Site, StaticMethodDeclaration, StringPattern, ViewKind}
-import sturdy.language.bytecode.ServiceProviders
+import sturdy.language.bytecode.{ProjectResources, ServiceProviders}
 import sturdy.language.bytecode.generic.{JDKModels, ReflectionLookup}
 import sturdy.language.bytecode.util.ClassTypeValues
 import sturdy.values.references.PowersetAddr
@@ -153,6 +153,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private val IteratorType = ClassType("java/util/Iterator")
   private val ListIteratorType = ClassType("java/util/ListIterator")
   private val EnumerationType = ClassType("java/util/Enumeration")
+  private val InputStreamType = ClassType("java/io/InputStream")
+  private val URLType = ClassType("java/net/URL")
   private val DictionaryType = ClassType("java/util/Dictionary")
   private val StackType = ClassType("java/util/Stack")
   private val VectorType = ClassType("java/util/Vector")
@@ -247,6 +249,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => Seq(Source.Unknown)
       // the contents of a lambda (whose method calls its implementation) are unknown
       case Some(ViewKind.Lambda(_, _)) => Seq(Source.Unknown)
+      case Some(ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader) => Seq(Source.Unknown)
 
   // the contents of a slot, None if the slot is empty
   private def read(v: Value, slot: Slot)(using site: Site): Option[Value] =
@@ -361,7 +364,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // a view of the contents of the backing object, allocated at the call site
   private def view(kind: ViewKind, backingValue: Value, cls: ClassType)(using site: Site): Value =
-    val v = interp.createObject(cls)(using Site.LibraryView(kind, site))
+    val v = interp.createObject(viewClass(cls))(using Site.LibraryView(kind, site))
     v.asRef.objects.foreach(o => store.write(fieldAddr(o, Backing), backingValue))
     v
 
@@ -370,7 +373,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // a collection with its own contents, allocated at the call site
   private def owned(cls: ClassType)(using site: Site): Value =
-    interp.createObject(cls)(using Site.LibraryView(ViewKind.Owned, site))
+    interp.createObject(viewClass(cls))(using Site.LibraryView(ViewKind.Owned, site))
 
   // -------------------------------------------------------------------------------------------------------------
   // calls of methods of the program by library methods
@@ -401,6 +404,30 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     val callingClass = project.classFile(ClassType.Object).get
     objectOps.invokeMethod(site, invokeType, callingClass)(
       StaticMethodDeclaration(declaringClass, name, MethodDescriptor(descriptor)), receiver, args)(interp.invokeWrapper)
+
+  // -------------------------------------------------------------------------------------------------------------
+  // java.security.AccessController: doPrivileged runs the action (the analysis has no security manager and ignores the
+  // access control context). The run method of a PrivilegedExceptionAction may throw checked exceptions, which
+  // doPrivileged wraps in a PrivilegedActionException; unchecked exceptions and errors propagate unchanged.
+
+  private val PrivilegedActionType = ClassType("java/security/PrivilegedAction")
+  private val PrivilegedExceptionActionType = ClassType("java/security/PrivilegedExceptionAction")
+  private val PrivilegedActionExceptionType = ClassType("java/security/PrivilegedActionException")
+  private val RuntimeExceptionType = ClassType("java/lang/RuntimeException")
+  private val ErrorType = ClassType("java/lang/Error")
+
+  override def accessControllerDoPrivileged(action: Value, exceptionAction: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
+    val actionType = if exceptionAction then PrivilegedExceptionActionType else PrivilegedActionType
+    def run(): Value = nonNull(action)(a => callResult(a, actionType, "run", "()Ljava/lang/Object;", Seq(), InvokeType.Interface))
+    if !exceptionAction then Some(run())
+    else Some(interp.catchThrown(run()): exc =>
+      val r = exc.asRef
+      val unchecked = r.objects.filter(o => isSubtype(o.cls.thisType, RuntimeExceptionType) || isSubtype(o.cls.thisType, ErrorType))
+      val checked = r.objects -- unchecked
+      alternatives(
+        Option.when(unchecked.nonEmpty || r.unknown)(() =>
+          interp.throwValue(Value.ReferenceValue(AbstractReference(unchecked, Set(), r.unknown, false)))).toSeq ++
+        Option.when(checked.nonEmpty || r.unknown)(() => interp.throwClass(site)(PrivilegedActionExceptionType)).toSeq))
 
   // -------------------------------------------------------------------------------------------------------------
   // java.lang.ThreadLocal: the value of a thread local object is stored at a synthetic field of the object (the
@@ -966,10 +993,12 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // a comparison of the values a and b by the library, in either direction: with the comparator if it is not null,
   // otherwise (no comparator, or a comparator that may be null) with compareTo. The alternatives are separate
   // computations: a comparison that always throws (e.g., compareTo of an object of the program that is not
-  // Comparable) does not cut off the other ones.
+  // Comparable) does not cut off the other ones. A comparator of the library (e.g., Comparator.naturalOrder or
+  // Collections.reverseOrder, whose results the analysis infers from the bytecode, see LibraryAllocations) or an
+  // unknown comparator may call compareTo of the values.
   private def compare(comparator: Option[Value], a: Value, b: Value)(using site: Site, fixed: Fixed): Unit =
     val cmp = comparator.map(_.asRef)
-    val natural = Option.when(cmp.forall(_.mayBeNull))(Seq(
+    val natural = Option.when(cmp.forall(c => c.mayBeNull || c.unknown || c.objects.exists(!isProgramObject(_))))(Seq(
       () => { callBack(a, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(b), InvokeType.Interface); void },
       () => { callBack(b, ComparableType, "compareTo", "(Ljava/lang/Object;)I", Seq(a), InvokeType.Interface); void })).toSeq.flatten
     val withComparator = cmp.filter(!_.isDefinitelyNull).map(c => Value.ReferenceValue(c.copy(maybeNull = false))).toSeq.flatMap(c => Seq(
@@ -1002,7 +1031,25 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       case _ => ClassType.Object
     Some(interp.createObject(ClassType("java/lang/invoke/MethodHandles$Lookup"))(using Site.LookupObject(caller, 0x5f)))
 
+  // the library methods whose models are applied, the innermost first, with the class of their receiver (see viewClass)
+  private var modeledCalls: List[(Method, Option[ClassType])] = Nil
+
   override def invoke(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val receiver = if mth.isStatic then None else args.headOption.flatMap(a => a match
+      case Value.ReferenceValue(r) if r.objects.size == 1 => Some(r.objects.head.cls.thisType)
+      case _ => None)
+    modeledCalls = (mth, receiver) :: modeledCalls
+    try invokeModel(mth, args) finally modeledCalls = modeledCalls.tail
+
+  // the class of a view (or of a collection with its own contents) that the model of the library method returns: the
+  // class of the object that the method of the JDK returns when called on the receiver (e.g., ArrayList$Itr for
+  // ArrayList.iterator(), see LibraryAllocations), or the interface (e.g., Iterator) if that class is not known
+  private def viewClass(cls: ClassType): ClassType = modeledCalls.headOption match
+    case Some((mth, receiver)) if mth.returnType.isReferenceType && project.classHierarchy.isSubtypeOf(cls, mth.returnType.asReferenceType) || mth.returnType == cls =>
+      LibraryAllocations.of(project).returnedClass(mth, receiver, cls).getOrElse(cls)
+    case _ => cls
+
+  private def invokeModel(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
     super.invoke(mth, args).orElse:
       if mth.isStatic then None
       else onContainer(args.head)(o => Option.when(isView(o)):
@@ -1078,19 +1125,127 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // Properties (a Hashtable of the model): getProperty returns the value of the key if it is a string (otherwise null,
   // or the default value)
+  // The defaults (Properties(Properties)) are at a synthetic field: getProperty also returns their values.
   private def propertyValue(props: Value, key: Value)(using Site, Fixed): Option[Value] = container(props): o =>
     nonNull(key): k =>
       compareKey(o, k)
-      val values = read(selfOf(o), Slot.Values).map: v =>
+      val values = (selfOf(o) +: propertyDefaults(o)).flatMap(p => read(p, Slot.Values).toSeq).map: v =>
         val r = v.asRef
         Value.ReferenceValue(r.copy(objects = r.objects.filter(_.cls.thisType == ClassType.String),
           arrays = Set(), maybeNull = true))
-      values.getOrElse(nullValue)
+      if values.isEmpty then nullValue else joinAll(values.map(v => () => v))
+
+  private val PropertiesType = ClassType("java/util/Properties")
+  private val PropertiesDefaults = FieldIdent(PropertiesType, "$defaults", PropertiesType)
+
+  // the defaults of the properties and their defaults (up to a depth); unknown defaults are unknown containers
+  private def propertyDefaults(o: AbstractObject, depth: Int = 0): Seq[Value] =
+    if depth > 4 then Seq(unknownValue)
+    else store.read(fieldAddr(o, PropertiesDefaults)).toOption.toSeq.flatMap: d =>
+      val r = d.asRef
+      val objects = r.objects.filter(isContainer)
+      Option.when(objects.nonEmpty)(Value.ReferenceValue(AbstractReference(objects, Set(), false, false))).toSeq ++
+        objects.toSeq.flatMap(propertyDefaults(_, depth + 1)) ++
+        Option.when(r.unknown || r.objects.exists(!isContainer(_)))(unknownValue)
+
+  override def propertiesInitDefaults(props: Value, defaults: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    container(props): o =>
+      store.write(fieldAddr(o, PropertiesDefaults), defaults)
+      void
   override def propertiesGetProperty(props: Value, key: Value)(using site: Site, fixed: Fixed): Option[Value] = propertyValue(props, key)
   override def propertiesGetProperty(props: Value, key: Value, defaultValue: Value)(using site: Site, fixed: Fixed): Option[Value] =
     propertyValue(props, key).map(v => joinAll(Seq(() => v, () => defaultValue)))
   override def propertiesSetProperty(props: Value, key: Value, value: Value)(using site: Site, fixed: Fixed): Option[Value] =
     onContainer(props)(_ => Some(nonNull(key)(k => nonNull(value)(v => put(props, k, v).get))))
+
+  // Properties.load: the properties of a resource of the program (see resourceStream) are put as string literals;
+  // the properties of other streams are unknown. The stream may be malformed (IllegalArgumentException for a
+  // malformed \uxxxx escape) or fail (IOException).
+  override def propertiesLoad(props: Value, in: Value)(using site: Site, fixed: Fixed): Option[Value] = container(props): o =>
+    nonNull(in): s =>
+      val r = s.asRef
+      r.objects.foreach: so =>
+        sites(so).toSeq match
+          case Seq(Site.LibraryView(ViewKind.Resource(path), _)) =>
+            ProjectResources.read(project, path).foreach: bytes =>
+              val loaded = java.util.Properties()
+              try
+                loaded.load(java.io.ByteArrayInputStream(bytes))
+                loaded.stringPropertyNames().forEach(k => put(props, interp.makeStringObj(k), interp.makeStringObj(loaded.getProperty(k))))
+              catch case _: IllegalArgumentException => ()
+          case _ => makeUnknown(props, "Properties.load of a stream that is not a resource")
+      if r.unknown || r.arrays.nonEmpty then makeUnknown(props, "Properties.load of a stream that is not a resource")
+      mayThrow(void, ClassType("java/io/IOException"), IllegalArgumentException)
+  // the names of the properties and of their defaults (if they have defaults, the names are unknown)
+  override def propertiesPropertyNames(props: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onContainer(props)(o => Some(if propertyDefaults(o).isEmpty then view(ViewKind.Elements, selfOf(o), EnumerationType) else owned(EnumerationType)))
+  override def propertiesStringPropertyNames(props: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    onContainer(props)(o => Some(if propertyDefaults(o).isEmpty then view(ViewKind.Elements, selfOf(o), SetType) else owned(SetType)))
+
+  // the stream of a resource of the program (ProjectResources): a view of the resource (ByteArrayInputStream, as
+  // the concrete interpreter), null if the program has no resource with the name. The streams of names that are not
+  // known exactly are unknown, or null.
+  private def resourceStream(name: Value)(path: String => Option[String])(using site: Site): Value =
+    onString(name): c =>
+      alternatives(c.map:
+        case StringPattern.Exact(n) => () => path(n) match
+          case Some(p) if ProjectResources.read(project, p).isDefined =>
+            interp.createObject(ClassType("java/io/ByteArrayInputStream"))(using Site.LibraryView(ViewKind.Resource(p), site))
+          case Some(_) => nullValue
+          case None => joinAll(Seq(() => unknownOf(InputStreamType), () => nullValue))
+        case _ => () => joinAll(Seq(() => unknownOf(InputStreamType), () => nullValue)))
+
+  // the URL of a resource of the program: a view of the resource, null if the program has no resource with the name;
+  // the URLs of names that are not known exactly are unknown, or null. openStream of the view is the stream of the
+  // resource.
+  private def resourceURL(name: Value)(path: String => Option[String])(using site: Site): Value =
+    onString(name): c =>
+      alternatives(c.map:
+        case StringPattern.Exact(n) => () => path(n) match
+          case Some(p) if ProjectResources.read(project, p).isDefined =>
+            interp.createObject(URLType)(using Site.LibraryView(ViewKind.Resource(p), site))
+          case Some(_) => nullValue
+          case None => joinAll(Seq(() => unknownOf(URLType), () => nullValue))
+        case _ => () => joinAll(Seq(() => unknownOf(URLType), () => nullValue)))
+
+  // the path of a resource relative to the class (Class.getResource and getResourceAsStream)
+  private def relativePath(c: Value)(n: String): Option[String] =
+    if n.startsWith("/") then Some(n.drop(1))
+    else c.asRef.objects.toSeq.map(classObjectType) match
+      case Seq(Some(ct: ClassType)) if !c.asRef.unknown => Some(ProjectResources.nameRelativeTo(ct, n))
+      case _ => None
+
+  override def classGetResource(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(cls)(c => resourceURL(name)(relativePath(c))))
+  override def classLoaderGetResource(loader: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(loader)(_ => resourceURL(name)(Some(_))))
+  override def classLoaderGetSystemResource(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(resourceURL(name)(Some(_)))
+
+  // openStream of the URL of a resource; the streams of other URLs (and of unknown URLs) are unknown
+  override def urlOpenStream(url: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val r = url.asRef
+    val paths = r.objects.toSeq.map(o => sites(o).toSeq match
+      case Seq(Site.LibraryView(ViewKind.Resource(p), _)) => Some(p)
+      case _ => None)
+    Option.when(paths.exists(_.isDefined)):
+      nonNull(url)(_ => mayThrow(alternatives(paths.flatten.distinct.map(p => () =>
+        interp.createObject(ClassType("java/io/ByteArrayInputStream"))(using Site.LibraryView(ViewKind.Resource(p), site))) ++
+        Option.when(r.unknown || r.arrays.nonEmpty || paths.exists(_.isEmpty))(() => unknownOf(InputStreamType))),
+        ClassType("java/io/IOException")))
+
+  override def classGetResourceAsStream(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(cls): c =>
+      val types = c.asRef.objects.toSeq.map(classObjectType)
+      resourceStream(name): n =>
+        if n.startsWith("/") then Some(n.drop(1))
+        else types match
+          case Seq(Some(ct: ClassType)) if !c.asRef.unknown => Some(ProjectResources.nameRelativeTo(ct, n))
+          case _ => None)
+  override def classLoaderGetResourceAsStream(loader: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(loader)(_ => resourceStream(name)(Some(_))))
+  override def classLoaderGetSystemResourceAsStream(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(resourceStream(name)(Some(_)))
 
   // the constructors
   // the initial capacity must be at least the minimum
@@ -1115,12 +1270,19 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       void
   override def containerInitFromMap(c: Value, source: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
     val self = selfOf(o)
-    nonNull(source): m =>
+    // the constructor of RenderingHints accepts null (no hints), the constructors of the other maps throw a
+    // NullPointerException
+    def fromMap(m: Value): Value =
       read(m, Slot.Elements).foreach(write(self, Slot.Elements, _))
       read(m, Slot.Values).foreach(write(self, Slot.Values, _))
       read(m, Slot.Comparator).foreach(write(self, Slot.Comparator, _))
       read(m, Slot.Elements).foreach(compareKey(o, _))
       void
+    val r = source.asRef
+    if o.cls.thisType == ClassType("java/awt/RenderingHints") && r.mayBeNull then
+      if r.isDefinitelyNull then void
+      else alternatives(Seq(() => fromMap(Value.ReferenceValue(r.copy(maybeNull = false))), () => void))
+    else nonNull(source)(fromMap)
   override def containerInitComparator(c: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
     write(selfOf(o), Slot.Comparator, comparator)
     void
@@ -2052,6 +2214,84 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private val NegativeArraySizeException = ClassType("java/lang/NegativeArraySizeException")
 
   private def strings(c: Content): Value = interp.computedStrings(if c.isEmpty then Seq(Top) else c)
+
+  // a computed string with the content
+  private def computedString(s: String): Value = interp.computedStrings(Seq(Exact(s)))
+
+  // the strings that the value definitely is one of (not null, not unknown)
+  private def knownStrings(v: Value): Option[Seq[String]] =
+    val r = v.asRef
+    if r.unknown || r.maybeNull || r.arrays.nonEmpty || r.objects.isEmpty then None
+    else
+      val c = contentOf(v)
+      Option.when(c.nonEmpty && c.forall(_.exact.isDefined))(c.flatMap(_.exact).distinct)
+
+  // java.util.StringTokenizer: the string, the delimiters and whether delimiters are returned are at synthetic fields
+  // of the tokenizer; nextToken returns the tokens of the strings if they are known exactly, otherwise any string.
+  // nextToken(String) changes the delimiters (its summary returns any string), the tokens are then unknown.
+  private val StringTokenizerType = ClassType("java/util/StringTokenizer")
+  private val TokenizerString = FieldIdent(StringTokenizerType, "$string", ClassType.String)
+  private val TokenizerDelimiters = FieldIdent(StringTokenizerType, "$delimiters", ClassType.String)
+  // whether the delimiters are returned: "false" for the constructors without the flag, otherwise not known (the
+  // numbers of the analysis are unit values)
+  private val TokenizerReturnDelimiters = FieldIdent(StringTokenizerType, "$returnDelimiters", ClassType.String)
+
+  private def tokenizerInit(t: Value, str: Value, delimiters: Value, returnDelimiters: Value)(using Site): Option[Value] =
+    Some(nonNull(str): s =>
+      t.asRef.objects.foreach: o =>
+        store.write(fieldAddr(o, TokenizerString), s)
+        store.write(fieldAddr(o, TokenizerDelimiters), delimiters)
+        store.write(fieldAddr(o, TokenizerReturnDelimiters), returnDelimiters)
+      void)
+  override def stringTokenizerInit(t: Value, str: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    tokenizerInit(t, str, computedString(" \t\n\r\f"), computedString("false"))
+  override def stringTokenizerInit(t: Value, str: Value, delimiters: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    tokenizerInit(t, str, delimiters, computedString("false"))
+  override def stringTokenizerInit(t: Value, str: Value, delimiters: Value, returnDelimiters: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    tokenizerInit(t, str, delimiters, unknownOf(ClassType.String))
+
+  // the tokens of the strings of each tokenizer: the tokens of the strings that are known exactly, and any string
+  // (Top) if the string or the delimiters may also be unknown (e.g., freemind's preferences are properties loaded from
+  // a file, with defaults loaded from a resource: the tokens of the defaults are known)
+  override def stringTokenizerNextToken(t: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val r = t.asRef
+    if r.objects.isEmpty || r.unknown then None
+    else
+      val tokens: Seq[(Seq[String], Boolean)] = r.objects.toSeq.map: o =>
+        def field(f: FieldIdent) = store.read(fieldAddr(o, f)).toOption
+        val (strs, unknownStr) = field(TokenizerString).map(partialStrings).getOrElse((Seq(), true))
+        knownStrings(field(TokenizerDelimiters).getOrElse(unknownValue)) match
+          case None => (Seq(), true)
+          case Some(delims) =>
+            val returned = field(TokenizerReturnDelimiters).flatMap(knownStrings) match
+              case Some(Seq("false")) => Seq(false)
+              case _ => Seq(false, true)
+            ((for s <- strs; d <- delims; ret <- returned; tok <- tokenize(s, d, ret) yield tok), unknownStr)
+      val known = tokens.flatMap(_._1).distinct
+      val anyString = tokens.exists(_._2)
+      Some(nonNull(t)(_ =>
+        if known.isEmpty && !anyString then throwClass(NoSuchElementException)
+        else mayThrow(alternatives(known.map(tok => () => interp.makeStringObj(tok)) ++
+          Option.when(anyString)(() => interp.computedStrings(Seq(Top)))), NoSuchElementException)))
+
+  // the strings that the value is known to be (exactly), and whether it may also be another (unknown) string
+  private def partialStrings(v: Value): (Seq[String], Boolean) =
+    val r = v.asRef
+    val strings = r.objects.filter(_.cls.thisType == ClassType.String)
+    val c = if strings.isEmpty then Seq() else contentOf(Value.ReferenceValue(AbstractReference(strings, Set(), false, false)))
+    (c.flatMap(_.exact).distinct, r.unknown || c.exists(_.exact.isEmpty) || strings.size < r.objects.size)
+
+  // the token after the change of the delimiters starts at the position of the previous token, which the model does
+  // not track: the delimiters become unknown, and the summary of nextToken(String) returns any string
+  override def stringTokenizerNextTokenWithDelimiters(t: Value, delimiters: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    t.asRef.objects.foreach(o => store.write(fieldAddr(o, TokenizerDelimiters), unknownOf(ClassType.String)))
+    None
+
+  private def tokenize(s: String, delimiters: String, returnDelimiters: Boolean): Seq[String] =
+    val t = java.util.StringTokenizer(s, delimiters, returnDelimiters)
+    val tokens = scala.collection.mutable.ArrayBuffer[String]()
+    while t.hasMoreTokens do tokens += t.nextToken()
+    tokens.toSeq
 
 
 

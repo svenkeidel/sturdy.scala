@@ -93,6 +93,15 @@ enum HandleMode:
 
 // the kinds of objects allocated at Site.LibraryView
 enum ViewKind:
+  // an object that a library method without a model returns: an object of the class that the method allocates (or
+  // of a subclass), see analyses.LibraryAllocations; its contents are unknown
+  case Returned
+  // the class loader of the classes (Class.getClassLoader, see analyses.AbstractReflectionModel): an object of class
+  // ClassLoader, whose methods getResource, getResourceAsStream and loadClass have models
+  case ClassLoader
+  // a stream of a resource of the program (the path of the resource, see ProjectResources), which
+  // ClassLoader.getResourceAsStream returns and Properties.load reads
+  case Resource(path: String)
   // a collection or iterator whose elements are the elements of the backing object (the keys of a map)
   case Elements
   // a collection or iterator whose elements are the values of the backing map

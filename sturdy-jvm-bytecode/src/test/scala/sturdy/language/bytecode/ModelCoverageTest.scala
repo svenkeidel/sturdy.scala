@@ -121,6 +121,7 @@ class ModelCoverageTest extends AnyFunSuite:
   // the rules of the summaries that the tests cannot apply (by an example method of the rule), with the reason
   private val superseded = "superseded by the model of string builders (AbstractJDKModels), which applies to every receiver"
   private val timerThread = "the constructors of Timer start the timer thread, which the concrete interpreter runs to completion, but which waits for tasks forever"
+  private val awtEventThread = "the event dispatch thread of AWT needs the toolkit, whose natives the concrete interpreter does not model"
   val untestedSummaries: Map[String, String] = Map(
     "java/lang/StringBuilder.<init>(I)V" -> superseded,
     "java/lang/StringBuilder.<init>(Ljava/lang/String;)V" -> superseded,
@@ -133,6 +134,9 @@ class ModelCoverageTest extends AnyFunSuite:
     "java/lang/System.setOut(Ljava/io/PrintStream;)V" -> "the concrete interpreter has no model of the native setOut0",
     "java/lang/System.setErr(Ljava/io/PrintStream;)V" -> "the concrete interpreter has no model of the native setErr0",
     "java/lang/System.setIn(Ljava/io/InputStream;)V" -> "the concrete interpreter has no model of the native setIn0",
+    "javax/swing/SwingUtilities.invokeLater(Ljava/lang/Runnable;)V" -> awtEventThread,
+    "javax/swing/SwingUtilities.invokeAndWait(Ljava/lang/Runnable;)V" -> awtEventThread,
+    "javax/swing/SwingUtilities.isEventDispatchThread()Z" -> awtEventThread,
     "java/lang/System.setSecurityManager(Ljava/lang/SecurityManager;)V" ->
       "the concrete interpreter throws a NullPointerException (System's state of the security manager is not initialized)")
 

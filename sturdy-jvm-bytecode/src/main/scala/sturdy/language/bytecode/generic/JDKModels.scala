@@ -75,6 +75,10 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   // the constructors of java.lang.Thread with a task, setUncaughtExceptionHandler and start: the concrete interpreter
   // executes their bytecode (start calls start0); the analysis, which does not analyze the JDK, records the task and
   // the handler, and runs the task when the thread is started
+  // AccessController.doPrivileged and doPrivilegedWithCombiner (with or without an access control context and
+  // permissions, which the model ignores): the result of the run method of the action. The checked exceptions of a
+  // PrivilegedExceptionAction are wrapped in a PrivilegedActionException
+  def accessControllerDoPrivileged(action: V, exceptionAction: Boolean)(using Site, Fixed): Option[V] = None
   def threadInitWithTask(thread: V, task: V)(using Site, Fixed): Option[V] = None
   def threadSetUncaughtExceptionHandler(thread: V, handler: V)(using Site, Fixed): Option[V] = None
   def threadStart(thread: V)(using Site, Fixed): Option[V] = None
@@ -542,6 +546,29 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def propertiesGetProperty(props: V, key: V)(using Site, Fixed): Option[V] = None
   def propertiesGetProperty(props: V, key: V, defaultValue: V)(using Site, Fixed): Option[V] = None
   def propertiesSetProperty(props: V, key: V, value: V)(using Site, Fixed): Option[V] = None
+  def propertiesLoad(props: V, in: V)(using Site, Fixed): Option[V] = None
+  def propertiesPropertyNames(props: V)(using Site, Fixed): Option[V] = None
+  def propertiesStringPropertyNames(props: V)(using Site, Fixed): Option[V] = None
+
+  // the resources of the program (ProjectResources): the streams of the resources that the class loader of the
+  // application finds on the class path
+  def classGetResourceAsStream(cls: V, name: V)(using Site, Fixed): Option[V] = None
+  def classLoaderGetResourceAsStream(loader: V, name: V)(using Site, Fixed): Option[V] = None
+  def classLoaderGetSystemResourceAsStream(name: V)(using Site, Fixed): Option[V] = None
+  def classGetResource(cls: V, name: V)(using Site, Fixed): Option[V] = None
+  def classLoaderGetResource(loader: V, name: V)(using Site, Fixed): Option[V] = None
+  def classLoaderGetSystemResource(name: V)(using Site, Fixed): Option[V] = None
+  def urlOpenStream(url: V)(using Site, Fixed): Option[V] = None
+  // Properties(Properties defaults): getProperty looks up the keys that the properties do not have in the defaults
+  def propertiesInitDefaults(props: V, defaults: V)(using Site, Fixed): Option[V] = None
+
+  // java.util.StringTokenizer: the tokens of the string
+  def stringTokenizerInit(t: V, str: V)(using Site, Fixed): Option[V] = None
+  def stringTokenizerInit(t: V, str: V, delimiters: V)(using Site, Fixed): Option[V] = None
+  def stringTokenizerInit(t: V, str: V, delimiters: V, returnDelimiters: V)(using Site, Fixed): Option[V] = None
+  def stringTokenizerNextToken(t: V)(using Site, Fixed): Option[V] = None
+  // nextToken(String) changes the delimiters
+  def stringTokenizerNextTokenWithDelimiters(t: V, delimiters: V)(using Site, Fixed): Option[V] = None
 
   // -------------------------------------------------------------------------------------------------------------
   // java.util.Iterator, ListIterator, Enumeration and Map.Entry
@@ -705,6 +732,16 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/lang/Thread.currentCarrierThread()Ljava/lang/Thread;")(_ => threadCurrentCarrierThread()),
     op(s"java/lang/Thread.ensureMaterializedForStackWalk($Obj)V")(a => threadEnsureMaterializedForStackWalk(a(0))),
     op(s"java/lang/Thread.dumpThreads([Ljava/lang/Thread;)[[Ljava/lang/StackTraceElement;")(a => threadDumpThreads(a(0))),
+    op(s"java/security/AccessController.doPrivileged(Ljava/security/PrivilegedAction;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = false)),
+    op(s"java/security/AccessController.doPrivileged(Ljava/security/PrivilegedAction;Ljava/security/AccessControlContext;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = false)),
+    op(s"java/security/AccessController.doPrivileged(Ljava/security/PrivilegedAction;Ljava/security/AccessControlContext;[Ljava/security/Permission;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = false)),
+    op(s"java/security/AccessController.doPrivileged(Ljava/security/PrivilegedExceptionAction;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = true)),
+    op(s"java/security/AccessController.doPrivileged(Ljava/security/PrivilegedExceptionAction;Ljava/security/AccessControlContext;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = true)),
+    op(s"java/security/AccessController.doPrivileged(Ljava/security/PrivilegedExceptionAction;Ljava/security/AccessControlContext;[Ljava/security/Permission;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = true)),
+    op(s"java/security/AccessController.doPrivilegedWithCombiner(Ljava/security/PrivilegedAction;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = false)),
+    op(s"java/security/AccessController.doPrivilegedWithCombiner(Ljava/security/PrivilegedAction;Ljava/security/AccessControlContext;[Ljava/security/Permission;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = false)),
+    op(s"java/security/AccessController.doPrivilegedWithCombiner(Ljava/security/PrivilegedExceptionAction;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = true)),
+    op(s"java/security/AccessController.doPrivilegedWithCombiner(Ljava/security/PrivilegedExceptionAction;Ljava/security/AccessControlContext;[Ljava/security/Permission;)$Obj")(a => accessControllerDoPrivileged(a(0), exceptionAction = true)),
     op(s"java/lang/Thread.<init>(Ljava/lang/Runnable;)V")(a => threadInitWithTask(a(0), a(1))),
     op(s"java/lang/Thread.<init>(Ljava/lang/Runnable;$Str)V")(a => threadInitWithTask(a(0), a(1))),
     op(s"java/lang/Thread.<init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V")(a => threadInitWithTask(a(0), a(2))),
@@ -1008,7 +1045,24 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/util/Vector.copyInto([$Obj)V")(a => vectorCopyInto(a(0), a(1))),
     op(s"java/util/Properties.getProperty($Str)$Str")(a => propertiesGetProperty(a(0), a(1))),
     op(s"java/util/Properties.getProperty($Str$Str)$Str")(a => propertiesGetProperty(a(0), a(1), a(2))),
-    op(s"java/util/Properties.setProperty($Str$Str)$Obj")(a => propertiesSetProperty(a(0), a(1), a(2))))
+    op(s"java/util/Properties.setProperty($Str$Str)$Obj")(a => propertiesSetProperty(a(0), a(1), a(2))),
+    op(s"java/util/Properties.load(Ljava/io/InputStream;)V")(a => propertiesLoad(a(0), a(1))),
+    op(s"java/util/Properties.propertyNames()Ljava/util/Enumeration;")(a => propertiesPropertyNames(a(0))),
+    op(s"java/util/Properties.stringPropertyNames()Ljava/util/Set;")(a => propertiesStringPropertyNames(a(0))),
+    op(s"java/lang/Class.getResourceAsStream($Str)Ljava/io/InputStream;")(a => classGetResourceAsStream(a(0), a(1))),
+    op(s"java/lang/ClassLoader.getResourceAsStream($Str)Ljava/io/InputStream;")(a => classLoaderGetResourceAsStream(a(0), a(1))),
+    op(s"java/lang/ClassLoader.getSystemResourceAsStream($Str)Ljava/io/InputStream;")(a => classLoaderGetSystemResourceAsStream(a(0))),
+    op(s"java/lang/Class.getResource($Str)Ljava/net/URL;")(a => classGetResource(a(0), a(1))),
+    op(s"java/lang/ClassLoader.getResource($Str)Ljava/net/URL;")(a => classLoaderGetResource(a(0), a(1))),
+    op(s"java/lang/ClassLoader.getSystemResource($Str)Ljava/net/URL;")(a => classLoaderGetSystemResource(a(0))),
+    op(s"java/net/URL.openStream()Ljava/io/InputStream;")(a => urlOpenStream(a(0))),
+    op(s"java/util/Properties.<init>(Ljava/util/Properties;)V")(a => propertiesInitDefaults(a(0), a(1))),
+    op(s"java/util/StringTokenizer.<init>($Str)V")(a => stringTokenizerInit(a(0), a(1))),
+    op(s"java/util/StringTokenizer.<init>($Str$Str)V")(a => stringTokenizerInit(a(0), a(1), a(2))),
+    op(s"java/util/StringTokenizer.<init>($Str${Str}Z)V")(a => stringTokenizerInit(a(0), a(1), a(2), a(3))),
+    op(s"java/util/StringTokenizer.nextToken()$Str")(a => stringTokenizerNextToken(a(0))),
+    op(s"java/util/StringTokenizer.nextElement()$Obj")(a => stringTokenizerNextToken(a(0))),
+    op(s"java/util/StringTokenizer.nextToken($Str)$Str")(a => stringTokenizerNextTokenWithDelimiters(a(0), a(1))))
 
   // a family of methods: the methods of the classes of the JDK that are subtypes of one of the types, by their name
   // and descriptor

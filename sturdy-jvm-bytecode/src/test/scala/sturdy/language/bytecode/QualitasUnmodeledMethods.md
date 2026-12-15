@@ -15,173 +15,184 @@ unmodeled methods of the JDK.
 Calls that the analysis resolves to a JDK method that has neither a model nor a summary
 (`AbstractInterpreter.Instance.libraryModel`). A model or summary for one of these methods makes its result known.
 
-| Call sites | Method | Projects |
-|---|---|---|
-| 58 | `java.awt.geom.AffineTransform: java.awt.Shape createTransformedShape(java.awt.Shape)` | batik |
-| 53 | `java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedAction)` | batik, xerces2.10, xerces2.12 |
-| 40 | `java.awt.image.ColorModel: java.awt.color.ColorSpace getColorSpace()` | batik |
-| 39 | `java.awt.geom.RectangularShape: java.lang.Object clone()` | batik |
-| 37 | `java.awt.image.renderable.RenderContext: java.awt.geom.AffineTransform getTransform()` | batik |
-| 35 | `java.awt.color.ColorSpace: java.awt.color.ColorSpace getInstance(int)` | batik |
-| 33 | `java.awt.image.renderable.RenderContext: java.awt.RenderingHints getRenderingHints()` | batik |
-| 33 | `java.awt.image.renderable.RenderContext: java.awt.Shape getAreaOfInterest()` | batik |
-| 26 | `java.util.Locale: java.util.Locale getDefault()` | batik, freemind, xerces2.10, xerces2.12 |
-| 25 | `java.awt.geom.Path2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 23 | `java.lang.ClassLoader: java.lang.Class loadClass(java.lang.String)` | axion, batik, freemind, xerces2.10, xerces2.12 |
-| 22 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform createInverse()` | batik |
-| 21 | `java.awt.Rectangle: java.awt.Rectangle intersection(java.awt.Rectangle)` | batik |
-| 20 | `java.awt.image.BufferedImage: java.awt.image.WritableRaster getRaster()` | batik |
-| 19 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getTranslateInstance(double,double)` | batik |
-| 18 | `java.awt.Cursor: java.awt.Cursor getPredefinedCursor(int)` | batik |
-| 17 | `java.util.ResourceBundle: java.util.ResourceBundle getBundle(java.lang.String,java.util.Locale)` | batik, xerces2.10, xerces2.12 |
-| 16 | `javax.swing.KeyStroke: javax.swing.KeyStroke getKeyStroke(java.lang.String)` | freemind |
-| 15 | `java.awt.image.PackedColorModel: java.awt.image.SampleModel createCompatibleSampleModel(int,int)` | batik |
-| 14 | `java.awt.geom.Rectangle2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 14 | `org.xml.sax.InputSource: java.io.InputStream getByteStream()` | batik, xerces2.10, xerces2.12 |
-| 13 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getScaleInstance(double,double)` | batik |
-| 13 | `java.awt.image.BufferedImage: java.awt.image.ColorModel getColorModel()` | batik |
-| 12 | `java.awt.geom.AffineTransform: java.lang.Object clone()` | batik |
-| 12 | `java.awt.geom.Rectangle2D$Double: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 12 | `java.text.AttributedString: java.text.AttributedCharacterIterator getIterator()` | batik |
-| 11 | `java.nio.file.Paths: java.nio.file.Path get(java.lang.String,java.lang.String[])` | axion, batik, freemind, jasml, javacc5, javacc8, proguard4, xerces2.10, xerces2.12 |
-| 10 | `org.xml.sax.InputSource: java.io.Reader getCharacterStream()` | batik, xerces2.10, xerces2.12 |
-| 9 | `java.awt.Toolkit: java.awt.Toolkit getDefaultToolkit()` | batik, freemind |
-| 9 | `java.awt.geom.RectangularShape: java.awt.Rectangle getBounds()` | batik |
-| 9 | `java.awt.image.Raster: java.awt.image.WritableRaster createWritableRaster(java.awt.image.SampleModel,java.awt.Point)` | batik |
-| 9 | `java.lang.ExceptionInInitializerError: java.lang.Throwable getCause()` | axion, batik, jasml, javacc5, proguard4, xerces2.10 |
-| 9 | `java.net.URL: java.io.InputStream openStream()` | batik, freemind |
-| 9 | `java.nio.file.Files: java.util.stream.Stream walk(java.nio.file.Path,java.nio.file.FileVisitOption[])` | axion, batik, jasml, javacc5, javacc8, proguard4, xerces2.10, xerces2.12 |
-| 9 | `javax.swing.JFrame: java.awt.Container getContentPane()` | freemind |
-| 8 | `java.awt.Container: java.awt.Component add(java.awt.Component)` | freemind |
-| 8 | `java.awt.geom.AffineTransform: java.awt.geom.Point2D transform(java.awt.geom.Point2D,java.awt.geom.Point2D)` | batik |
-| 8 | `java.awt.geom.Area: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 8 | `org.xml.sax.SAXException: java.lang.Exception getException()` | batik, xerces2.12 |
-| 7 | `java.awt.image.BufferedImage: java.awt.Graphics2D createGraphics()` | batik |
-| 7 | `java.awt.image.BufferedImage: java.awt.image.SampleModel getSampleModel()` | batik |
-| 7 | `java.awt.image.DirectColorModel: java.awt.image.WritableRaster createCompatibleWritableRaster(int,int)` | batik |
-| 7 | `java.awt.image.SinglePixelPackedSampleModel: int[] getBitMasks()` | batik |
-| 7 | `java.lang.Thread: java.lang.Thread currentThread()` | axion, batik |
-| 6 | `java.awt.geom.Ellipse2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 6 | `java.awt.geom.Line2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 6 | `java.awt.geom.Point2D: java.lang.Object clone()` | batik |
-| 6 | `java.awt.geom.RoundRectangle2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 6 | `java.lang.String: byte[] getBytes(java.lang.String)` | batik, xerces2.10, xerces2.12 |
-| 6 | `java.net.URL: java.net.URLConnection openConnection()` | batik, freemind, xerces2.12 |
-| 5 | `java.awt.Rectangle: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 5 | `java.awt.image.ComponentColorModel: java.awt.image.SampleModel createCompatibleSampleModel(int,int)` | batik |
-| 5 | `java.awt.image.ComponentColorModel: java.awt.image.WritableRaster createCompatibleWritableRaster(int,int)` | batik |
-| 5 | `java.awt.image.Raster: java.awt.image.WritableRaster createWritableRaster(java.awt.image.SampleModel,java.awt.image.DataBuffer,java.awt.Point)` | batik |
-| 5 | `java.nio.file.Files: java.nio.file.Path createTempDirectory(java.lang.String,java.nio.file.attribute.FileAttribute[])` | axion, batik, javacc5, javacc8, proguard4 |
-| 5 | `java.util.regex.Pattern: java.util.regex.Pattern compile(java.lang.String)` | freemind |
-| 4 | `java.awt.BasicStroke: java.awt.Shape createStrokedShape(java.awt.Shape)` | batik |
-| 4 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getShearInstance(double,double)` | batik |
-| 4 | `java.awt.geom.Path2D$Float: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik |
-| 4 | `java.awt.image.BandCombineOp: java.awt.image.WritableRaster filter(java.awt.image.Raster,java.awt.image.WritableRaster)` | batik |
-| 4 | `java.awt.image.ColorConvertOp: java.awt.image.BufferedImage filter(java.awt.image.BufferedImage,java.awt.image.BufferedImage)` | batik |
-| 4 | `java.awt.image.ColorModel: int[] getComponentSize()` | batik |
-| 4 | `java.awt.image.PixelInterleavedSampleModel: java.awt.image.SampleModel createCompatibleSampleModel(int,int)` | batik |
-| 4 | `java.awt.image.SinglePixelPackedSampleModel: java.awt.image.SampleModel createCompatibleSampleModel(int,int)` | batik |
-| 4 | `java.awt.image.renderable.RenderContext: java.lang.Object clone()` | batik |
-| 4 | `java.lang.ClassLoader: java.io.InputStream getSystemResourceAsStream(java.lang.String)` | axion, batik, jasml |
-| 4 | `java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedExceptionAction)` | batik, xerces2.10, xerces2.12 |
-| 4 | `java.security.PrivilegedActionException: java.lang.Exception getException()` | batik, xerces2.10, xerces2.12 |
-| 4 | `java.util.Calendar: java.util.Calendar getInstance()` | batik |
-| 4 | `java.util.logging.Logger: java.util.logging.Logger getLogger(java.lang.String)` | freemind |
-| 3 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getRotateInstance(double,double,double)` | batik |
-| 3 | `java.awt.image.BufferedImage: java.awt.image.Raster getData()` | batik |
-| 3 | `java.awt.image.BufferedImage: java.awt.image.Raster getData(java.awt.Rectangle)` | batik |
-| 3 | `java.awt.image.BufferedImage: java.lang.Object getProperty(java.lang.String)` | batik |
-| 3 | `java.io.RandomAccessFile: java.io.FileDescriptor getFD()` | axion |
-| 3 | `java.lang.System: java.util.Properties getProperties()` | javacc5, javacc8, proguard4 |
-| 3 | `java.nio.file.Files: byte[] readAllBytes(java.nio.file.Path)` | axion, xerces2.10, xerces2.12 |
-| 3 | `java.security.DigestOutputStream: java.security.MessageDigest getMessageDigest()` | javacc5, javacc8 |
-| 3 | `java.security.MessageDigest: java.security.MessageDigest getInstance(java.lang.String)` | javacc5, javacc8 |
-| 3 | `java.util.Properties: java.util.Enumeration propertyNames()` | axion, batik |
-| 3 | `java.util.ResourceBundle: java.util.ResourceBundle getBundle(java.lang.String)` | xerces2.10, xerces2.12 |
-| 3 | `javax.swing.AbstractButton: javax.swing.Icon getIcon()` | freemind |
-| 3 | `javax.swing.event.EventListenerList: java.lang.Object[] getListenerList()` | batik |
-| 3 | `org.xml.sax.SAXException: java.lang.Throwable getCause()` | jasml, xerces2.10, xerces2.12 |
-| 2 | `java.awt.AlphaComposite: java.awt.AlphaComposite getInstance(int,float)` | batik |
-| 2 | `java.awt.GraphicsEnvironment: java.awt.GraphicsEnvironment getLocalGraphicsEnvironment()` | batik, freemind |
-| 2 | `java.awt.Rectangle: java.awt.Rectangle getBounds()` | batik |
-| 2 | `java.awt.font.GlyphMetrics: java.awt.geom.Rectangle2D getBounds2D()` | batik |
-| 2 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getRotateInstance(double)` | batik |
-| 2 | `java.awt.geom.Area: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik |
-| 2 | `java.awt.geom.Ellipse2D: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik |
-| 2 | `java.awt.geom.Line2D: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik |
-| 2 | `java.awt.geom.Rectangle2D: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik |
-| 2 | `java.awt.geom.RoundRectangle2D: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik |
-| 2 | `java.awt.image.ConvolveOp: java.awt.image.BufferedImage filter(java.awt.image.BufferedImage,java.awt.image.BufferedImage)` | batik |
-| 2 | `java.awt.image.ConvolveOp: java.awt.image.WritableRaster filter(java.awt.image.Raster,java.awt.image.WritableRaster)` | batik |
-| 2 | `java.awt.image.PackedColorModel: int[] getMasks()` | batik |
-| 2 | `java.awt.image.Raster: java.awt.image.WritableRaster createBandedRaster(int,int,int,int,java.awt.Point)` | batik |
-| 2 | `java.awt.image.Raster: java.awt.image.WritableRaster createBandedRaster(java.awt.image.DataBuffer,int,int,int,int[],int[],java.awt.Point)` | batik |
-| 2 | `java.io.File: java.lang.String[] list(java.io.FilenameFilter)` | axion |
-| 2 | `java.io.PrintWriter: java.io.PrintWriter append(java.lang.CharSequence)` | javacc8 |
-| 2 | `java.lang.ClassNotFoundException: java.lang.Throwable getCause()` | batik |
-| 2 | `java.lang.ref.ReferenceQueue: java.lang.ref.Reference poll()` | batik |
-| 2 | `java.net.InetAddress: java.net.InetAddress getByName(java.lang.String)` | freemind |
-| 2 | `java.net.Socket: java.io.InputStream getInputStream()` | freemind |
-| 2 | `java.util.BitSet: long[] toLongArray()` | javacc8 |
-| 2 | `java.util.ResourceBundle: java.util.ResourceBundle getBundle(java.lang.String,java.util.Locale,java.lang.ClassLoader)` | batik |
-| 2 | `java.util.jar.Manifest: java.util.jar.Attributes getMainAttributes()` | batik |
-| 2 | `javax.swing.AbstractAction: java.lang.Object getValue(java.lang.String)` | freemind |
-| 2 | `javax.swing.AbstractButton: javax.swing.ButtonModel getModel()` | freemind |
-| 2 | `javax.swing.ImageIcon: java.awt.Image getImage()` | freemind |
-| 2 | `javax.swing.JComponent: java.awt.Dimension getPreferredSize()` | freemind |
-| 2 | `javax.swing.JMenu: javax.swing.JMenuItem add(javax.swing.JMenuItem)` | freemind |
-| 2 | `javax.xml.stream.XMLStreamException: java.lang.Throwable getNestedException()` | xerces2.12 |
-| 2 | `javax.xml.stream.XMLStreamException: javax.xml.stream.Location getLocation()` | xerces2.12 |
-| 1 | `java.awt.Component: java.awt.GraphicsConfiguration getGraphicsConfiguration()` | freemind |
-| 1 | `java.awt.Container: java.awt.Component add(java.awt.Component,int)` | freemind |
-| 1 | `java.awt.Container: java.awt.Component getComponent(int)` | freemind |
-| 1 | `java.awt.Font: java.awt.Font createFont(int,java.io.InputStream)` | batik |
-| 1 | `java.awt.Font: java.awt.font.GlyphVector createGlyphVector(java.awt.font.FontRenderContext,java.lang.String)` | batik |
-| 1 | `java.awt.Font: java.awt.font.GlyphVector createGlyphVector(java.awt.font.FontRenderContext,java.text.CharacterIterator)` | batik |
-| 1 | `java.awt.Font: java.awt.font.LineMetrics getLineMetrics(java.lang.String,java.awt.font.FontRenderContext)` | batik |
-| 1 | `java.awt.Font: java.awt.font.LineMetrics getLineMetrics(java.text.CharacterIterator,int,int,java.awt.font.FontRenderContext)` | batik |
-| 1 | `java.awt.KeyboardFocusManager: java.awt.KeyboardFocusManager getCurrentKeyboardFocusManager()` | freemind |
-| 1 | `java.awt.color.ICC_ColorSpace: float[] toCIEXYZ(float[])` | batik |
-| 1 | `java.awt.color.ICC_ColorSpace: float[] toRGB(float[])` | batik |
-| 1 | `java.awt.color.ICC_Profile: java.awt.color.ICC_Profile getInstance(int)` | batik |
-| 1 | `java.awt.color.ICC_Profile: java.awt.color.ICC_Profile getInstance(java.io.InputStream)` | batik |
-| 1 | `java.awt.geom.Rectangle2D$Double: java.awt.geom.Rectangle2D createIntersection(java.awt.geom.Rectangle2D)` | batik |
-| 1 | `java.awt.image.AffineTransformOp: java.awt.image.BufferedImage filter(java.awt.image.BufferedImage,java.awt.image.BufferedImage)` | batik |
-| 1 | `java.awt.image.BufferedImage: java.awt.image.BufferedImage getSubimage(int,int,int,int)` | batik |
-| 1 | `java.awt.image.BufferedImage: java.awt.image.WritableRaster copyData(java.awt.image.WritableRaster)` | batik |
-| 1 | `java.awt.image.ComponentColorModel: java.awt.image.ColorModel coerceData(java.awt.image.WritableRaster,boolean)` | batik |
-| 1 | `java.awt.image.ConvolveOp: java.awt.image.Kernel getKernel()` | batik |
-| 1 | `java.awt.image.DirectColorModel: java.awt.image.ColorModel coerceData(java.awt.image.WritableRaster,boolean)` | batik |
-| 1 | `java.awt.image.Kernel: float[] getKernelData(float[])` | batik |
-| 1 | `java.awt.image.LookupOp: java.awt.image.WritableRaster filter(java.awt.image.Raster,java.awt.image.WritableRaster)` | batik |
-| 1 | `java.lang.Character$UnicodeBlock: java.lang.Character$UnicodeBlock of(char)` | batik |
-| 1 | `java.lang.ClassLoader: java.net.URL getSystemResource(java.lang.String)` | freemind |
-| 1 | `java.lang.ClassNotFoundException: java.lang.Throwable getException()` | batik |
-| 1 | `java.lang.StringBuffer: java.lang.StringBuffer append(java.lang.StringBuffer)` | javacc8 |
-| 1 | `java.lang.StringBuffer: java.lang.StringBuffer reverse()` | batik |
-| 1 | `java.lang.ref.ReferenceQueue: java.lang.ref.Reference remove()` | batik |
-| 1 | `java.net.ServerSocket: java.net.Socket accept()` | freemind |
-| 1 | `java.net.Socket: java.io.OutputStream getOutputStream()` | freemind |
-| 1 | `java.net.URLClassLoader: java.net.URL findResource(java.lang.String)` | batik |
-| 1 | `java.nio.file.Files: java.nio.file.Path createTempFile(java.lang.String,java.lang.String,java.nio.file.attribute.FileAttribute[])` | jasml |
-| 1 | `java.text.MessageFormat: java.lang.StringBuffer format(java.lang.Object[],java.lang.StringBuffer,java.text.FieldPosition)` | batik |
-| 1 | `java.util.Calendar: java.util.Calendar getInstance(java.util.TimeZone)` | batik |
-| 1 | `java.util.Collections: java.util.Enumeration enumeration(java.util.Collection)` | xerces2.12 |
-| 1 | `java.util.Collections: java.util.List nCopies(int,java.lang.Object)` | javacc5 |
-| 1 | `java.util.EventObject: java.lang.Object getSource()` | batik |
-| 1 | `java.util.regex.Pattern: java.util.regex.Pattern compile(java.lang.String,int)` | javacc8 |
-| 1 | `java.util.zip.ZipInputStream: java.util.zip.ZipEntry getNextEntry()` | proguard4 |
-| 1 | `javax.swing.AbstractButton: javax.swing.Action getAction()` | freemind |
-| 1 | `javax.swing.Box: java.awt.Component createHorizontalGlue()` | freemind |
-| 1 | `javax.swing.JComboBox: javax.swing.ComboBoxModel getModel()` | freemind |
-| 1 | `javax.swing.JFrame: javax.swing.JRootPane getRootPane()` | freemind |
-| 1 | `javax.swing.JMenu: java.awt.Component[] getMenuComponents()` | freemind |
-| 1 | `javax.swing.JPopupMenu: javax.swing.JMenuItem add(javax.swing.JMenuItem)` | freemind |
-| 1 | `javax.swing.JToolBar: javax.swing.JButton add(javax.swing.Action)` | freemind |
-| 1 | `javax.swing.KeyStroke: javax.swing.KeyStroke getKeyStroke(int,int)` | freemind |
-| 1 | `javax.swing.UIManager: java.lang.Object get(java.lang.Object)` | freemind |
-| 1 | `org.xml.sax.helpers.NamespaceSupport: java.lang.String[] processName(java.lang.String,java.lang.String[],boolean)` | batik |
-| 1 | `org.xml.sax.helpers.NamespaceSupport: java.util.Enumeration getDeclaredPrefixes()` | batik |
+*Result now* is the result of the method after the changes that followed this list: a new model, or what
+`LibraryAllocations` (strict mode) infers from the bytecode of the method for an exact receiver of the declaring class
+(`AbstractInterpreter.allocatedResult`): new objects of the class (or a subclass), the receiver or an argument, or
+`null`. *unknown* means the result stays an unknown object. 111 of the 165 methods now have a known result. The others mostly return the value of a field that
+setters or other methods assign (e.g., `RenderContext.getAreaOfInterest`, `AbstractButton.getIcon`,
+`EventObject.getSource`), objects from caches or registries filled elsewhere (`Cursor.getPredefinedCursor`,
+`KeyStroke.getKeyStroke`, `Logger.getLogger`, `ResourceBundle.getBundle`, `Calendar.getInstance`,
+`MessageDigest.getInstance`), objects created by natives or the file system (`Paths.get`, `Files.createTempFile`,
+`InetAddress.getByName`), or objects of several classes without a common subclass of the declared type
+(`Path2D.Float.getBounds2D`, `Area.getBounds2D`).
+
+| Call sites | Method | Projects | Result now |
+|---|---|---|---|
+| 58 | `java.awt.geom.AffineTransform: java.awt.Shape createTransformedShape(java.awt.Shape)` | batik | `java.awt.geom.Path2D$Double` or `null` |
+| 53 | `java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedAction)` | batik, xerces2.10, xerces2.12 | model (result of `run`) |
+| 40 | `java.awt.image.ColorModel: java.awt.color.ColorSpace getColorSpace()` | batik | `java.awt.color.ColorSpace` or `null` |
+| 39 | `java.awt.geom.RectangularShape: java.lang.Object clone()` | batik | `java.awt.geom.RectangularShape` |
+| 37 | `java.awt.image.renderable.RenderContext: java.awt.geom.AffineTransform getTransform()` | batik | `java.awt.geom.AffineTransform` |
+| 35 | `java.awt.color.ColorSpace: java.awt.color.ColorSpace getInstance(int)` | batik | `java.awt.color.ICC_ColorSpace` |
+| 33 | `java.awt.image.renderable.RenderContext: java.awt.RenderingHints getRenderingHints()` | batik | `java.awt.RenderingHints` or `null` |
+| 33 | `java.awt.image.renderable.RenderContext: java.awt.Shape getAreaOfInterest()` | batik | unknown |
+| 26 | `java.util.Locale: java.util.Locale getDefault()` | batik, freemind, xerces2.10, xerces2.12 | `java.util.Locale` or `null` |
+| 25 | `java.awt.geom.Path2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik | unknown |
+| 23 | `java.lang.ClassLoader: java.lang.Class loadClass(java.lang.String)` | axion, batik, freemind, xerces2.10, xerces2.12 | model (as `Class.forName`) |
+| 22 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform createInverse()` | batik | `java.awt.geom.AffineTransform` or `null` |
+| 21 | `java.awt.Rectangle: java.awt.Rectangle intersection(java.awt.Rectangle)` | batik | `java.awt.Rectangle` |
+| 20 | `java.awt.image.BufferedImage: java.awt.image.WritableRaster getRaster()` | batik | `java.awt.image.WritableRaster` or `null` |
+| 19 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getTranslateInstance(double,double)` | batik | `java.awt.geom.AffineTransform` |
+| 18 | `java.awt.Cursor: java.awt.Cursor getPredefinedCursor(int)` | batik | unknown |
+| 17 | `java.util.ResourceBundle: java.util.ResourceBundle getBundle(java.lang.String,java.util.Locale)` | batik, xerces2.10, xerces2.12 | unknown |
+| 16 | `javax.swing.KeyStroke: javax.swing.KeyStroke getKeyStroke(java.lang.String)` | freemind | unknown |
+| 15 | `java.awt.image.PackedColorModel: java.awt.image.SampleModel createCompatibleSampleModel(int,int)` | batik | `java.awt.image.SinglePixelPackedSampleModel` |
+| 14 | `java.awt.geom.Rectangle2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik | `java.awt.geom.Rectangle2D$Float` |
+| 14 | `org.xml.sax.InputSource: java.io.InputStream getByteStream()` | batik, xerces2.10, xerces2.12 | `java.io.InputStream` or `null` |
+| 13 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getScaleInstance(double,double)` | batik | `java.awt.geom.AffineTransform` |
+| 13 | `java.awt.image.BufferedImage: java.awt.image.ColorModel getColorModel()` | batik | `java.awt.image.ColorModel` or `null` |
+| 12 | `java.awt.geom.AffineTransform: java.lang.Object clone()` | batik | `java.awt.geom.AffineTransform` |
+| 12 | `java.awt.geom.Rectangle2D$Double: java.awt.geom.Rectangle2D getBounds2D()` | batik | `java.awt.geom.Rectangle2D$Double` |
+| 12 | `java.text.AttributedString: java.text.AttributedCharacterIterator getIterator()` | batik | `java.text.AttributedString$AttributedStringIterator` |
+| 11 | `java.nio.file.Paths: java.nio.file.Path get(java.lang.String,java.lang.String[])` | axion, batik, freemind, jasml, javacc5, javacc8, proguard4, xerces2.10, xerces2.12 | unknown |
+| 10 | `org.xml.sax.InputSource: java.io.Reader getCharacterStream()` | batik, xerces2.10, xerces2.12 | `java.io.Reader` or `null` |
+| 9 | `java.awt.Toolkit: java.awt.Toolkit getDefaultToolkit()` | batik, freemind | `java.awt.Toolkit` or `null` |
+| 9 | `java.awt.geom.RectangularShape: java.awt.Rectangle getBounds()` | batik | `java.awt.Rectangle` |
+| 9 | `java.awt.image.Raster: java.awt.image.WritableRaster createWritableRaster(java.awt.image.SampleModel,java.awt.Point)` | batik | `sun.awt.image.SunWritableRaster` |
+| 9 | `java.lang.ExceptionInInitializerError: java.lang.Throwable getCause()` | axion, batik, jasml, javacc5, proguard4, xerces2.10 | `java.lang.Throwable` or `null` |
+| 9 | `java.net.URL: java.io.InputStream openStream()` | batik, freemind | model (resources of the program) |
+| 9 | `java.nio.file.Files: java.util.stream.Stream walk(java.nio.file.Path,java.nio.file.FileVisitOption[])` | axion, batik, jasml, javacc5, javacc8, proguard4, xerces2.10, xerces2.12 | `java.util.stream.ReferencePipeline$3` |
+| 9 | `javax.swing.JFrame: java.awt.Container getContentPane()` | freemind | `java.awt.Container` or `null` |
+| 8 | `java.awt.Container: java.awt.Component add(java.awt.Component)` | freemind | argument 1 |
+| 8 | `java.awt.geom.AffineTransform: java.awt.geom.Point2D transform(java.awt.geom.Point2D,java.awt.geom.Point2D)` | batik | `java.awt.geom.Point2D` or argument 2 or `null` |
+| 8 | `java.awt.geom.Area: java.awt.geom.Rectangle2D getBounds2D()` | batik | unknown |
+| 8 | `org.xml.sax.SAXException: java.lang.Exception getException()` | batik, xerces2.12 | unknown |
+| 7 | `java.awt.image.BufferedImage: java.awt.Graphics2D createGraphics()` | batik | unknown |
+| 7 | `java.awt.image.BufferedImage: java.awt.image.SampleModel getSampleModel()` | batik | `java.awt.image.SampleModel` or `null` |
+| 7 | `java.awt.image.DirectColorModel: java.awt.image.WritableRaster createCompatibleWritableRaster(int,int)` | batik | `sun.awt.image.SunWritableRaster` |
+| 7 | `java.awt.image.SinglePixelPackedSampleModel: int[] getBitMasks()` | batik | unknown |
+| 7 | `java.lang.Thread: java.lang.Thread currentThread()` | axion, batik | `native` |
+| 6 | `java.awt.geom.Ellipse2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik | `java.awt.geom.Rectangle2D$Float` |
+| 6 | `java.awt.geom.Line2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik | `java.awt.geom.Rectangle2D$Float` |
+| 6 | `java.awt.geom.Point2D: java.lang.Object clone()` | batik | `java.awt.geom.Point2D` |
+| 6 | `java.awt.geom.RoundRectangle2D$Float: java.awt.geom.Rectangle2D getBounds2D()` | batik | `java.awt.geom.Rectangle2D$Float` |
+| 6 | `java.lang.String: byte[] getBytes(java.lang.String)` | batik, xerces2.10, xerces2.12 | unknown |
+| 6 | `java.net.URL: java.net.URLConnection openConnection()` | batik, freemind, xerces2.12 | unknown |
+| 5 | `java.awt.Rectangle: java.awt.geom.Rectangle2D getBounds2D()` | batik | `java.awt.Rectangle` |
+| 5 | `java.awt.image.ComponentColorModel: java.awt.image.SampleModel createCompatibleSampleModel(int,int)` | batik | `java.awt.image.ComponentSampleModel` |
+| 5 | `java.awt.image.ComponentColorModel: java.awt.image.WritableRaster createCompatibleWritableRaster(int,int)` | batik | `sun.awt.image.SunWritableRaster` |
+| 5 | `java.awt.image.Raster: java.awt.image.WritableRaster createWritableRaster(java.awt.image.SampleModel,java.awt.image.DataBuffer,java.awt.Point)` | batik | `sun.awt.image.SunWritableRaster` |
+| 5 | `java.nio.file.Files: java.nio.file.Path createTempDirectory(java.lang.String,java.nio.file.attribute.FileAttribute[])` | axion, batik, javacc5, javacc8, proguard4 | unknown |
+| 5 | `java.util.regex.Pattern: java.util.regex.Pattern compile(java.lang.String)` | freemind | `java.util.regex.Pattern` |
+| 4 | `java.awt.BasicStroke: java.awt.Shape createStrokedShape(java.awt.Shape)` | batik | unknown |
+| 4 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getShearInstance(double,double)` | batik | `java.awt.geom.AffineTransform` |
+| 4 | `java.awt.geom.Path2D$Float: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik | `java.awt.geom.Path2D$Iterator` |
+| 4 | `java.awt.image.BandCombineOp: java.awt.image.WritableRaster filter(java.awt.image.Raster,java.awt.image.WritableRaster)` | batik | unknown |
+| 4 | `java.awt.image.ColorConvertOp: java.awt.image.BufferedImage filter(java.awt.image.BufferedImage,java.awt.image.BufferedImage)` | batik | `java.awt.image.BufferedImage` or argument 2 or `null` |
+| 4 | `java.awt.image.ColorModel: int[] getComponentSize()` | batik | unknown |
+| 4 | `java.awt.image.PixelInterleavedSampleModel: java.awt.image.SampleModel createCompatibleSampleModel(int,int)` | batik | `java.awt.image.PixelInterleavedSampleModel` |
+| 4 | `java.awt.image.SinglePixelPackedSampleModel: java.awt.image.SampleModel createCompatibleSampleModel(int,int)` | batik | `java.awt.image.SinglePixelPackedSampleModel` |
+| 4 | `java.awt.image.renderable.RenderContext: java.lang.Object clone()` | batik | `java.awt.image.renderable.RenderContext` |
+| 4 | `java.lang.ClassLoader: java.io.InputStream getSystemResourceAsStream(java.lang.String)` | axion, batik, jasml | model (resources of the program) |
+| 4 | `java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedExceptionAction)` | batik, xerces2.10, xerces2.12 | model (result of `run`) |
+| 4 | `java.security.PrivilegedActionException: java.lang.Exception getException()` | batik, xerces2.10, xerces2.12 | unknown |
+| 4 | `java.util.Calendar: java.util.Calendar getInstance()` | batik | unknown |
+| 4 | `java.util.logging.Logger: java.util.logging.Logger getLogger(java.lang.String)` | freemind | unknown |
+| 3 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getRotateInstance(double,double,double)` | batik | `java.awt.geom.AffineTransform` |
+| 3 | `java.awt.image.BufferedImage: java.awt.image.Raster getData()` | batik | `sun.awt.image.SunWritableRaster` |
+| 3 | `java.awt.image.BufferedImage: java.awt.image.Raster getData(java.awt.Rectangle)` | batik | `sun.awt.image.SunWritableRaster` |
+| 3 | `java.awt.image.BufferedImage: java.lang.Object getProperty(java.lang.String)` | batik | unknown |
+| 3 | `java.io.RandomAccessFile: java.io.FileDescriptor getFD()` | axion | `java.io.FileDescriptor` or `null` |
+| 3 | `java.lang.System: java.util.Properties getProperties()` | javacc5, javacc8, proguard4 | `java.util.Properties` or `null` |
+| 3 | `java.nio.file.Files: byte[] readAllBytes(java.nio.file.Path)` | axion, xerces2.10, xerces2.12 | unknown |
+| 3 | `java.security.DigestOutputStream: java.security.MessageDigest getMessageDigest()` | javacc5, javacc8 | `java.security.MessageDigest` or `null` |
+| 3 | `java.security.MessageDigest: java.security.MessageDigest getInstance(java.lang.String)` | javacc5, javacc8 | unknown |
+| 3 | `java.util.Properties: java.util.Enumeration propertyNames()` | axion, batik | model (keys) |
+| 3 | `java.util.ResourceBundle: java.util.ResourceBundle getBundle(java.lang.String)` | xerces2.10, xerces2.12 | unknown |
+| 3 | `javax.swing.AbstractButton: javax.swing.Icon getIcon()` | freemind | unknown |
+| 3 | `javax.swing.event.EventListenerList: java.lang.Object[] getListenerList()` | batik | unknown |
+| 3 | `org.xml.sax.SAXException: java.lang.Throwable getCause()` | jasml, xerces2.10, xerces2.12 | `java.lang.Throwable` or `null` |
+| 2 | `java.awt.AlphaComposite: java.awt.AlphaComposite getInstance(int,float)` | batik | `java.awt.AlphaComposite` |
+| 2 | `java.awt.GraphicsEnvironment: java.awt.GraphicsEnvironment getLocalGraphicsEnvironment()` | batik, freemind | `java.awt.GraphicsEnvironment` |
+| 2 | `java.awt.Rectangle: java.awt.Rectangle getBounds()` | batik | `java.awt.Rectangle` |
+| 2 | `java.awt.font.GlyphMetrics: java.awt.geom.Rectangle2D getBounds2D()` | batik | `java.awt.geom.Rectangle2D$Float` |
+| 2 | `java.awt.geom.AffineTransform: java.awt.geom.AffineTransform getRotateInstance(double)` | batik | `java.awt.geom.AffineTransform` |
+| 2 | `java.awt.geom.Area: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik | `java.awt.geom.AreaIterator` |
+| 2 | `java.awt.geom.Ellipse2D: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik | `java.awt.geom.EllipseIterator` |
+| 2 | `java.awt.geom.Line2D: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik | `java.awt.geom.LineIterator` |
+| 2 | `java.awt.geom.Rectangle2D: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik | `java.awt.geom.RectIterator` |
+| 2 | `java.awt.geom.RoundRectangle2D: java.awt.geom.PathIterator getPathIterator(java.awt.geom.AffineTransform)` | batik | `java.awt.geom.RoundRectIterator` |
+| 2 | `java.awt.image.ConvolveOp: java.awt.image.BufferedImage filter(java.awt.image.BufferedImage,java.awt.image.BufferedImage)` | batik | `java.awt.image.BufferedImage` or argument 2 |
+| 2 | `java.awt.image.ConvolveOp: java.awt.image.WritableRaster filter(java.awt.image.Raster,java.awt.image.WritableRaster)` | batik | unknown |
+| 2 | `java.awt.image.PackedColorModel: int[] getMasks()` | batik | unknown |
+| 2 | `java.awt.image.Raster: java.awt.image.WritableRaster createBandedRaster(int,int,int,int,java.awt.Point)` | batik | `sun.awt.image.SunWritableRaster` |
+| 2 | `java.awt.image.Raster: java.awt.image.WritableRaster createBandedRaster(java.awt.image.DataBuffer,int,int,int,int[],int[],java.awt.Point)` | batik | `sun.awt.image.SunWritableRaster` |
+| 2 | `java.io.File: java.lang.String[] list(java.io.FilenameFilter)` | axion | unknown |
+| 2 | `java.io.PrintWriter: java.io.PrintWriter append(java.lang.CharSequence)` | javacc8 | the receiver |
+| 2 | `java.lang.ClassNotFoundException: java.lang.Throwable getCause()` | batik | `java.lang.Throwable` or `null` |
+| 2 | `java.lang.ref.ReferenceQueue: java.lang.ref.Reference poll()` | batik | `java.lang.ref.Reference` or `null` |
+| 2 | `java.net.InetAddress: java.net.InetAddress getByName(java.lang.String)` | freemind | unknown |
+| 2 | `java.net.Socket: java.io.InputStream getInputStream()` | freemind | `java.io.InputStream` or `null` |
+| 2 | `java.util.BitSet: long[] toLongArray()` | javacc8 | unknown |
+| 2 | `java.util.ResourceBundle: java.util.ResourceBundle getBundle(java.lang.String,java.util.Locale,java.lang.ClassLoader)` | batik | unknown |
+| 2 | `java.util.jar.Manifest: java.util.jar.Attributes getMainAttributes()` | batik | `java.util.jar.Attributes` or `null` |
+| 2 | `javax.swing.AbstractAction: java.lang.Object getValue(java.lang.String)` | freemind | unknown |
+| 2 | `javax.swing.AbstractButton: javax.swing.ButtonModel getModel()` | freemind | unknown |
+| 2 | `javax.swing.ImageIcon: java.awt.Image getImage()` | freemind | `java.awt.Image` or `null` |
+| 2 | `javax.swing.JComponent: java.awt.Dimension getPreferredSize()` | freemind | unknown |
+| 2 | `javax.swing.JMenu: javax.swing.JMenuItem add(javax.swing.JMenuItem)` | freemind | argument 1 |
+| 2 | `javax.xml.stream.XMLStreamException: java.lang.Throwable getNestedException()` | xerces2.12 | `java.lang.Throwable` or `null` |
+| 2 | `javax.xml.stream.XMLStreamException: javax.xml.stream.Location getLocation()` | xerces2.12 | unknown |
+| 1 | `java.awt.Component: java.awt.GraphicsConfiguration getGraphicsConfiguration()` | freemind | `java.awt.GraphicsConfiguration` or `null` |
+| 1 | `java.awt.Container: java.awt.Component add(java.awt.Component,int)` | freemind | argument 1 |
+| 1 | `java.awt.Container: java.awt.Component getComponent(int)` | freemind | unknown |
+| 1 | `java.awt.Font: java.awt.Font createFont(int,java.io.InputStream)` | batik | unknown |
+| 1 | `java.awt.Font: java.awt.font.GlyphVector createGlyphVector(java.awt.font.FontRenderContext,java.lang.String)` | batik | `sun.font.StandardGlyphVector` |
+| 1 | `java.awt.Font: java.awt.font.GlyphVector createGlyphVector(java.awt.font.FontRenderContext,java.text.CharacterIterator)` | batik | `sun.font.StandardGlyphVector` |
+| 1 | `java.awt.Font: java.awt.font.LineMetrics getLineMetrics(java.lang.String,java.awt.font.FontRenderContext)` | batik | unknown |
+| 1 | `java.awt.Font: java.awt.font.LineMetrics getLineMetrics(java.text.CharacterIterator,int,int,java.awt.font.FontRenderContext)` | batik | unknown |
+| 1 | `java.awt.KeyboardFocusManager: java.awt.KeyboardFocusManager getCurrentKeyboardFocusManager()` | freemind | unknown |
+| 1 | `java.awt.color.ICC_ColorSpace: float[] toCIEXYZ(float[])` | batik | unknown |
+| 1 | `java.awt.color.ICC_ColorSpace: float[] toRGB(float[])` | batik | unknown |
+| 1 | `java.awt.color.ICC_Profile: java.awt.color.ICC_Profile getInstance(int)` | batik | `java.awt.color.ICC_Profile` |
+| 1 | `java.awt.color.ICC_Profile: java.awt.color.ICC_Profile getInstance(java.io.InputStream)` | batik | `java.awt.color.ICC_Profile` |
+| 1 | `java.awt.geom.Rectangle2D$Double: java.awt.geom.Rectangle2D createIntersection(java.awt.geom.Rectangle2D)` | batik | `java.awt.geom.Rectangle2D$Double` |
+| 1 | `java.awt.image.AffineTransformOp: java.awt.image.BufferedImage filter(java.awt.image.BufferedImage,java.awt.image.BufferedImage)` | batik | `java.awt.image.BufferedImage` or argument 2 |
+| 1 | `java.awt.image.BufferedImage: java.awt.image.BufferedImage getSubimage(int,int,int,int)` | batik | `java.awt.image.BufferedImage` |
+| 1 | `java.awt.image.BufferedImage: java.awt.image.WritableRaster copyData(java.awt.image.WritableRaster)` | batik | `sun.awt.image.SunWritableRaster` or argument 1 |
+| 1 | `java.awt.image.ComponentColorModel: java.awt.image.ColorModel coerceData(java.awt.image.WritableRaster,boolean)` | batik | `java.awt.image.ComponentColorModel` or the receiver |
+| 1 | `java.awt.image.ConvolveOp: java.awt.image.Kernel getKernel()` | batik | `java.awt.image.Kernel` |
+| 1 | `java.awt.image.DirectColorModel: java.awt.image.ColorModel coerceData(java.awt.image.WritableRaster,boolean)` | batik | `java.awt.image.DirectColorModel` or the receiver |
+| 1 | `java.awt.image.Kernel: float[] getKernelData(float[])` | batik | unknown |
+| 1 | `java.awt.image.LookupOp: java.awt.image.WritableRaster filter(java.awt.image.Raster,java.awt.image.WritableRaster)` | batik | unknown |
+| 1 | `java.lang.Character$UnicodeBlock: java.lang.Character$UnicodeBlock of(char)` | batik | unknown |
+| 1 | `java.lang.ClassLoader: java.net.URL getSystemResource(java.lang.String)` | freemind | model (resources of the program) |
+| 1 | `java.lang.ClassNotFoundException: java.lang.Throwable getException()` | batik | `java.lang.Throwable` or `null` |
+| 1 | `java.lang.StringBuffer: java.lang.StringBuffer append(java.lang.StringBuffer)` | javacc8 | the receiver |
+| 1 | `java.lang.StringBuffer: java.lang.StringBuffer reverse()` | batik | the receiver |
+| 1 | `java.lang.ref.ReferenceQueue: java.lang.ref.Reference remove()` | batik | `java.lang.ref.Reference` or `null` |
+| 1 | `java.net.ServerSocket: java.net.Socket accept()` | freemind | `java.net.Socket` |
+| 1 | `java.net.Socket: java.io.OutputStream getOutputStream()` | freemind | `java.io.OutputStream` or `null` |
+| 1 | `java.net.URLClassLoader: java.net.URL findResource(java.lang.String)` | batik | unknown |
+| 1 | `java.nio.file.Files: java.nio.file.Path createTempFile(java.lang.String,java.lang.String,java.nio.file.attribute.FileAttribute[])` | jasml | unknown |
+| 1 | `java.text.MessageFormat: java.lang.StringBuffer format(java.lang.Object[],java.lang.StringBuffer,java.text.FieldPosition)` | batik | argument 2 |
+| 1 | `java.util.Calendar: java.util.Calendar getInstance(java.util.TimeZone)` | batik | unknown |
+| 1 | `java.util.Collections: java.util.Enumeration enumeration(java.util.Collection)` | xerces2.12 | `java.util.Collections$3` |
+| 1 | `java.util.Collections: java.util.List nCopies(int,java.lang.Object)` | javacc5 | `java.util.Collections$CopiesList` |
+| 1 | `java.util.EventObject: java.lang.Object getSource()` | batik | unknown |
+| 1 | `java.util.regex.Pattern: java.util.regex.Pattern compile(java.lang.String,int)` | javacc8 | `java.util.regex.Pattern` |
+| 1 | `java.util.zip.ZipInputStream: java.util.zip.ZipEntry getNextEntry()` | proguard4 | `java.util.zip.ZipEntry` or `null` |
+| 1 | `javax.swing.AbstractButton: javax.swing.Action getAction()` | freemind | unknown |
+| 1 | `javax.swing.Box: java.awt.Component createHorizontalGlue()` | freemind | `javax.swing.Box$Filler` |
+| 1 | `javax.swing.JComboBox: javax.swing.ComboBoxModel getModel()` | freemind | unknown |
+| 1 | `javax.swing.JFrame: javax.swing.JRootPane getRootPane()` | freemind | `javax.swing.JRootPane` or `null` |
+| 1 | `javax.swing.JMenu: java.awt.Component[] getMenuComponents()` | freemind | unknown |
+| 1 | `javax.swing.JPopupMenu: javax.swing.JMenuItem add(javax.swing.JMenuItem)` | freemind | argument 1 |
+| 1 | `javax.swing.JToolBar: javax.swing.JButton add(javax.swing.Action)` | freemind | `javax.swing.JToolBar$1` |
+| 1 | `javax.swing.KeyStroke: javax.swing.KeyStroke getKeyStroke(int,int)` | freemind | unknown |
+| 1 | `javax.swing.UIManager: java.lang.Object get(java.lang.Object)` | freemind | unknown |
+| 1 | `org.xml.sax.helpers.NamespaceSupport: java.lang.String[] processName(java.lang.String,java.lang.String[],boolean)` | batik | argument 2 or `null` |
+| 1 | `org.xml.sax.helpers.NamespaceSupport: java.util.Enumeration getDeclaredPrefixes()` | batik | `java.util.Collections$3` |
 
 ## Methods called only on unknown receivers (218)
 

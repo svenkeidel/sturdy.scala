@@ -403,6 +403,29 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
     Some(forName(name, initialize match
       case Value.Int32(IntConst(b)) => Some(b != 0)
       case _ => None))
+  // ClassLoader.loadClass(String) finds the class by its name, as Class.forName, without initializing it. The analysis
+  // has a single class namespace (as the concrete interpreter, whose findLoadedClass0 finds every class of the project).
+  // A class loader of the program may also find the class with its own findClass (ClassLoader.loadClass calls it when
+  // the parents do not find the class): it is called on the loaders of the program as an alternative
+  override def classLoaderLoadClass(loader: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val programLoaders = ref(loader).objects.toSeq.filter(o => !project.isLibraryType(o.cls.thisType))
+    val findClass = project.classFile(ClassType("java/lang/ClassLoader")).get.findMethod("findClass", MethodDescriptor("(Ljava/lang/String;)Ljava/lang/Class;"))
+    Some(alternatives((() => forName(name, Some(false))) +: (for
+      o <- programLoaders
+      m <- findClass.toSeq
+    yield () => interp.invoke(selectVirtualMethod(m, o.cls)(using interp.throwClass(site)), Seq(Value.ReferenceValue(objectRef(o)), name)))))
+  // Class.getClassLoader: one view of ClassLoader for all classes (the analysis has a single class namespace), whose
+  // getResource, getResourceAsStream and loadClass find the resources and classes of the program, or null (the
+  // classes of the JDK, and the concrete interpreter, which has no class loaders). The view is of the abstract class
+  // ClassLoader, so its methods are those of ClassLoader, which have models (the loaders of the JDK override some of
+  // them, e.g., URLClassLoader.getResourceAsStream in Java 8)
+  override def classGetClassLoader(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    val loaderType = ClassType("java/lang/ClassLoader")
+    def loader(): Value =
+      val view = createObject(loaderType)(using Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.ClassLoader, Site.ClassObject(loaderType)))
+      join(view, Value.ReferenceValue(AbstractReference(Set(), Set(), false, true)))
+    Some(onRef(cls)(_ => loader())(_ => loader())(loader())(npe))
+
   override def classGetName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ClassType.String)(t => makeStringObj(javaName(t))))
   // the simple name is cached per class, and only interned if it is the name of the class

@@ -583,7 +583,8 @@ object LibrarySummaries:
 
       // java.lang.Class: the accessors without parameters (the reflective lookups have models)
       case ("java/lang/Class", n, "") if !Set("newInstance", "getEnumConstants", "arrayType").contains(n) => none
-      case ("java/lang/Class", "getResource" | "getResourceAsStream" | "getAnnotation" | "isAnnotationPresent" | "getDeclaredAnnotation", _) =>
+      // (getResource and getResourceAsStream have models of the resources of the program, see AbstractJDKModels)
+      case ("java/lang/Class", "getAnnotation" | "isAnnotationPresent" | "getDeclaredAnnotation", _) =>
         summarize()(c => nullCheck(c, 0))
 
       // java.lang.Enum: compareTo throws for enums of different classes
@@ -650,9 +651,8 @@ object LibrarySummaries:
       case ("java/util/Date", "before" | "after" | "compareTo", "java.util.Date") => summarize()(c => nullCheck(c, 0))
 
       // java.util.StringTokenizer
-      case ("java/util/StringTokenizer", "<init>", _) => summarize()(c => nullCheck(c, 0))
+      // (the constructors, nextToken() and nextElement() have models, see AbstractJDKModels)
       case ("java/util/StringTokenizer", "hasMoreTokens" | "hasMoreElements" | "countTokens", "") => none
-      case ("java/util/StringTokenizer", "nextToken" | "nextElement", "") => summarize()(_.mayThrow(NoSuchElementException))
       case ("java/util/StringTokenizer", "nextToken", "java.lang.String") => summarize()(c => { nullCheck(c, 0); c.mayThrow(NoSuchElementException) })
 
       // java.io: the constructors check their arguments; the methods of File do not throw unchecked exceptions

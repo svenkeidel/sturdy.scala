@@ -8,7 +8,7 @@ import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.concrete.ConcreteInterpreter.{Addr, RefValue, Value}
 import sturdy.language.bytecode.generic.JDKModels
 import sturdy.language.bytecode.util.ClassTypeValues
-import sturdy.language.bytecode.{ServiceProviders}
+import sturdy.language.bytecode.{ProjectResources, ServiceProviders}
 
 import java.net.URL
 import scala.collection.mutable
@@ -494,6 +494,24 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   // the thread is alive (eetop) and runnable while it runs, its uncaught exception is dispatched to its handler
   // (dispatchUncaughtException), and the thread exits (exit) and is terminated afterward. Threads that wait for each
   // other (e.g., with wait and notify) do not terminate. Daemon threads are not run (see below).
+  // AccessController.doPrivileged: the interpreter has no security manager and does not walk the stack, so the action
+  // simply runs (the JDK's implementation needs natives such as ensureMaterializedForStackWalk). The checked
+  // exceptions of a PrivilegedExceptionAction are wrapped in a PrivilegedActionException
+  override def accessControllerDoPrivileged(action: Value, exceptionAction: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(action) then throwNPE
+    val actionType = ClassType(if exceptionAction then "java/security/PrivilegedExceptionAction" else "java/security/PrivilegedAction")
+    val run = sturdy.language.bytecode.algorithms.java6.selectVirtualMethod(
+      findMethod(actionType, "run", "()Ljava/lang/Object;"), project.classFile(typeOf(action).asClassType).get)(using throwClass(site))
+    if !exceptionAction then Some(interp.invoke(run, Seq(action)))
+    else Some(catchThrown[Value](interp.invoke(run, Seq(action))): exc =>
+      val t = typeOf(exc)
+      if isSubtype(t, ClassType("java/lang/RuntimeException")) || isSubtype(t, ClassType("java/lang/Error")) then interp.throwValue(exc)
+      else
+        val wrapper = ClassType("java/security/PrivilegedActionException")
+        val wrapped = interp.createObject(wrapper)
+        interp.invoke(findMethod(wrapper, "<init>", "(Ljava/lang/Exception;)V"), Seq(wrapped, exc))
+        interp.throwValue(wrapped))
+
   override def threadStart0(thread: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val holder = readField(thread, ThreadHolder)
     writeField(holder, ThreadStatus, Value.Int32(5)) // JVMTI_THREAD_STATE_ALIVE | JVMTI_THREAD_STATE_RUNNABLE
@@ -925,6 +943,62 @@ class ConcreteJDKModels(val interp: ConcreteInterpreter.Instance) extends JDKMod
   // with the parent chain of ResourceBundle.getBundle
   override def securitySupportGetResourceBundle(bundle: Value, locale: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(resourceBundle(hostString(bundle), stringValueOf(locale)))
+
+  // the resources of the program (ProjectResources): a ByteArrayInputStream with the content of the resource, or
+  // null if the program has no such resource. The interpreter does not model the class loaders (Class.getClassLoader
+  // returns null) and the modules of the classes (Class.getResourceAsStream looks up the resources of named modules
+  // first), the program is on the class path.
+  private def resourceStream(path: String)(using site: Site, fixed: Fixed): Value =
+    ProjectResources.read(project, path) match
+      case None => nullValue
+      case Some(bytes) =>
+        val cls = ClassType("java/io/ByteArrayInputStream")
+        val init = findMethod(cls, "<init>", "([B)V")
+        ensureInitialization(init)(cls)
+        val stream = createObject(cls)
+        interp.invoke(init, Seq(stream, newArray(ByteType, bytes.toSeq.map(b => Value.Int32(b.toInt)))))
+        stream
+
+  override def classGetResourceAsStream(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE
+    else classType(cls) match
+      case ct: ClassType => Some(resourceStream(ProjectResources.nameRelativeTo(ct, hostString(name))))
+      // the resources of array classes are looked up relative to the package of the element class
+      case _ => None
+  override def classLoaderGetResourceAsStream(loader: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE else Some(resourceStream(hostString(name)))
+  override def classLoaderGetSystemResourceAsStream(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE else Some(resourceStream(hostString(name)))
+
+  private val URLClass = ClassType("java/net/URL")
+
+  // the URL of a resource of the program (file: or jar:file:, see ProjectResources.url), null if there is none
+  private def resourceURL(path: String)(using site: Site, fixed: Fixed): Value =
+    ProjectResources.url(project, path) match
+      case None => nullValue
+      case Some(spec) =>
+        val init = findMethod(URLClass, "<init>", "(Ljava/lang/String;)V")
+        ensureInitialization(init)(URLClass)
+        val url = createObject(URLClass)
+        interp.invoke(init, Seq(url, makeStringObj(spec)))
+        url
+
+  override def classGetResource(cls: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE
+    else classType(cls) match
+      case ct: ClassType => Some(resourceURL(ProjectResources.nameRelativeTo(ct, hostString(name))))
+      case _ => None
+  override def classLoaderGetResource(loader: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE else Some(resourceURL(hostString(name)))
+  override def classLoaderGetSystemResource(name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE else Some(resourceURL(hostString(name)))
+
+  // openStream of the URL of a resource of the program: the stream of the resource; other URLs are not modeled
+  override def urlOpenStream(url: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(url) then None
+    else
+      val spec = hostString(interp.invoke(findMethod(URLClass, "toExternalForm", "()Ljava/lang/String;"), Seq(url)))
+      ProjectResources.nameOf(project, spec).map(resourceStream)
 
   // ServiceLoader: the providers are looked up in the module layers (ModuleServicesLookupIterator, which needs the
   // boot loader's native module setup) and with the class path loaders in META-INF/services

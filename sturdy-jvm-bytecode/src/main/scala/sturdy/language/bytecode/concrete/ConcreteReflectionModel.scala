@@ -407,6 +407,18 @@ class ConcreteReflectionModel(natives: ConcreteJDKModels) extends ReflectionMode
       case Some(t: ClassType) if !library || project.isLibraryType(t) => interp.classObject(t)
       case _ => nullValue
   override def classLoaderFindBootstrapClass(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(findClass(name, true))
+  // ClassLoader.loadClass(String): the class of the name, not initialized (ClassLoader.loadClass needs the performance
+  // counters of the VM). Since the interpreter finds every class of the project regardless of the loader (as
+  // findLoadedClass0), findClass of a loader of the program is only called for names of no class
+  override def classLoaderLoadClass(loader: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    if isNull(name) then throwNPE
+    ReflectionLookup.typeForName(string(name)) match
+      case Some(t: ClassType) => Some(interp.classObject(t))
+      case _ =>
+        val loaderClass = project.classFile(typeOf(loader).asClassType).get
+        if project.isLibraryType(loaderClass.thisType) then throwClassWithMessage(ClassType("java/lang/ClassNotFoundException"), string(name))
+        val findClass = selectVirtualMethod(findMethod(ClassType("java/lang/ClassLoader"), "findClass", "(Ljava/lang/String;)Ljava/lang/Class;"), loaderClass)(using throwClass(site))
+        Some(interp.invoke(findClass, Seq(loader, name)))
   override def classLoaderFindLoadedClass0(loader: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(findClass(name, false))
   // the classes have no protection domains (see classGetProtectionDomain0)
   override def accessControllerGetProtectionDomain(cls: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(nullValue)

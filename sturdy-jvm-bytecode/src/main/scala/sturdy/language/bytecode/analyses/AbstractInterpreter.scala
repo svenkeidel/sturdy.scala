@@ -351,10 +351,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       val objectCalls: Seq[() => Value] = ref.objects.toSeq.map: o =>
         () =>
           if isLibraryView(o) then
-            // the class of a view (see AbstractJDKModels) is the interface that the library method declares, the method is
-            // that of the interface (or of Object), which the models handle
-            // (or of the declaring class of the method, for the interfaces of proxies, whose class is Proxy)
-            declaredMethod(o.cls, staticMethod).orElse(project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod))) match
+            // the class of a view (see AbstractJDKModels) is the class of the JDK that the library method allocates
+            // (e.g., ArrayList$Itr), whose method the call selects, or the interface that the library method declares,
+            // whose method (or that of Object) the models handle (or of the declaring class of the method, for the
+            // interfaces of proxies, whose class is Proxy)
+            viewMethod(o.cls, staticMethod).orElse(declaredMethod(o.cls, staticMethod)).orElse(project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod))) match
               case Some(mth) => invoke(objectRef(o), mth, args)
               case None => topOf(staticMethod.descriptor.returnType)
           else
@@ -597,6 +598,17 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     (Iterator(cf) ++ project.classHierarchy.allSupertypes(cf.thisType, false).iterator.flatMap(project.classFile) ++
       project.classFile(ClassType.Object).iterator)
       .flatMap(_.findMethod(m.name, m.descriptor)).nextOption()
+
+  // the method of a class of the JDK that a virtual call on a view of that class selects: the method of the class or
+  // of its superclasses that is not abstract, or a default method of its interfaces
+  def viewMethod(cf: ClassFile, m: StaticMethodDeclaration)(using project: Project[URL]): Option[Method] =
+    if cf.isInterfaceDeclaration then None
+    else
+      def superclasses(c: ClassType): Iterator[ClassFile] =
+        project.classFile(c).iterator.flatMap(cf => Iterator(cf) ++ cf.superclassType.iterator.flatMap(superclasses))
+      superclasses(cf.thisType).flatMap(_.findMethod(m.name, m.descriptor)).find(m => !m.isAbstract && !m.isStatic)
+        .orElse(project.classHierarchy.allSupertypes(cf.thisType, false).iterator.flatMap(project.classFile)
+          .filter(_.isInterfaceDeclaration).flatMap(_.findMethod(m.name, m.descriptor)).find(m => !m.isAbstract && !m.isStatic))
 
   // the type represented by an abstract class object (see Instance.classObject)
   def classObjectType(o: AbstractObject): Option[Type] = objectSite(o) match
@@ -1183,8 +1195,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           case None =>
             unmodeledLibraryCall(site, mth)
             models.writeArrayArguments(mth, args)
+            val nonNull = LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)
             Some(unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
-              nonNull = LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)))
+              nonNull = nonNull, result = allocatedResult(mth, args, nonNull)))
           case Some(summary) => Some(applySummary(mth, args, summary))
       else None
 
@@ -1310,14 +1323,47 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // the result of a library method that the analysis does not know: an unknown value of the return type, or one of
     // the exceptions that the method declares (e.g., IOException). The method may throw any subclass of a declared
     // exception (e.g., NoSuchFileException), so an exception that has subclasses may also be an unknown exception.
-    def unknownResult(returnType: Type, declared: Seq[ClassType], others: Seq[ClassType] = Seq(), nonNull: Boolean = false)(using site: Site): Value =
+    // result: the result if the method returns (instead of an unknown value)
+    def unknownResult(returnType: Type, declared: Seq[ClassType], others: Seq[ClassType] = Seq(), nonNull: Boolean = false,
+                      result: Option[Value] = None)(using site: Site): Value =
       val exceptions = (declared ++ others).distinct
       val subclasses = declared.exists(c => project.classHierarchy.directSubtypesOf(c).nonEmpty)
-      joinAll(((() => libraryResultOf(returnType, nonNull)) +: exceptions.map(c => () => throwClass(site)(c))) ++
+      joinAll(((() => result.getOrElse(libraryResultOf(returnType, nonNull))) +: exceptions.map(c => () => throwClass(site)(c))) ++
         Option.when(subclasses)(() => throwObject(Value.ReferenceValue(topRef.copy(maybeNull = false)), currentPC)))
+
+    // the result of a library method without a model whose bytecode allocates the objects that it returns (e.g.,
+    // AffineTransform.createTransformedShape returns a new Path2D.Double) or returns its receiver or an argument (e.g.,
+    // Container.add(Component)): an object of that class (or of a subclass, see LibraryAllocations.strict), allocated
+    // at the call site with unknown contents, the receiver or the argument, or null if the method may return null.
+    // None if the result is not known (it is unknown). Strings are computed strings.
+    private def allocatedResult(mth: Method, args: Seq[Value], nonNull: Boolean)(using site: Site): Option[Value] =
+      mth.returnType match
+        // the models of reflection and method handles only know the reflective objects, method handles and var handles
+        // that they create themselves (an object of the JDK's class would be taken for one of them)
+        case ct: ClassType if ct != ClassType.String && ct != ClassType.Class && project.isLibraryType(ct) &&
+          !ct.fqn.startsWith("java/lang/invoke/") && !ct.fqn.startsWith("java/lang/reflect/") =>
+          val (receiver, exact) =
+            if mth.isStatic then (None, true)
+            else args.head match
+              case Value.ReferenceValue(r) if !r.unknown && r.arrays.isEmpty && r.objects.nonEmpty && r.objects.map(_.cls.thisType).size == 1 =>
+                (Some(r.objects.head.cls.thisType), !r.objects.exists(isLibraryView))
+              case _ => (None, true)
+          LibraryAllocations.strict(project).returnedObject(mth, receiver, exact, ct).map: returned =>
+            val objects = returned.cls.toSeq.map: cls =>
+              () =>
+                val obj = createObject(cls)(using Site.LibraryView(abstractions.ViewKind.Returned, site))
+                // the method initialized the fields (e.g., the public fields of a Rectangle)
+                obj.asRef.objects.foreach(_.fields.foreach((ident, addr) => store.write(addr, topOf(ident.fieldType))))
+                obj
+            // the receiver or arguments that the method returns (e.g., Container.add(Component) returns the component)
+            val params = returned.params.toSeq.sorted.flatMap(p => args.lift(if mth.isStatic then p else p + 1)).map(a => () => a)
+            val result = joinAll(objects ++ params)
+            if returned.nullable && !nonNull then Value.ReferenceValue(result.asRef.copy(maybeNull = true)) else result
+        case _ => None
 
     private val MethodHandleType = ClassType("java/lang/invoke/MethodHandle")
     private val PrintStreamType = ClassType("java/io/PrintStream")
+    private val ClassLoaderType = ClassType("java/lang/ClassLoader")
 
     // throws an exception that the analysis does not know (e.g., any subclass of a declared exception)
     def throwUnknownException()(using Site): Nothing = throwObject(Value.ReferenceValue(topRef.copy(maybeNull = false)), currentPC)
@@ -1339,7 +1385,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           methodHandles.modeledMethods.contains(MethodModels.key(m)))) ||
           // the print methods of PrintStream (e.g., on System.out, a static field of a library class, which is unknown).
           // Soundiness: a subclass of the program that overrides them is not analyzed (as for any unknown object)
-          (m.classFile.thisType == PrintStreamType && models.modeledMethods.contains(MethodModels.key(m)))))
+          (m.classFile.thisType == PrintStreamType && models.modeledMethods.contains(MethodModels.key(m))) ||
+          // the resources of the program (e.g., on the class loader of a class, which is unknown). Soundiness: a class
+          // loader of the program that overrides getResourceAsStream is not analyzed
+          (m.classFile.thisType == ClassLoaderType && m.name == "getResourceAsStream")))
       ) // the parsers of the XML factories call the handlers of the program (AbstractJDKModels)
       .orElse(models.xmlParserMethod(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor))
 

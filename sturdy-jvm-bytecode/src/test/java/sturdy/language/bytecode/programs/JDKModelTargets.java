@@ -1132,6 +1132,180 @@ public class JDKModelTargets {
         return sum;
     }
 
+    // the resources of the program (ProjectResources): Class.getResourceAsStream (relative to the package of the class
+    // or absolute), ClassLoader.getSystemResourceAsStream, Properties.load of a resource, propertyNames and
+    // stringPropertyNames, and Class.forName of the class names of the properties
+    public static int resourceProperties() throws Exception {
+        java.util.Properties props = new java.util.Properties();
+        try (java.io.InputStream in = JDKModelTargets.class.getResourceAsStream("model-targets.properties")) {
+            props.load(in);
+        }
+        int sum = 0;
+        for (java.util.Enumeration<?> e = props.propertyNames(); e.hasMoreElements(); ) {
+            String key = (String) e.nextElement();
+            if (key.startsWith("plugin."))
+                sum += ((ForNameBase) Class.forName(props.getProperty(key)).getDeclaredConstructor().newInstance()).value();
+        }
+        java.io.InputStream abs = JDKModelTargets.class.getResourceAsStream("/sturdy/language/bytecode/programs/model-targets.properties");
+        // the result is not compared with the JVM: the tests run in a class loader of sbt, not in the system class loader
+        java.io.InputStream sys = ClassLoader.getSystemResourceAsStream("sturdy/language/bytecode/programs/model-targets.properties");
+        if (sys != null) sys.close();
+        java.io.InputStream missing = JDKModelTargets.class.getResourceAsStream("missing.properties");
+        int npe = 0;
+        try { JDKModelTargets.class.getResourceAsStream(null); } catch (NullPointerException e) { npe = 1; }
+        return sum * 10000 + props.stringPropertyNames().size() * 1000 + (abs != null ? 100 : 0)
+            + (missing == null ? 100000 : 0) + npe * 1000000;
+    }
+
+    // the URLs of the resources of the program (Class.getResource, ClassLoader.getSystemResource), URL.openStream of
+    // them, and properties with defaults (Properties(Properties)), whose getProperty looks up the defaults (as
+    // freemind loads its default preferences from freemind.properties)
+    public static int resourceURLs() throws Exception {
+        java.net.URL url = JDKModelTargets.class.getResource("model-targets.properties");
+        java.util.Properties defaults = new java.util.Properties();
+        try (java.io.InputStream in = url.openStream()) {
+            defaults.load(in);
+        }
+        java.util.Properties props = new java.util.Properties(defaults);
+        props.setProperty("plugin.a", "sturdy.language.bytecode.programs.JDKModelTargets$ForNameB");
+        int sum = ((ForNameBase) Class.forName(props.getProperty("plugin.a")).getDeclaredConstructor().newInstance()).value() * 10
+            + ((ForNameBase) Class.forName(props.getProperty("plugin.b")).getDeclaredConstructor().newInstance()).value();
+        // the result is not compared with the JVM: the tests run in a class loader of sbt, not in the system class loader
+        java.net.URL sys = ClassLoader.getSystemResource("sturdy/language/bytecode/programs/model-targets.properties");
+        if (sys != null) sys.openStream().close();
+        java.net.URL missing = JDKModelTargets.class.getResource("missing.properties");
+        // the class loader of the class (null in the concrete interpreter), whose getResource finds the resources of
+        // the program
+        ClassLoader loader = JDKModelTargets.class.getClassLoader();
+        if (loader != null) {
+            java.net.URL viaLoader = loader.getResource("sturdy/language/bytecode/programs/model-targets.properties");
+            if (viaLoader != null) viaLoader.openStream().close();
+        }
+        return sum + (missing == null ? 100 : 0) + props.getProperty("title").length() * 1000;
+    }
+
+    // the defaults of properties loaded from a resource, and the properties themselves from a stream that is no
+    // resource (unknown to the analysis): the tokens of a property of the defaults are class names, whose classes are
+    // instantiated (as freemind creates its modes, see FreeMindStarter.readUsersPreferences and ModesCreator)
+    public static int resourceDefaultsAndTokens() throws Exception {
+        java.util.Properties defaults = new java.util.Properties();
+        try (java.io.InputStream in = JDKModelTargets.class.getResourceAsStream("model-targets.properties")) {
+            defaults.load(in);
+        }
+        java.util.Properties props = new java.util.Properties(defaults);
+        props.load(new java.io.ByteArrayInputStream("user=1\n".getBytes()));
+        java.util.StringTokenizer tokens = new java.util.StringTokenizer(props.getProperty("plugins"), ",");
+        int sum = 0;
+        while (tokens.hasMoreTokens()) {
+            String cls = tokens.nextToken();
+            String alias = tokens.nextToken();
+            sum = sum * 10 + ((ForNameBase) Class.forName(cls).getDeclaredConstructor().newInstance()).value() + alias.length() * 100;
+        }
+        return sum + props.getProperty("user").length() * 1000;
+    }
+
+    // AccessController.doPrivileged runs the action and returns its result; doPrivileged of a PrivilegedExceptionAction
+    // wraps the checked exceptions of the action in a PrivilegedActionException, and unchecked exceptions propagate (as
+    // xerces reads system properties and creates its parsers)
+    static final class Privileged implements java.security.PrivilegedAction<ForNameBase> {
+        public ForNameBase run() { return new ForNameA(); }
+    }
+    static final class PrivilegedChecked implements java.security.PrivilegedExceptionAction<ForNameBase> {
+        final int mode;
+        PrivilegedChecked(int mode) { this.mode = mode; }
+        public ForNameBase run() throws Exception {
+            if (mode == 1) throw new java.io.IOException("checked");
+            if (mode == 2) throw new IllegalStateException("unchecked");
+            return new ForNameB();
+        }
+    }
+    @SuppressWarnings("removal")
+    public static int privilegedActions() throws Exception {
+        int sum = java.security.AccessController.doPrivileged(new Privileged()).value();
+        sum += java.security.AccessController.doPrivileged(new Privileged(), null).value();
+        sum += java.security.AccessController.doPrivileged(new Privileged(), null, new java.security.Permission[0]).value();
+        sum += java.security.AccessController.doPrivilegedWithCombiner(new Privileged()).value();
+        sum += java.security.AccessController.doPrivilegedWithCombiner(new Privileged(), null, new java.security.Permission[0]).value();
+        sum += java.security.AccessController.doPrivileged(new PrivilegedChecked(0)).value();
+        sum += java.security.AccessController.doPrivileged(new PrivilegedChecked(0), null).value();
+        sum += java.security.AccessController.doPrivileged(new PrivilegedChecked(0), null, new java.security.Permission[0]).value();
+        sum += java.security.AccessController.doPrivilegedWithCombiner(new PrivilegedChecked(0)).value();
+        sum += java.security.AccessController.doPrivilegedWithCombiner(new PrivilegedChecked(0), null, new java.security.Permission[0]).value();
+        int wrapped = 0;
+        try { java.security.AccessController.doPrivileged(new PrivilegedChecked(1)); }
+        catch (java.security.PrivilegedActionException e) { wrapped = 1; }
+        int unchecked = 0;
+        try { java.security.AccessController.doPrivileged(new PrivilegedChecked(2)); }
+        catch (IllegalStateException e) { unchecked = 1; }
+        int npe = 0;
+        try { java.security.AccessController.doPrivileged((java.security.PrivilegedAction<Object>) null); }
+        catch (NullPointerException e) { npe = 1; }
+        return sum + wrapped * 100 + unchecked * 200 + npe * 400;
+    }
+
+    // ClassLoader.loadClass finds the class by its name without initializing it, or calls findClass of a class loader
+    // of the program for the names that its parents do not find (as plugin loaders do)
+    static int loadedClassInitialized = 0;
+    static final class LoadedClass { static { loadedClassInitialized = 1; } }
+    static final class PluginLoader extends ClassLoader {
+        PluginLoader(ClassLoader parent) { super(parent); }
+        @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+            if (name.equals("plugin.B")) return ForNameB.class;
+            throw new ClassNotFoundException(name);
+        }
+    }
+    public static int loadClasses() throws Exception {
+        ClassLoader loader = new PluginLoader(JDKModelTargets.class.getClassLoader());
+        Class<?> loaded = loader.loadClass("sturdy.language.bytecode.programs.JDKModelTargets$LoadedClass");
+        int notInitialized = loadedClassInitialized == 0 ? 0 : 1;
+        int a = ((ForNameBase) loader.loadClass("sturdy.language.bytecode.programs.JDKModelTargets$ForNameA").getDeclaredConstructor().newInstance()).value();
+        int b = ((ForNameBase) loader.loadClass("plugin.B").getDeclaredConstructor().newInstance()).value();
+        int missing = 0;
+        try { loader.loadClass("plugin.C"); } catch (ClassNotFoundException e) { missing = 1; }
+        return a * 10 + b + missing * 100 + (loaded == LoadedClass.class ? 1000 : 0) + notInitialized * 10000;
+    }
+
+    // the results of library methods without a model: the analysis infers the class of the returned object from the
+    // bytecode of the method (analyses.LibraryAllocations), e.g., the Rectangle2D.Double of createIntersection, the
+    // Path2D.Double of AffineTransform.createTransformedShape, and the argument that AffineTransform.transform returns
+    // (the classes of java.awt.geom, unlike java.awt.Rectangle, need no natives)
+    public static int allocatedResults() {
+        java.awt.geom.Rectangle2D r = new java.awt.geom.Rectangle2D.Double(0, 0, 10, 10)
+            .createIntersection(new java.awt.geom.Rectangle2D.Double(5, 5, 10, 10));
+        java.awt.geom.AffineTransform at = java.awt.geom.AffineTransform.getTranslateInstance(1, 2);
+        java.awt.Shape shape = at.createTransformedShape(r);
+        java.awt.geom.Point2D target = new java.awt.geom.Point2D.Double();
+        java.awt.geom.Point2D p = at.transform(new java.awt.geom.Point2D.Double(3, 4), target);
+        java.awt.geom.Point2D q = at.transform(new java.awt.geom.Point2D.Double(3, 4), null);
+        java.awt.geom.Rectangle2D bounds = shape.getBounds2D();
+        return (int) r.getWidth() + (int) bounds.getX() * 10 + (p == target ? 100 : 0) + (int) q.getY() * 1000 +
+            (shape instanceof java.awt.geom.Path2D.Double ? 10000 : 0) + (r instanceof java.awt.geom.Rectangle2D.Double ? 100000 : 0);
+    }
+
+    // StringTokenizer: the tokens of known strings (with the delimiters of the constructor, the default delimiters, or
+    // the delimiters returned as tokens), as freemind reads the classes of its modes from a property
+    public static int stringTokenizers() throws Exception {
+        java.util.StringTokenizer t = new java.util.StringTokenizer(
+            "sturdy.language.bytecode.programs.JDKModelTargets$ForNameA,A;sturdy.language.bytecode.programs.JDKModelTargets$ForNameB,B", ",;");
+        int sum = 0;
+        while (t.hasMoreTokens()) {
+            String cls = t.nextToken();
+            String alias = (String) t.nextElement();
+            sum = sum * 10 + ((ForNameBase) Class.forName(cls).getDeclaredConstructor().newInstance()).value() + alias.length() * 100;
+        }
+        java.util.StringTokenizer w = new java.util.StringTokenizer("a bb\tccc");
+        int lengths = 0;
+        while (w.hasMoreTokens()) lengths += w.nextToken().length();
+        java.util.StringTokenizer d = new java.util.StringTokenizer("x,y", ",", true);
+        int count = 0;
+        while (d.hasMoreTokens()) { d.nextToken(); count++; }
+        int nse = 0;
+        try { d.nextToken(); } catch (java.util.NoSuchElementException e) { nse = 1; }
+        int npe = 0;
+        try { new java.util.StringTokenizer(null); } catch (NullPointerException e) { npe = 1; }
+        return sum + lengths * 1000 + count * 10000 + nse * 100000 + npe * 1000000;
+    }
+
     // the system property of the factory takes precedence over the providers in META-INF/services
     public static final class PropertyDatatypeFactory extends TestDatatypeFactory {
         static Item last;
@@ -2757,5 +2931,16 @@ public class JDKModelTargets {
             try { lock.wait(-1); } catch (IllegalArgumentException e) { r += 0; }
         }
         return r + (lock.hashCode() != 0 ? 10000 : 0) + (lock.getClass() == Object.class ? 100000 : 0);
+    }
+
+    // the constructor of RenderingHints accepts a null map (no hints), unlike the constructors of the other maps
+    public static int renderingHintsNullMap() {
+        java.awt.RenderingHints none = new java.awt.RenderingHints(null);
+        java.util.Map<java.awt.RenderingHints.Key, Object> init = new java.util.HashMap<>();
+        init.put(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+        java.awt.RenderingHints some = new java.awt.RenderingHints(init);
+        int npe = 0;
+        try { new java.util.HashMap<Object, Object>(null); } catch (NullPointerException e) { npe = 100; }
+        return none.size() + 10 * some.size() + npe;
     }
 }

@@ -37,11 +37,15 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   // the boot loader (ClassLoader.findBootstrapClass), and the class that a loader has loaded (findLoadedClass0)
   def classLoaderFindBootstrapClass(name: V)(using Site, Fixed): Option[V] = None
   def classLoaderFindLoadedClass0(loader: V, name: V)(using Site, Fixed): Option[V] = None
+  // ClassLoader.loadClass(String): the class of the name, loaded by the loader or its parents, not initialized
+  def classLoaderLoadClass(loader: V, name: V)(using Site, Fixed): Option[V] = None
   // the protection domain of a class (AccessController.getProtectionDomain, as Class.getProtectionDomain0)
   def accessControllerGetProtectionDomain(cls: V)(using Site, Fixed): Option[V] = None
   def classGetPrimitiveClass(name: V)(using Site, Fixed): Option[V] = None
   def classDesiredAssertionStatus0(cls: V)(using Site, Fixed): Option[V] = None
   def classGetName(cls: V)(using Site, Fixed): Option[V] = None
+  // Class.getClassLoader: the loader that defined the class
+  def classGetClassLoader(cls: V)(using Site, Fixed): Option[V] = None
   def classInitClassName(cls: V)(using Site, Fixed): Option[V] = None
   def classGetSimpleName(cls: V)(using Site, Fixed): Option[V] = None
   def classIsArray(cls: V)(using Site, Fixed): Option[V] = None
@@ -206,10 +210,12 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
     op(s"$Class.forName0(${Str}ZLjava/lang/ClassLoader;$Cls)$Cls")(a => classForName0(a(0), a(1), a(2), a(3))),
     op(s"java/lang/ClassLoader.findBootstrapClass($Str)$Cls")(a => classLoaderFindBootstrapClass(a(0))),
     op(s"java/lang/ClassLoader.findLoadedClass0($Str)$Cls")(a => classLoaderFindLoadedClass0(a(0), a(1))),
+    op(s"java/lang/ClassLoader.loadClass($Str)$Cls")(a => classLoaderLoadClass(a(0), a(1))),
     op(s"java/security/AccessController.getProtectionDomain($Cls)Ljava/security/ProtectionDomain;")(a => accessControllerGetProtectionDomain(a(0))),
     op(s"$Class.getPrimitiveClass($Str)$Cls")(a => classGetPrimitiveClass(a(0))),
     op(s"$Class.desiredAssertionStatus0($Cls)Z")(a => classDesiredAssertionStatus0(a(0))),
     op(s"$Class.getName()$Str")(a => classGetName(a(0))),
+    op(s"$Class.getClassLoader()Ljava/lang/ClassLoader;")(a => classGetClassLoader(a(0))),
     op(s"$Class.initClassName()$Str")(a => classInitClassName(a(0))),
     op(s"$Class.getSimpleName()$Str")(a => classGetSimpleName(a(0))),
     op(s"$Class.isArray()Z")(a => classIsArray(a(0))),

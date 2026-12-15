@@ -108,3 +108,25 @@ On branch `claude/relaxed-cerf-hbzyi7`. Switches: default 4, 5, 6, 7, 8, 11, 13.
   `ModelCoverageTest`, `AbstractInterpreterTest`, `ReflectionAnalysisTest` and `InstructionSoundnessTest` passed
   (6 min 52 s, 2026-12-14 12:10 UTC).
 
+
+### 2026-12-15: models prompted by the Qualitas corpus
+
+On branch `claude/elegant-bardeen-zh21z2`. The project of the tests now also loads `java.desktop` and
+`java.datatransfer` (AWT and Java 2D).
+
+* New models: the private classes of the JDK's views (`ArrayList$Itr`, `HashMap$KeySet`, ...;
+  `analyses.LibraryAllocations`), the inferred results of unmodeled JDK methods (`allocatedResults`),
+  `RenderingHints(null)`, the resources of the program (`Class`/`ClassLoader.getResource(AsStream)`,
+  `getSystemResource(AsStream)`, `URL.openStream`, `Class.getClassLoader`), `Properties.load`, `Properties(defaults)`,
+  `propertyNames`, `stringPropertyNames`, `StringTokenizer`, `AccessController.doPrivileged` (all variants) and
+  `ClassLoader.loadClass`. The concrete interpreter models `doPrivileged` and `loadClass` too (the JDK's
+  implementations need natives).
+* New targets: `renderingHintsNullMap`, `resourceProperties`, `resourceURLs`, `resourceDefaultsAndTokens`,
+  `stringTokenizers`, `privilegedActions`, `loadClasses`, `allocatedResults`.
+* The first runs found unsound inferred results: a `VarHandle` of the JDK's class taken for one of the model
+  (`byteArrayViews`; the reflective and `java.lang.invoke` types are excluded), `Comparator.naturalOrder()` as a
+  library comparator that does not call `compareTo` (`listsInPair`, `collectionConstructors`; library comparators
+  now may call `compareTo`), and `nextToken(String)` changing the delimiters (`randomDateTokenizer`). After the
+  fixes, all 1,278 tests of `JDKModelsTest`, `ModelCoverageTest`, `AbstractInterpreterTest`,
+  `AbstractInterpreterProgramsTest`, `LibrarySummariesTest`, `ReflectionAnalysisTest` and `LibraryAllocationsTest`
+  passed (5 min 41 s, 2026-12-15 11:10 UTC).
