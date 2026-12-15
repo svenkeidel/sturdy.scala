@@ -27,7 +27,7 @@ object ModelCorrectnessCoverage:
   // a probe: a call site of the program in a target (the site may be in a method that the target calls). cost: the
   // time of the analysis of the target with the models in the discovery (ms), which ranks the probes of a model (the
   // deep analysis of a target that takes long with the models takes much longer)
-  final case class Probe(target: Method, site: Site)(val cost: Long):
+  final case class Probe(target: Method, site: Site)(val cost: Long, val inModel: Boolean = false):
     def name: String =
       val at = site match
         case Site.Instruction(m, pc) => s"${m.classFile.thisType.simpleName}.${m.name}:$pc"
@@ -36,7 +36,8 @@ object ModelCorrectnessCoverage:
 
     def size: Int = target.body.map(_.instructions.length).getOrElse(0)
 
-  // the models that the analysis with the models applies on the targets, with their probes, the cheapest first
+  // the models that the analysis with the models applies on the targets, with their probes, the cheapest first (the
+  // probes where the analysis applied the model only within another model, ProbeAnalysis.appliedInModel, last)
   lazy val discovered: Map[String, Seq[Probe]] =
     val found = mutable.LinkedHashMap[String, mutable.LinkedHashSet[Probe]]()
     for c <- targetClasses; t <- targets(c) do
@@ -46,8 +47,8 @@ object ModelCorrectnessCoverage:
       // the call sites of invokedynamic instructions are no probes: the analyses invoke different methods there (the
       // bootstrap methods, the models of their method handles)
       for a <- analysis; (k, sites) <- a.appliedAt; s <- sites if !isInvokeDynamic(s) do
-        found.getOrElseUpdate(k, mutable.LinkedHashSet()) += Probe(t, s)(cost)
-    found.view.mapValues(_.toSeq.sortBy(p => (p.cost / 50, p.size, p.name))).toMap
+        found.getOrElseUpdate(k, mutable.LinkedHashSet()) += Probe(t, s)(cost, a.appliedInModel.contains((k, s)))
+    found.view.mapValues(_.toSeq.sortBy(p => (p.inModel, p.cost / 50, p.size, p.name))).toMap
 
   private def isInvokeDynamic(s: Site): Boolean = s match
     case Site.Instruction(m, pc) => m.body.get.instructions(pc).isInstanceOf[org.opalj.br.instructions.INVOKEDYNAMIC]
@@ -127,6 +128,15 @@ object ModelCorrectnessCoverage:
   // violation at a probe that tests the model is justified if its text contains the finding. The coverage test fails
   // if a justification justifies no violation.
   val justified: Map[String, Seq[Justified]] = Map(
+    // the deep analysis does not run the tasks of a ThreadPoolExecutor (the model of Thread.start only calls run methods
+    // of the program, and the worker is an object of the JDK), so the FutureTask stays NEW, and it does not decide the
+    // state that the loop of FutureTask.awaitDone reads
+    "java/util/concurrent/Future.get()Ljava/lang/Object;" -> Seq(Justified("ExecutionException(explicit at FutureTask.report",
+      "the task does not throw, so the future does not complete exceptionally; the deep analysis does not run the task " +
+        "and does not decide the state of the FutureTask")),
+    "java/util/concurrent/Future.get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;" -> Seq(Justified("ExecutionException(explicit at FutureTask.report",
+      "the task does not throw, so the future does not complete exceptionally; the deep analysis does not run the task " +
+        "and does not decide the state of the FutureTask")),
     "java/util/Map.clone()Ljava/lang/Object;" -> Seq(Justified("result, contents of java.util.TreeMap: the deep analysis gives TreeMap@",
       "TreeMap.clone copies the fields of the map (Object.clone) and then sets its cached views (entrySet, navigableKeySet, " +
         "descendingMap) to null: the weak updates of the deep analysis keep the views of the original map, which reach it")),
@@ -211,7 +221,6 @@ object ModelCorrectnessCoverage:
       "java/util/EnumSet.copyOf(Ljava/util/EnumSet;)Ljava/util/EnumSet;",
       "java/util/Map.<init>(Ljava/util/EnumMap;)V",
       "java/util/Map.put(Ljava/lang/Enum;Ljava/lang/Object;)Ljava/lang/Object;",
-      "java/lang/Enum.equals(Ljava/lang/Object;)Z",
       "java/util/Collection.containsAll(Ljava/util/Collection;)Z") ++
     because("the providers of DriverManager and ServiceLoader are found in the files of the class path (META-INF/services), " +
         "which the deep analysis reads with the JDK's decoders of charsets: it does not finish within 30 s")(

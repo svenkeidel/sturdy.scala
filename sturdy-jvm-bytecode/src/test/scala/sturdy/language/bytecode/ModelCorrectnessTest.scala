@@ -66,6 +66,10 @@ object ModelCorrectnessTargets:
       Justified("ExecutionException(explicit at FutureTask.report",
         "MakeTask.call does not throw, so the future does not complete exceptionally; the deep analysis does not run " +
         "the task and does not decide the state of the FutureTask")),
+    "futureGetTimeout" -> Seq(
+      Justified("ExecutionException(explicit at FutureTask.report",
+        "MakeTask.call does not throw, so the future does not complete exceptionally; the deep analysis does not run " +
+        "the task and does not decide the state of the FutureTask")),
     "futureGetFailing" -> Seq(
       Justified("the deep analysis returns, the model never returns",
         "Fail.call always throws, so get never returns normally; the deep analysis does not run the task, does not " +

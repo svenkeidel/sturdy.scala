@@ -143,7 +143,8 @@ LibrarySummaries.scala:<line>`).
   entered the library at the time (also inside the methods that the target calls). Each such call site is a *probe*
   of the model. Calls by `invokedynamic` are no probes.
 * **Plan.** For each model, the cheapest probe (by the time of the target's analysis with the models, then by the size
-  of the target), unless a probe chosen for another model applies it already. Each probe of the plan is a test ("the
+  of the target; probes where the model is applied only within another model, e.g., the constructor of an enum
+  constant in the initialization that `Enum.valueOf` triggers, come last, as the deep analysis may not reach them), unless a probe chosen for another model applies it already. Each probe of the plan is a test ("the
   models are correct at ..."), which fails on a violation that no reviewed justification
   (`ModelCorrectnessCoverage.justified`, per model) or exception of an infeasible path
   (`ModelCorrectness.infeasibleThrows`) explains.
@@ -163,26 +164,27 @@ models that are not tested to a TSV file.
 
 ## Results
 
-59 targets: `ArrayList` (add, get, set, remove, contains, indexOf, toArray, copy, addAll, iterator, clear, sort,
+66 targets: `ArrayList` (add, get, set, remove, contains, indexOf, toArray, copy, addAll, iterator, clear, sort,
 forEach, removeIf), `LinkedList`, `ArrayDeque`, `HashMap` (put, get, remove, containsKey, getOrDefault,
 putIfAbsent, keySet, values, putAll, computeIfAbsent, the entry iterator), `HashSet`, `TreeMap`, `TreeSet`,
 `LinkedHashMap`, `PriorityQueue`, `Vector`, `Stack`, `Collections` (sort, unmodifiableList, singletonList), `List.of`,
-`Map.of`, `Arrays` (asList, copyOf, fill), `Objects.requireNonNull`, `Optional`, `String.valueOf` and
-`StringBuilder.append`.
+`Map.of`, `Arrays` (asList, copyOf, fill), `Objects.requireNonNull`, `Optional`, `String.valueOf`,
+`StringBuilder.append`, `ExecutorService.submit`, `Future.get` and `Enum.valueOf`.
 
 All targets pass. The deep analysis analyzes between 2 and 57 JDK methods per probe. The suite found one bug in
 the models: `PriorityQueue.poll` and `remove()` did not call `compareTo` (or the comparator) on the remaining elements,
 which `siftDown` does when it restores the heap; a side effect of `compareTo` was missed. The models now compare the
 elements of the queue (`AbstractJDKModels.restoreHeap`). The justified differences (`ModelCorrectnessTargets.justified`)
-are in 2 targets (`linkedHashMapPut`, `treeMapGet`); the infeasible exceptions of the JDK in `arrayDequePush`,
+are in 6 targets (`linkedHashMapPut`, `treeMapGet`; `futureGet`, `futureGetTimeout` and `futureGetFailing`, as the
+deep analysis does not run the tasks of a `ThreadPoolExecutor`; `enumValueOfMissing`); the infeasible exceptions of the JDK in `arrayDequePush`,
 `collectionsSort`, `hashMapPutAll` and `stackPop` are in `ModelCorrectness.infeasibleThrows`.
 
-**Coverage.** The analysis applies 899 models on the targets (operations and summary rules). About 600 are tested
+**Coverage.** The analysis applies 906 models on the targets (operations and summary rules). About 608 are tested
 by a probe whose comparison passes; 218 are excluded as `notDeep` (method handles, reflection, `Class`, XML parsers),
 18 are models of native methods, 29 are applied by the deep analysis as well (the leaf classes: `String`,
-`StringBuilder`, `Integer`, ...), and 38 are listed in `untested` (the deep analysis does not return from the
+`StringBuilder`, `Integer`, ...), and 37 are listed in `untested` (the deep analysis does not return from the
 construction of an `EnumSet` or `EnumMap`, or does not finish within 30 seconds for `DriverManager`, `ServiceLoader`,
-formatting and printing, regular expressions and `Runtime.exec`). The plan has 651 probes.
+formatting and printing, regular expressions and `Runtime.exec`). The plan has 659 probes.
 
 The coverage test found these bugs in the models, which are fixed:
 
@@ -193,6 +195,8 @@ The coverage test found these bugs in the models, which are fixed:
 * The views of sorted maps and sets (`subMap`, `headSet`, ...) compare the keys with their bounds; the models did not
   keep the bounds.
 * `Reference(referent, queue)` dropped the queue.
+* The future of `ScheduledExecutorService.schedule` (an inner class of `ScheduledThreadPoolExecutor`) refers to the
+  executor.
 
 The differences that the review traced to the deep analysis are listed in `ModelCorrectnessCoverage.justified` (about
 20 models: the deep analysis is less precise for strings, the int fields of the JDK's objects, `Unsafe` accesses of

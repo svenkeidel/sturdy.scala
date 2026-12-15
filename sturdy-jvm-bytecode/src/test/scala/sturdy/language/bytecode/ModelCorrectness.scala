@@ -210,7 +210,9 @@ object ModelCorrectness:
         // a model that throws is applied as well
         if applied then keys.foreach: k =>
           if inProbe > 0 then record.models += k
-          if context != null then appliedAt.getOrElseUpdate(k, mutable.LinkedHashSet()) += context
+          if context != null then
+            appliedAt.getOrElseUpdate(k, mutable.LinkedHashSet()) += context
+            if firing.nonEmpty then appliedInModel += ((k, context))
 
     // The models that the analysis applied (the keys of the operations of the interfaces of the models, MethodModels.key,
     // and the rules of the summaries, ModelCorrectness.summaryKey), with the call sites of the program that entered
@@ -218,6 +220,10 @@ object ModelCorrectness:
     // operation that declines (returns None) is not applied: the analysis analyzes the method's bytecode, or uses
     // its summary, instead.
     val appliedAt: mutable.LinkedHashMap[String, mutable.LinkedHashSet[Site]] = mutable.LinkedHashMap()
+    // the models and call sites where the analysis applied the model while it applied another model (e.g., the
+    // constructor of an enum constant in the initialization of the enum that Enum.valueOf triggers): the deep analysis
+    // analyzes the bytecode of the outer method instead, and may not reach them
+    val appliedInModel: mutable.Set[(String, Site)] = mutable.Set()
     private val firing = mutable.Stack[mutable.ArrayBuffer[String]]()
 
     // called by the listeners of the models (MethodModels.listener, LibrarySummaries.summaryListener)

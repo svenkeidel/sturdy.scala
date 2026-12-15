@@ -2383,8 +2383,9 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // the class is not known (e.g., for unknown executors). Its synthetic fields record how the task ended, as the
   // fields outcome and callable of a FutureTask do: $result, the result of a task that completed (the result of call,
   // or for a Runnable the given result, or null), $failure, the exception of a task that threw, and $task and $given,
-  // the task and the given result of a task that did not run. The library fields of the executor become unknown (it
-  // keeps the task in its queue, its workers, ...).
+  // the task and the given result of a task that did not run. The future of schedule refers to the executor ($executor:
+  // ScheduledThreadPoolExecutor.ScheduledFutureTask is an inner class, found by ModelCorrectnessCoverageTest). The
+  // library fields of the executor become unknown (it keeps the task in its queue, its workers, ...).
   //
   // get returns the result of a completed task, and throws an ExecutionException if the task threw. If the task did
   // not run, get waits: it never returns normally (unless the task is cancelled), and throws an InterruptedException
@@ -2399,6 +2400,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private val FutureFailure = FieldIdent(FutureType, "$failure", ClassType.Object)
   private val FutureTask = FieldIdent(FutureType, "$task", ClassType.Object)
   private val FutureGiven = FieldIdent(FutureType, "$given", ClassType.Object)
+  private val FutureExecutor = FieldIdent(FutureType, "$executor", ClassType.Object)
   private val RejectedExecutionException = ClassType("java/util/concurrent/RejectedExecutionException")
   private val ExecutionException = ClassType("java/util/concurrent/ExecutionException")
   private val CancellationException = ClassType("java/util/concurrent/CancellationException")
@@ -2422,6 +2424,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       () =>
         val future = interp.createObject(viewClass(cls))(using Site.LibraryView(ViewKind.Future, site))
         def write(field: FieldIdent, v: Value): Unit = future.asRef.objects.foreach(o => store.write(fieldAddr(o, field), v))
+        if cls == ScheduledFutureType then write(FutureExecutor, executor)
         alternatives(Seq(
           // the task runs
           () =>

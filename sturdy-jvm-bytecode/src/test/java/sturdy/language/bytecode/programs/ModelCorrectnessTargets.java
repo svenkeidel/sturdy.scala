@@ -433,6 +433,11 @@ public class ModelCorrectnessTargets {
         return f.get();
     }
 
+    public static Item futureGetTimeout() throws Exception {
+        java.util.concurrent.Future<Item> f = pool().submit(new MakeTask());
+        return f.get(1, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     public static Item futureGetFailing() throws Exception {
         java.util.concurrent.Future<Item> f = pool().submit(new Fail());
         return f.get();
