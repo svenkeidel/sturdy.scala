@@ -71,3 +71,30 @@ class LibraryAllocationsTest extends AnyFunSuite:
     test(s"the result of $cls.$name$desc on ${receiver.getOrElse("no receiver")} is ${expected.getOrElse("unknown")}"):
       val actual = strict(cls, name, desc, receiver, result)
       assert(actual == expected)
+
+  // the fields of the receiver that setters and constructors store arguments in, and that getters return
+  private def method(cls: String, name: String, desc: String) =
+    project.classFile(ClassType(cls)).flatMap(_.findMethod(name, MethodDescriptor(desc))).getOrElse(fail(s"no method $cls.$name$desc"))
+  private val EventObject = ClassType("java/util/EventObject")
+
+  test("the constructor of EventObject stores its argument in source"):
+    assert(LibraryAllocations.strict(project).parameterStores(method("java/util/EventObject", "<init>", "(Ljava/lang/Object;)V")) ==
+      Map((EventObject, "source") -> Set(0)))
+  test("the constructor of PropertyChangeEvent stores its arguments, also through the constructor of EventObject"):
+    val stores = LibraryAllocations.strict(project).parameterStores(method("java/beans/PropertyChangeEvent", "<init>",
+      "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V"))
+    assert(stores.get((EventObject, "source")).contains(Set(0)))
+    assert(stores.get((ClassType("java/beans/PropertyChangeEvent"), "newValue")).contains(Set(3)))
+  test("EventObject.getSource returns the field source"):
+    assert(LibraryAllocations.strict(project).returnedFields(method("java/util/EventObject", "getSource", "()Ljava/lang/Object;"),
+      Some(EventObject), true) == Set((EventObject, "source")))
+  test("the setter AbstractButton.setIcon stores its argument, and getIcon returns it"):
+    val button = ClassType("javax/swing/AbstractButton")
+    val stored = LibraryAllocations.strict(project).parameterStores(method("javax/swing/AbstractButton", "setIcon", "(Ljavax/swing/Icon;)V"))
+    val returned = LibraryAllocations.strict(project).returnedFields(method("javax/swing/AbstractButton", "getIcon", "()Ljavax/swing/Icon;"), Some(button), false)
+    assert(stored.keySet.intersect(returned).nonEmpty, s"stored $stored, returned $returned")
+
+  // the static final fields of library classes
+  test("Collections.EMPTY_LIST is a Collections$EmptyList"):
+    assert(LibraryAllocations.strict(project).staticFieldClass(ClassType("java/util/Collections"), "EMPTY_LIST", ClassType("java/util/List"))
+      .map(_._1) == Some(ClassType("java/util/Collections$EmptyList")))

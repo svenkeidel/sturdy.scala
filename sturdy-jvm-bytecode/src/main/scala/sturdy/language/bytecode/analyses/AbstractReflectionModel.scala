@@ -420,11 +420,16 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
   // ClassLoader, so its methods are those of ClassLoader, which have models (the loaders of the JDK override some of
   // them, e.g., URLClassLoader.getResourceAsStream in Java 8)
   override def classGetClassLoader(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onRef(cls)(_ => loader(nullable = true))(_ => loader(nullable = true))(loader(nullable = true))(npe))
+  // the context class loader of a thread is the same loader (or null); the system class loader is not null
+  override def threadGetContextClassLoader(thread: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(onRef(thread)(_ => loader(nullable = true))(_ => loader(nullable = true))(loader(nullable = true))(npe))
+  override def classLoaderGetSystemClassLoader()(using site: Site, fixed: Fixed): Option[Value] = Some(loader(nullable = false))
+
+  private def loader(nullable: Boolean)(using Site): Value =
     val loaderType = ClassType("java/lang/ClassLoader")
-    def loader(): Value =
-      val view = createObject(loaderType)(using Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.ClassLoader, Site.ClassObject(loaderType)))
-      join(view, Value.ReferenceValue(AbstractReference(Set(), Set(), false, true)))
-    Some(onRef(cls)(_ => loader())(_ => loader())(loader())(npe))
+    val view = createObject(loaderType)(using Site.LibraryView(sturdy.language.bytecode.abstractions.ViewKind.ClassLoader, Site.ClassObject(loaderType)))
+    if nullable then join(view, Value.ReferenceValue(AbstractReference(Set(), Set(), false, true))) else view
 
   override def classGetName(cls: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onClass(cls, ClassType.String)(t => makeStringObj(javaName(t))))

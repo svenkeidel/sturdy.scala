@@ -46,6 +46,9 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
   def classGetName(cls: V)(using Site, Fixed): Option[V] = None
   // Class.getClassLoader: the loader that defined the class
   def classGetClassLoader(cls: V)(using Site, Fixed): Option[V] = None
+  // Thread.getContextClassLoader and ClassLoader.getSystemClassLoader
+  def threadGetContextClassLoader(thread: V)(using Site, Fixed): Option[V] = None
+  def classLoaderGetSystemClassLoader()(using Site, Fixed): Option[V] = None
   def classInitClassName(cls: V)(using Site, Fixed): Option[V] = None
   def classGetSimpleName(cls: V)(using Site, Fixed): Option[V] = None
   def classIsArray(cls: V)(using Site, Fixed): Option[V] = None
@@ -216,6 +219,8 @@ abstract class ReflectionModels[V](modelProject: Project[URL]) extends MethodMod
     op(s"$Class.desiredAssertionStatus0($Cls)Z")(a => classDesiredAssertionStatus0(a(0))),
     op(s"$Class.getName()$Str")(a => classGetName(a(0))),
     op(s"$Class.getClassLoader()Ljava/lang/ClassLoader;")(a => classGetClassLoader(a(0))),
+    op(s"java/lang/Thread.getContextClassLoader()Ljava/lang/ClassLoader;")(a => threadGetContextClassLoader(a(0))),
+    op(s"java/lang/ClassLoader.getSystemClassLoader()Ljava/lang/ClassLoader;")(_ => classLoaderGetSystemClassLoader()),
     op(s"$Class.initClassName()$Str")(a => classInitClassName(a(0))),
     op(s"$Class.getSimpleName()$Str")(a => classGetSimpleName(a(0))),
     op(s"$Class.isArray()Z")(a => classIsArray(a(0))),

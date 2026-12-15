@@ -1191,14 +1191,16 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         if !LibraryResults.keepsArguments(mth.classFile.thisType) then
           args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
         models.writeLibraryFields(args)
+        models.storeLibraryFields(mth, args)
+        models.callListeners(mth, args)
         LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1), summaryIsSubtype) match
           case None =>
             unmodeledLibraryCall(site, mth)
             models.writeArrayArguments(mth, args)
             val nonNull = LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)
-            Some(unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
-              nonNull = nonNull, result = allocatedResult(mth, args, nonNull)))
-          case Some(summary) => Some(applySummary(mth, args, summary))
+            Some(models.withLibraryFields(mth, args, unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
+              nonNull = nonNull, result = allocatedResult(mth, args, nonNull))))
+          case Some(summary) => Some(models.withLibraryFields(mth, args, applySummary(mth, args, summary)))
       else None
 
     // template methods: the methods of abstract library classes and the default methods of library interfaces that
@@ -1336,6 +1338,38 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // Container.add(Component)): an object of that class (or of a subclass, see LibraryAllocations.strict), allocated
     // at the call site with unknown contents, the receiver or the argument, or null if the method may return null.
     // None if the result is not known (it is unknown). Strings are computed strings.
+    // the factories of the JDK that return objects from caches or registries, or of several classes, which
+    // LibraryAllocations cannot infer: an object of the class (or a subclass) at a view site of the call (whether the
+    // result may be null)
+    private val registryFactories: Map[(String, String), (String, Boolean)] = Map(
+      ("java/awt/Cursor", "getPredefinedCursor") -> ("java/awt/Cursor", false),
+      ("java/awt/Cursor", "getDefaultCursor") -> ("java/awt/Cursor", false),
+      ("java/awt/Cursor", "getSystemCustomCursor") -> ("java/awt/Cursor", true),
+      ("javax/swing/KeyStroke", "getKeyStroke") -> ("javax/swing/KeyStroke", true),
+      ("javax/swing/KeyStroke", "getKeyStrokeForEvent") -> ("javax/swing/KeyStroke", false),
+      ("java/util/logging/Logger", "getLogger") -> ("java/util/logging/Logger", false),
+      ("java/util/logging/Logger", "getAnonymousLogger") -> ("java/util/logging/Logger", false),
+      ("java/util/logging/Logger", "getGlobal") -> ("java/util/logging/Logger", false),
+      ("java/util/ResourceBundle", "getBundle") -> ("java/util/ResourceBundle", false),
+      ("java/util/Calendar", "getInstance") -> ("java/util/Calendar", false),
+      ("java/security/MessageDigest", "getInstance") -> ("java/security/MessageDigest", false),
+      ("java/text/NumberFormat", "getInstance") -> ("java/text/NumberFormat", false),
+      ("java/text/NumberFormat", "getNumberInstance") -> ("java/text/NumberFormat", false),
+      ("java/text/NumberFormat", "getIntegerInstance") -> ("java/text/NumberFormat", false),
+      ("java/text/NumberFormat", "getPercentInstance") -> ("java/text/NumberFormat", false),
+      ("java/text/NumberFormat", "getCurrencyInstance") -> ("java/text/NumberFormat", false),
+      ("java/text/DateFormat", "getInstance") -> ("java/text/DateFormat", false),
+      ("java/text/DateFormat", "getDateInstance") -> ("java/text/DateFormat", false),
+      ("java/text/DateFormat", "getTimeInstance") -> ("java/text/DateFormat", false),
+      ("java/text/DateFormat", "getDateTimeInstance") -> ("java/text/DateFormat", false),
+      ("java/text/Collator", "getInstance") -> ("java/text/Collator", false))
+
+    private def registryResult(mth: Method): Option[LibraryAllocations.Returned] =
+      if !mth.isStatic then None
+      else registryFactories.get((mth.classFile.thisType.fqn, mth.name)).collect:
+        case (cls, nullable) if project.classFile(ClassType(cls)).isDefined && mth.returnType == ClassType(cls) =>
+          LibraryAllocations.Returned(Some(ClassType(cls)), Set(), nullable)
+
     private def allocatedResult(mth: Method, args: Seq[Value], nonNull: Boolean)(using site: Site): Option[Value] =
       mth.returnType match
         // the models of reflection and method handles only know the reflective objects, method handles and var handles
@@ -1348,7 +1382,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
               case Value.ReferenceValue(r) if !r.unknown && r.arrays.isEmpty && r.objects.nonEmpty && r.objects.map(_.cls.thisType).size == 1 =>
                 (Some(r.objects.head.cls.thisType), !r.objects.exists(isLibraryView))
               case _ => (None, true)
-          LibraryAllocations.strict(project).returnedObject(mth, receiver, exact, ct).map: returned =>
+          LibraryAllocations.strict(project).returnedObject(mth, receiver, exact, ct).orElse(registryResult(mth)).map: returned =>
             val objects = returned.cls.toSeq.map: cls =>
               () =>
                 val obj = createObject(cls)(using Site.LibraryView(abstractions.ViewKind.Returned, site))
@@ -1451,6 +1485,20 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         // the class objects of the primitive types (int.class is compiled to Integer.TYPE)
         case (ct, "TYPE") if ReflectionLookup.unwrappedTypes.contains(ct) => classObject(ReflectionLookup.unwrappedTypes(ct))
         case (ClassType.Void, "TYPE") => classObject(VoidType)
+        // the objects that the static initializer stores in a final field (e.g., Collections.EMPTY_LIST), at a view
+        // site of the field (their fields are unknown)
+        case (ct, name) if field.isFinal => field.fieldType match
+          case ft: ClassType if ft != ClassType.String && ft != ClassType.Class && !ft.fqn.startsWith("java/lang/invoke/") &&
+              !ft.fqn.startsWith("java/lang/reflect/") && !ReflectionLookup.unwrappedTypes.contains(ft) &&
+              !ReflectionLookup.unwrappedTypes.contains(ct) =>
+            LibraryAllocations.strict(project).staticFieldClass(ct, name, ft) match
+              case Some((cls, nullable)) =>
+                val obj = createObject(cls)(using Site.LibraryView(abstractions.ViewKind.Returned,
+                  Site.FieldInitialization(Site.ClassObject(ct), FieldIdent(ct, name, ft))))
+                obj.asRef.objects.foreach(_.fields.foreach((ident, addr) => store.write(addr, topOf(ident.fieldType))))
+                if nullable then Value.ReferenceValue(obj.asRef.copy(maybeNull = true)) else obj
+              case None => topOf(field.fieldType)
+          case _ => topOf(field.fieldType)
         case _ => topOf(field.fieldType)
 
     // class objects are unique per type: they are allocated at a site that identifies the type

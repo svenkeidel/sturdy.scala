@@ -130,3 +130,17 @@ On branch `claude/elegant-bardeen-zh21z2`. The project of the tests now also loa
   fixes, all 1,278 tests of `JDKModelsTest`, `ModelCoverageTest`, `AbstractInterpreterTest`,
   `AbstractInterpreterProgramsTest`, `LibrarySummariesTest`, `ReflectionAnalysisTest` and `LibraryAllocationsTest`
   passed (5 min 41 s, 2026-12-15 11:10 UTC).
+
+### 2026-12-15: listeners, fields of JDK objects, registries, static fields, keyed properties
+
+* New models: listener callbacks at the registration (`add...Listener`, `set...Listener`, constructors with an
+  `EventListener` parameter), the fields of JDK objects that setters and constructors store and getters return,
+  `Thread.getContextClassLoader`, `ClassLoader.getSystemClassLoader`, factories of registries, the static final fields
+  of JDK classes, and `Properties.getProperty` by key.
+* New targets: `libraryFieldAccessors`, `listenerCallbacks` (both fail without the new models: the analysis does not
+  reach the methods of the program that the concrete interpreter runs), `contextLoaderAndStaticFields`; the new
+  `ModelPrecisionTest` checks the abstract results of `getProperty` by key and of the registry factories (which the
+  concrete interpreter cannot run).
+* All 1,300 tests of `JDKModelsTest`, `ModelCoverageTest`, `AbstractInterpreterTest`, `AbstractInterpreterProgramsTest`,
+  `LibrarySummariesTest`, `ReflectionAnalysisTest`, `LibraryAllocationsTest` and `ModelPrecisionTest` passed (6 min
+  18 s, 2026-12-15 12:27 UTC).

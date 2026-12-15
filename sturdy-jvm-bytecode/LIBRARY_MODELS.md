@@ -50,6 +50,30 @@ constructors of the receiver's class and the static initializers) to find what i
 of `AffineTransform.createTransformedShape`), the receiver or arguments (e.g., `Container.add` returns its argument,
 `PrintWriter.append` the receiver), and `null`. The result is then an object of the class at a view site of the call
 (`ViewKind.Returned`, the fields unknown) joined with the returned receiver and arguments, instead of an unknown value.
+Factories that return objects from registries or caches (`Logger.getLogger`, `Calendar.getInstance`,
+`MessageDigest.getInstance`, `ResourceBundle.getBundle`, `Cursor.getPredefinedCursor`, `KeyStroke.getKeyStroke`,
+`NumberFormat`/`DateFormat`/`Collator.getInstance`, `AbstractInterpreter.registryFactories`) return an object of the
+declared class (or a subclass) at a view site of the call.
+
+**Fields of JDK objects**: the analysis tracks what unmodeled setters and constructors store from their arguments in a
+field of the receiver (`LibraryAllocations.parameterStores`, also through the constructors and methods that they call
+on the receiver, e.g., `PropertyChangeEvent(source, ...)` stores `source` through the constructor of `EventObject`):
+the arguments are joined in a synthetic field of the receiver objects. A getter that returns the field
+(`returnedFields`, e.g., `EventObject.getSource`, `AbstractButton.getIcon`, `JComboBox.getModel`) returns these values
+in addition to its other result (the field may also hold values that the library stores itself).
+
+**Listeners**: an unmodeled library method that registers a listener (a method `add...` or `set...`, or a constructor,
+with a parameter whose type is an `EventListener`: `addActionListener`, `addPropertyChangeListener`,
+`EventListenerList.add`, the constructor of `javax.swing.Timer`, ...) may call it when the event happens (in Swing and
+AWT, in the event dispatch thread): the methods of the listener interfaces (for a parameter of type `EventListener`,
+the listener interfaces of the object) are called on the listeners of the program, lambdas and proxies as
+alternatives at the registration, with unknown events. Their exceptions do not propagate to the registration.
+
+**Static fields of JDK classes**: the static initializers of library classes are not run; a static final field of a
+reference type is an object of the class that the static initializer stores in it (`LibraryAllocations.
+staticFieldClass`, e.g., `Collections.EMPTY_LIST` is a `Collections$EmptyList`), at a view site of the field, if the
+class is known; otherwise it is unknown.
+
 Their effects on the program:
 
 * the contents of the collections and maps they get as arguments become unknown, since they may add anything (except
@@ -195,11 +219,15 @@ calls its methods on unknown objects, which the analysis cannot dispatch.
   `getSystemResourceAsStream`, `getResource`, `getSystemResource` and `URL.openStream` of such URLs find the resources
   of the program (`ProjectResources`, the class path of the project) and return a stream with their content (a view
   `ViewKind.Resource`), or `null` if there is none. `Class.getClassLoader` returns one view of the abstract class
-  `ClassLoader` (`ViewKind.ClassLoader`) or `null`, so these models also apply to `getClass().getClassLoader()`.
+  `ClassLoader` (`ViewKind.ClassLoader`) or `null`, so these models also apply to `getClass().getClassLoader()`;
+  `Thread.getContextClassLoader` returns the same loader or `null`, `ClassLoader.getSystemClassLoader` the loader.
   `Properties.load` of such a stream parses the properties and puts the keys and values as string literals (one
   abstract object per string, so that hundreds of values do not widen to an unknown string), so `getProperty` returns
   the strings of the file (e.g., class names for `Class.forName`); other streams make the properties unknown (the
-  values already put are kept). `Properties(Properties defaults)`: `getProperty` also looks up the defaults;
+  values already put are kept). The `Properties` objects that the program allocates also store the values of keys
+  that are known exactly per key; as long as no value was added otherwise (with a key that is not known exactly, by
+  `load` of an unknown stream, by an unmodeled method), `getProperty` of a known key returns the values of the key
+  only. `Properties(Properties defaults)`: `getProperty` also looks up the defaults;
   `propertyNames` and `stringPropertyNames` return the keys.
 * **`StringTokenizer`**: the constructors store the string and the delimiters; `nextToken` and `nextElement` return
   the tokens (string literals) of the strings that are known exactly (with or without the delimiters as tokens), any

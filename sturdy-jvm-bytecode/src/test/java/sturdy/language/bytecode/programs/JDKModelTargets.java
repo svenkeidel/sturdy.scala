@@ -1282,6 +1282,78 @@ public class JDKModelTargets {
             (shape instanceof java.awt.geom.Path2D.Double ? 10000 : 0) + (r instanceof java.awt.geom.Rectangle2D.Double ? 100000 : 0);
     }
 
+    // the fields of JDK objects that the analysis tracks for unmodeled methods: what constructors and setters store
+    // from their arguments, and getters return (EventObject.getSource, PropertyChangeEvent.getNewValue)
+    public static int libraryFieldAccessors() {
+        java.util.EventObject e = new java.util.EventObject(new ForNameA());
+        int a = ((ForNameBase) e.getSource()).value();
+        java.beans.PropertyChangeEvent pe = new java.beans.PropertyChangeEvent(new ForNameB(), "p", null, new ForNameA());
+        int b = ((ForNameBase) pe.getNewValue()).value() + ((ForNameBase) pe.getSource()).value() * 10;
+        return a * 100 + b;
+    }
+
+    // listeners that JDK code calls: a library method that registers a listener (addPropertyChangeListener,
+    // EventListenerList.add) calls its methods (as Swing and AWT call the listeners of components)
+    static final class ChangeCounter implements java.beans.PropertyChangeListener {
+        int calls = 0;
+        public void propertyChange(java.beans.PropertyChangeEvent e) { calls += e.getPropertyName().length(); }
+    }
+    static final class ListedListener implements java.beans.PropertyChangeListener {
+        int calls = 0;
+        public void propertyChange(java.beans.PropertyChangeEvent e) { calls++; }
+    }
+    public static int listenerCallbacks() {
+        java.beans.PropertyChangeSupport support = new java.beans.PropertyChangeSupport(new Object());
+        ChangeCounter counter = new ChangeCounter();
+        support.addPropertyChangeListener(counter);
+        int[] lambdaCalls = new int[1];
+        support.addPropertyChangeListener("q", e -> lambdaCalls[0]++);
+        support.firePropertyChange("p", 1, 2);
+        support.firePropertyChange("q", 1, 2);
+        javax.swing.event.EventListenerList list = new javax.swing.event.EventListenerList();
+        ListedListener listed = new ListedListener();
+        list.add(java.beans.PropertyChangeListener.class, listed);
+        for (java.beans.PropertyChangeListener l : list.getListeners(java.beans.PropertyChangeListener.class))
+            l.propertyChange(new java.beans.PropertyChangeEvent(list, "r", null, null));
+        return counter.calls + lambdaCalls[0] * 10 + listed.calls * 100;
+    }
+
+    // the context class loader of the thread (null in the concrete interpreter), and the static final fields of JDK
+    // classes, which the analysis infers from their static initializers (Collections.EMPTY_LIST)
+    public static int contextLoaderAndStaticFields() throws Exception {
+        ClassLoader loader = Thread.currentThread().getContextClassLoader();
+        if (loader != null) {
+            java.net.URL url = loader.getResource("sturdy/language/bytecode/programs/model-targets.properties");
+            if (url != null) url.openStream().close();
+        }
+        java.util.List<?> empty = java.util.Collections.EMPTY_LIST;
+        java.util.Map<?, ?> emptyMap = java.util.Collections.EMPTY_MAP;
+        return empty.size() + emptyMap.size() * 10 + (empty.iterator().hasNext() ? 100 : 0);
+    }
+
+    // Properties.getProperty with a known key returns the values of the key (KeyedPropertiesTest)
+    static String keyedProperty() {
+        java.util.Properties p = new java.util.Properties();
+        p.setProperty("a", "valueA");
+        p.setProperty("b", "valueB");
+        return p.getProperty("a");
+    }
+    // the factories of registries (ModelPrecisionTest)
+    static Object registryLogger() { return java.util.logging.Logger.getLogger("x"); }
+    static Object registryCalendar() { return java.util.Calendar.getInstance(); }
+    static Object registryMessageDigest() throws Exception { return java.security.MessageDigest.getInstance("MD5"); }
+    static Object registryKeyStroke() { return javax.swing.KeyStroke.getKeyStroke("control S"); }
+    static Object registryCursor() { return java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR); }
+    static Object registryBundle() { return java.util.ResourceBundle.getBundle("x"); }
+    // properties that are also filled otherwise return the values of all keys
+    static String untrackedProperty() throws Exception {
+        java.util.Properties p = new java.util.Properties();
+        p.setProperty("a", "valueA");
+        p.setProperty("b", "valueB");
+        p.load(new java.io.ByteArrayInputStream("c=1\n".getBytes()));
+        return p.getProperty("a");
+    }
+
     // StringTokenizer: the tokens of known strings (with the delimiters of the constructor, the default delimiters, or
     // the delimiters returned as tokens), as freemind reads the classes of its modes from a property
     public static int stringTokenizers() throws Exception {

@@ -31,7 +31,7 @@ import scala.collection.mutable
 // allocates, the declared classes of the fields that it reads (the objects are of the class or its subclasses), and
 // the objects stored in static final fields; an argument may be any object.
 final class LibraryAllocations(project: Project[URL], strict: Boolean):
-  import LibraryAllocations.Returned
+  import LibraryAllocations.{FieldKey, Returned}
 
   // the classes of a reference: the classes of the objects, or unknown (any object). null adds no class.
   // exact: the objects are of the classes, otherwise of the classes or their subclasses (e.g., the declared class of
@@ -41,10 +41,12 @@ final class LibraryAllocations(project: Project[URL], strict: Boolean):
   // params: the reference may be the receiver (-1) or an argument (0, 1, ...) of the analyzed method (in the strict
   // mode; for example, Container.add(Component) returns its argument, StringBuffer.append returns the receiver)
   // element: the class of the elements of an array (they are of the class or its subclasses)
+  // fields: the reference may be the value of these fields of the receiver of the analyzed method (in the strict
+  // mode; for example, EventObject.getSource returns the field source), in addition to the other objects
   private case class Ref(classes: Set[ClassType], unknown: Boolean, self: Boolean = false, exact: Boolean = true, nullable: Boolean = false,
-                         params: Set[Int] = Set(), element: Option[ClassType] = None):
+                         params: Set[Int] = Set(), element: Option[ClassType] = None, fields: Set[FieldKey] = Set()):
     def join(o: Ref): Ref = Ref(classes ++ o.classes, unknown || o.unknown, self && o.self, exact && o.exact, nullable || o.nullable,
-      params ++ o.params, if element == o.element then element else None)
+      params ++ o.params, if element == o.element then element else None, fields ++ o.fields)
 
   private enum Slot:
     case R(ref: Ref)
@@ -76,6 +78,60 @@ final class LibraryAllocations(project: Project[URL], strict: Boolean):
   private case class Context(mth: Method, receiver: Option[ClassType], args: Option[Seq[Slot]], receiverExact: Boolean = true)
 
   private val MaxDepth = 6
+
+  private val storeCache = mutable.HashMap[Method, Map[FieldKey, Set[Int]]]()
+  private val storesInProgress = mutable.HashSet[Method]()
+
+  // the fields of the receiver whose values the library method may return (in the strict mode; e.g., the getters
+  // EventObject.getSource and AbstractButton.getIcon), when called on a receiver of the class
+  def returnedFields(mth: Method, receiver: Option[ClassType], receiverExact: Boolean): Set[FieldKey] = synchronized:
+    if mth.isStatic then Set()
+    else try returned(mth, receiver, 0, receiverExact).fields catch case _: Exception => Set()
+
+  // the fields of the receiver in which the library method stores its arguments (the indices of the arguments, the
+  // first is 0), directly or through the methods and constructors that it calls on the receiver (e.g., the setters
+  // AbstractButton.setIcon and the constructor of EventObject, which stores its argument in the field source)
+  def parameterStores(mth: Method): Map[FieldKey, Set[Int]] = synchronized:
+    if mth.isStatic then Map() else try stores(mth, 0) catch case _: Exception => Map()
+
+  // the class of the objects in the static final field of a library class, as its static initializer stores them
+  // (the analysis does not run the static initializers of library classes; e.g., Collections.EMPTY_LIST is a
+  // Collections$EmptyList), and whether the field may be null. None if the class is not known.
+  def staticFieldClass(declaringClass: ClassType, name: String, fieldType: ReferenceType): Option[(ClassType, Boolean)] = synchronized:
+    val r = try staticStores(declaringClass, name, 0) catch case _: Exception => UnknownRef
+    if r.unknown || r.classes.isEmpty || r.params.nonEmpty then None
+    else commonClass(r.classes).filter(c => project.classHierarchy.isSubtypeOf(c, fieldType) && isConcrete(c)).map(c => (c, r.nullable))
+
+  private def stores(mth: Method, depth: Int): Map[FieldKey, Set[Int]] =
+    storeCache.get(mth) match
+      case Some(r) => r
+      case None if depth > MaxDepth || storesInProgress.contains(mth) || mth.body.isEmpty || mth.isNative => Map()
+      case None =>
+        storesInProgress += mth
+        val result = mutable.HashMap[FieldKey, Set[Int]]()
+        def add(k: FieldKey, ps: Set[Int]): Unit = if ps.nonEmpty then result(k) = result.getOrElse(k, Set()) ++ ps
+        val cls = mth.classFile.thisType
+        try
+          analyze(Context(mth, Some(cls), None, receiverExact = false), depth, (inst, state) => inst match
+            case f: PUTFIELD if f.fieldType.isReferenceType => state.stack match
+              case Slot.R(v) :: Slot.R(r) :: _ if r.self => add((f.declaringClass, f.name), v.params.filter(_ >= 0))
+              case _ => ()
+            case i: MethodInvocationInstruction if !i.isInstanceOf[INVOKESTATIC] => receiverOf(i, state.stack) match
+              case Some(Slot.R(r)) if r.self =>
+                val target = (i, i.declaringClass) match
+                  case (_: INVOKESPECIAL, ct: ClassType) => special(ct, i.name, i.methodDescriptor)
+                  case _ => select(cls, i.name, i.methodDescriptor)
+                val args = argumentsOf(i, state.stack)
+                target.foreach(t => stores(t, depth + 1).foreach: (k, ps) =>
+                  add(k, ps.flatMap(p => args.lift(p) match
+                    case Some(Slot.R(a)) => a.params.filter(_ >= 0)
+                    case _ => Set())))
+              case _ => ()
+            case _ => ())
+        finally storesInProgress -= mth
+        val r = result.toMap
+        storeCache(mth) = r
+        r
 
   private val returnCache = mutable.HashMap[(Method, Option[ClassType], Boolean), Ref]()
   private val constructorFieldCache = mutable.HashMap[(ClassType, ClassType, String), Ref]()
@@ -121,7 +177,12 @@ final class LibraryAllocations(project: Project[URL], strict: Boolean):
     def ref(s: Slot) = s match
       case Slot.R(r) => r
       case _ => UnknownRef
-    result.params.foldLeft(result.copy(params = Set(), self = false)): (acc, p) =>
+    // the fields of the receiver of the called method are fields of the receiver of the calling method if the call is
+    // on its receiver
+    val fields = receiver match
+      case Some(Slot.R(r)) if r.self => result.fields
+      case _ => Set()
+    result.params.foldLeft(result.copy(params = Set(), self = false, fields = fields)): (acc, p) =>
       acc.join(if p == -1 then receiver.map(ref).getOrElse(UnknownRef) else args.lift(p).map(ref).getOrElse(UnknownRef))
 
   // the most specific common superclass of the classes
@@ -326,8 +387,9 @@ final class LibraryAllocations(project: Project[URL], strict: Boolean):
       case ct: ClassType if project.classFile(ct).exists(!_.isInterfaceDeclaration) => Ref(Set(ct), false, exact = false, nullable = true)
       case org.opalj.br.ArrayType(ct: ClassType) => UnknownRef.copy(element = Some(ct))
       case _ => UnknownRef
-    if strict then f match
-      case _: GETSTATIC if isFinalStatic(f) => staticStores(f.declaringClass, f.name, depth)
+    if strict then (f, obj) match
+      case (_: GETSTATIC, _) if isFinalStatic(f) => staticStores(f.declaringClass, f.name, depth)
+      case (_: GETFIELD, Some(Slot.R(r))) if r.self && f.fieldType.isReferenceType => declared.copy(fields = Set((f.declaringClass, f.name)))
       case _ => declared
     else (f, obj) match
       case (_: GETSTATIC, _) => staticStores(f.declaringClass, f.name, depth)
@@ -424,6 +486,9 @@ final class LibraryAllocations(project: Project[URL], strict: Boolean):
     case _ => false
 
 object LibraryAllocations:
+  // a field by its declaring class and name
+  type FieldKey = (ClassType, String)
+
   // what a library method returns (in the strict mode): new objects of the class (or of its subclasses), the receiver
   // or arguments of the call (-1 for the receiver, 0, 1, ... for the arguments), or null
   case class Returned(cls: Option[ClassType], params: Set[Int], nullable: Boolean)

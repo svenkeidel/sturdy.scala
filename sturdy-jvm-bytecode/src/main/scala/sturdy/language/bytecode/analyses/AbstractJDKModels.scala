@@ -264,9 +264,40 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   // adds the value to the contents of a slot
   private def write(target: Value, slot: Slot, v: Value): Unit =
+    if slot == Slot.Values then
+      target.asRef.objects.filter(isKeyedProperties).foreach: o =>
+        putKeys match
+          case Some(keys) => keys.foreach(k => joinField(fieldAddr(o, propertyKeyField(k)), v))
+          case None => store.write(fieldAddr(o, PropertiesUntracked), unknownValue)
     sources(target, slot).foreach:
       case Source.Stored(addr) => store.write(addr, v)
       case _ => ()
+
+  // the values of the properties by key: the Properties objects that the program allocates (of the class
+  // Properties itself) store the values that are put with keys that are known exactly also in a synthetic field per
+  // key. Values that are added otherwise (with other keys, by Properties.load of an unknown stream, by unmodeled
+  // methods, ...) mark the object as untracked; getProperty of a tracked object with a known key returns the values
+  // of the key only (otherwise all values, as for other maps)
+  private val PropertiesUntracked = FieldIdent(PropertiesType, "$untracked", ClassType.Object)
+  private def propertyKeyField(key: String): FieldIdent = FieldIdent(PropertiesType, "$key$" + key, ClassType.Object)
+  // the keys of the put that is being written (None for other writes)
+  private var putKeys: Option[Seq[String]] = None
+
+  private def isKeyedProperties(o: AbstractObject): Boolean =
+    o.cls.thisType == PropertiesType && sites(o).forall(isProgramAllocation)
+
+  private def isTracked(o: AbstractObject): Boolean =
+    isKeyedProperties(o) && store.read(fieldAddr(o, PropertiesUntracked)).toOption.isEmpty
+
+  private def joinField(addr: AddrSet, v: Value): Unit =
+    val old = store.read(addr).toOption.toSeq
+    store.write(addr, if old.isEmpty then v else joinAll((old :+ v).map(x => () => x)))
+
+  // writes the contents of a put with the key (the per-key values of Properties, see above)
+  private def withKey[A](key: Value)(f: => A): A =
+    val saved = putKeys
+    putKeys = knownStrings(key)
+    try f finally putKeys = saved
 
   // the contents of a collection, map or string builder may become anything (e.g., when it is passed to an unmodeled
   // library method)
@@ -285,6 +316,79 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // program allocated and that the method gets (e.g., the constructor of a library class or of the library superclass
   // of a class of the program initializes its fields): these fields become unknown. The objects that the models
   // allocate (class objects, reflective objects, boxes, views) are not changed by unmodeled methods.
+  // listeners: a library method that registers a listener (a method add... or set..., or a constructor, with a
+  // parameter whose type is an EventListener, e.g., addActionListener, addPropertyChangeListener, the constructor of
+  // javax.swing.Timer) may call it later, when the event happens (in Swing and AWT, in the event dispatch thread).
+  // The methods of the listener interfaces are called on the listeners of the program (and lambdas and proxies) as
+  // alternatives at the registration, with unknown events; their exceptions do not propagate to the registration.
+  private val EventListenerType = ClassType("java/util/EventListener")
+
+  def callListeners(mth: Method, args: Seq[Value])(using site: Site, fixed: Fixed): Unit =
+    if mth.isConstructor || mth.name.startsWith("add") || mth.name.startsWith("set") then
+      val offset = if mth.isStatic then 0 else 1
+      mth.parameterTypes.zipWithIndex.foreach:
+        case (pt: ClassType, i) if isSubtype(pt, EventListenerType) => args.lift(i + offset).foreach: arg =>
+          val listeners = arg.asRef.objects.filter(o => isProgramObject(o) || viewKind(o).exists:
+            case ViewKind.Lambda(_, _) | ViewKind.Proxy => true
+            case _ => false)
+          listeners.foreach: o =>
+            // the listener interfaces: the declared type, or the listener interfaces of the object for EventListener
+            val interfaces =
+              if pt != EventListenerType then Set(pt)
+              else project.classHierarchy.allSupertypes(o.cls.thisType, false).filter(t =>
+                t != EventListenerType && project.classFile(t).exists(_.isInterfaceDeclaration) && isSubtype(t, EventListenerType)).toSet
+            for
+              itf <- interfaces.toSeq
+              m <- listenerMethods(itf)
+            do maybe:
+              interp.catchThrown[Unit]:
+                val callingClass = project.classFile(ClassType.Object).get
+                objectOps.invokeMethod(site, InvokeType.Interface, callingClass)(
+                  StaticMethodDeclaration(m.classFile.thisType, m.name, m.descriptor),
+                  Value.ReferenceValue(AbstractReference(Set(o), Set(), false, false)), m.parameterTypes.map(topOf))(interp.invokeWrapper)
+                ()
+              .apply(_ => ())
+        case _ => ()
+
+  // the abstract methods of the listener interface and of its superinterfaces
+  private def listenerMethods(itf: ClassType): Seq[Method] =
+    (itf +: project.classHierarchy.allSupertypes(itf, false).toSeq).flatMap(project.classFile)
+      .filter(_.isInterfaceDeclaration).flatMap(_.methods.filter(m => m.isAbstract && !m.isStatic))
+
+  // the fields of the objects of library classes that the analysis tracks for the library methods without a model:
+  // what setters and constructors store from their arguments in a field of the receiver (LibraryAllocations.
+  // parameterStores) is joined in a synthetic field of the receiver objects, and the getters that return the field
+  // (returnedFields) may return it, in addition to their other result (the field may also hold values that the
+  // library code stores itself)
+  private def libraryField(k: LibraryAllocations.FieldKey): FieldIdent = FieldIdent(k._1, "$lib$" + k._2, ClassType.Object)
+
+  def storeLibraryFields(mth: Method, args: Seq[Value])(using Site): Unit =
+    if !mth.isStatic && args.nonEmpty then
+      val receivers = args.head.asRef.objects
+      if receivers.nonEmpty then
+        LibraryAllocations.strict(project).parameterStores(mth).foreach: (k, ps) =>
+          val values = ps.toSeq.flatMap(p => args.lift(p + 1)).filter(_.isInstanceOf[Value.ReferenceValue])
+          if values.nonEmpty then
+            receivers.foreach: o =>
+              val addr = fieldAddr(o, libraryField(k))
+              val old = store.read(addr).toOption.toSeq
+              store.write(addr, joinAll((old ++ values).map(v => () => v)))
+
+  def withLibraryFields(mth: Method, args: Seq[Value], result: Value)(using Site): Value =
+    if mth.isStatic || args.isEmpty || !mth.returnType.isReferenceType then result
+    else
+      val r = args.head.asRef
+      val classes = r.objects.map(_.cls.thisType)
+      val (receiver, exact) =
+        if classes.size == 1 && !r.unknown then (classes.head, !r.objects.exists(isView)) else (mth.classFile.thisType, false)
+      val fields = LibraryAllocations.strict(project).returnedFields(mth, Some(receiver), exact)
+      val stored = for
+        k <- fields.toSeq
+        o <- r.objects.toSeq
+        v <- store.read(fieldAddr(o, libraryField(k))).toOption.toSeq
+      yield v
+      if stored.isEmpty then result else joinAll((result +: stored).map(v => () => v))
+
   def writeLibraryFields(args: Seq[Value]): Unit = args.foreach:
     case Value.ReferenceValue(r) =>
       r.objects.filter(o => sites(o).exists(isProgramAllocation)).foreach(_.fields.foreach: (ident, addr) =>
@@ -1129,7 +1233,17 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private def propertyValue(props: Value, key: Value)(using Site, Fixed): Option[Value] = container(props): o =>
     nonNull(key): k =>
       compareKey(o, k)
-      val values = (selfOf(o) +: propertyDefaults(o)).flatMap(p => read(p, Slot.Values).toSeq).map: v =>
+      val keys = knownStrings(k)
+      // the values of the key in tracked properties, the values of all keys in the others
+      def valuesOf(p: Value): Seq[Value] =
+        val r = p.asRef
+        val (tracked, others) = r.objects.partition(isTracked)
+        keys match
+          case Some(ks) if tracked.nonEmpty =>
+            tracked.toSeq.flatMap(t => ks.flatMap(key => store.read(fieldAddr(t, propertyKeyField(key))).toOption)) ++
+              Option.when(others.nonEmpty || r.unknown)(Value.ReferenceValue(r.copy(objects = others))).toSeq.flatMap(read(_, Slot.Values))
+          case _ => read(p, Slot.Values).toSeq
+      val values = (selfOf(o) +: propertyDefaults(o)).flatMap(valuesOf).map: v =>
         val r = v.asRef
         Value.ReferenceValue(r.copy(objects = r.objects.filter(_.cls.thisType == ClassType.String),
           arrays = Set(), maybeNull = true))
@@ -1521,7 +1635,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       checkKey(o, key):
         val old = elementOrNull(self, Slot.Values)
         write(self, Slot.Elements, key)
-        write(self, Slot.Values, value)
+        withKey(key)(write(self, Slot.Values, value))
         // a Hashtable does not allow null values
         if isHashtable(o) then nonNull(value)(_ => old) else old
 
