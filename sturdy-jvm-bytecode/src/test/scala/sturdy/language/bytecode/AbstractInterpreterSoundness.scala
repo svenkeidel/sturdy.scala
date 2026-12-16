@@ -33,9 +33,11 @@ object AbstractInterpreterSoundness {
         else r match
           case ConcreteInterpreter.RefValue.Null => IsSound(ar.maybeNull, "null is not described by a reference that is never null")
           case ConcreteInterpreter.RefValue.Object((site, _), cls, _) =>
+            // the abstract sites are compared without their context (Site.InContext: the concrete interpreter does
+            // not distinguish contexts)
             IsSound(ar.objects.exists(o => (o.cls.thisType == cls.thisType && (o.oid.addrs.contains(Addr.Object(site)) ||
               o.oid.addrs.exists:
-                case Addr.Object(abstractSite) => describesObject(interp, c, site, abstractSite)
+                case Addr.Object(abstractSite) => abstractSite.base == site || describesObject(interp, c, site, abstractSite.base)
                 case _ => false)) ||
               // the class of a view of a library model is the interface that the library method declares (AbstractJDKModels),
               // or Proxy for proxies, whose concrete classes are not part of the project (ConcreteProxies)
@@ -46,7 +48,7 @@ object AbstractInterpreterSoundness {
           case ConcreteInterpreter.RefValue.Array((site, _), _, arrayType, size) =>
             IsSound(ar.arrays.exists(arr => arr.arrayType == arrayType && inGamma(size, arr.length) && (arr.aid.addrs.contains(Addr.Array(site)) ||
               arr.aid.addrs.exists:
-                case Addr.Array(abstractSite) => isModeledLibraryAllocation(interp, site, abstractSite)
+                case Addr.Array(abstractSite) => abstractSite.base == site || isModeledLibraryAllocation(interp, site, abstractSite.base)
                 case _ => false)),
               s"no abstract array describes the array ${arrayType.toJava}[$size] allocated at $site")
       case _ => IsSound.NotSound(s"$c and $a are values of different kinds")
