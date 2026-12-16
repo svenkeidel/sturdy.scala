@@ -15,10 +15,12 @@ summaries the runs apply:
   `FileSystemModels`, `MethodHandleModels`) when it is invoked, also if the operation then throws or declines
   (returns `None`). The operations of the families of `JDKModels` (ops looked up by name and descriptor for the library
   subtypes of an interface, e.g. `Map.Entry`) count under the key of the family's interface.
-* `LibrarySummaries.summaryListener` is notified with the rule of every summary that the analysis applies. A rule is
-  the line of the `case` in `summaryFor`, `commonSummary` or `stringBuilderSummary` that builds the summary; a rule may
-  summarize many methods (e.g., all methods of `Math` on primitive values). `summaryRule` finds the rule of each
-  public or protected method of the public classes of `java.` and `javax.`.
+* Summaries are applied through the same dispatch (`SummaryModels`, a `MethodModels` built from the declarative
+  descriptions of `LibrarySummaries`), so the listener is also notified with `summary <rule>` (`SummaryModels.key`) for
+  every summary that the analysis applies. A rule is a `case` of `summaryFor`, `commonSummary` or
+  `stringBuilderSummary`, named explicitly (`named("Math.primitive")`); a rule may summarize many methods (e.g., all
+  methods of `Math` on primitive values). `summaryRule` finds the rule of each public or protected method of the
+  public classes of `java.` and `javax.`.
 
 The two tests:
 

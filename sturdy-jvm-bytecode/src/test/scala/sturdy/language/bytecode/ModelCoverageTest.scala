@@ -3,7 +3,7 @@ package sturdy.language.bytecode
 import org.opalj.br.{ClassType, Method}
 import org.scalatest.funsuite.AnyFunSuite
 import sturdy.language.bytecode.RealPrograms.*
-import sturdy.language.bytecode.analyses.{AbstractInterpreter, LibrarySummaries}
+import sturdy.language.bytecode.analyses.{AbstractInterpreter, LibrarySummaries, SummaryModels}
 import sturdy.language.bytecode.concrete.ConcreteInterpreter
 import sturdy.language.bytecode.generic.MethodModels
 
@@ -14,8 +14,8 @@ import scala.jdk.CollectionConverters.*
 // (generic.JDKModels, ReflectionModels, UnsafeModels, VarHandleModels, FileSystemModels, MethodHandleModels and
 // the operations of analyses.AbstractMethodHandleModel) and every summary of analyses.LibrarySummaries must be
 // applied by the concrete interpreter or by the analysis on some target of the test programs (programs/*Targets.java).
-// The test runs the targets with both interpreters and records the operations (MethodModels.listener) and the
-// summaries (LibrarySummaries.summaryListener) that they apply.
+// The test runs the targets with both interpreters and records the models that they apply (MethodModels.listener):
+// the operations by their keys, the summaries by the names of their rules (SummaryModels.key).
 object ModelCoverage:
   val targetClasses: Seq[String] = Seq("JDKModelTargets", "ModelTargets", "LibraryExceptionTargets", "ReflectionTargets", "AnalysisTargets")
 
@@ -26,10 +26,8 @@ object ModelCoverage:
 
   // the keys of the operations and summaries that the interpreters apply on all targets
   lazy val applied: (Set[String], Set[String]) =
-    val ops = ConcurrentHashMap.newKeySet[String]()
-    val summaries = ConcurrentHashMap.newKeySet[String]()
-    MethodModels.listener.set(Some(k => ops.add(k)))
-    LibrarySummaries.summaryListener.set(Some(k => summaries.add(k)))
+    val keys = ConcurrentHashMap.newKeySet[String]()
+    MethodModels.listener.set(Some(k => keys.add(k)))
     try
       for c <- targetClasses; m <- targets(c) do
         withLargeStack:
@@ -39,8 +37,8 @@ object ModelCoverage:
             try AbstractInterpreter.analyze(project, globalHeap = global)(_.invokeExternal(m)) catch case _: Throwable => ()
     finally
       MethodModels.listener.set(None)
-      LibrarySummaries.summaryListener.set(None)
-    (ops.asScala.toSet, summaries.asScala.toSet)
+    val (summaries, ops) = keys.asScala.toSet.partition(_.startsWith(SummaryModels.key("")))
+    (ops, summaries.map(_.stripPrefix(SummaryModels.key(""))))
 
   // the rules of the summaries of the public and protected methods of the public classes of the JDK, with the
   // methods that they summarize

@@ -43,6 +43,14 @@ libraries) or native methods. Static initializers of library classes are not exe
 unknown. A call of a library method uses, in this order: a model (see [Models of JDK methods](#models-of-jdk-methods)), a
 summary (see [Summaries of library methods](#summaries-of-library-methods)), or the generic rule for unmodeled methods.
 
+Models and summaries are two styles of one dispatch. `AbstractInterpreter.Instance.invokeModel` asks the chain of
+`MethodModels` (reflection, method handles, the JDK models, the file system, and last the summaries) for the first one
+that resolves the method; the summaries are a `MethodModels` too (`analyses/SummaryModels.scala`), which builds the
+operation of a method from its declarative description in `LibrarySummaries`. So there is one place where the semantics
+of a library method is chosen, while the many simple methods keep the cheap declarative style. Every applied model, of
+either style, is reported to `MethodModels.listener`: an operation by its key (`MethodModels.key`), a summary by the
+name of its rule (`SummaryModels.key`, e.g. `summary String.join(Iterable)`).
+
 **Unmodeled library methods** return an unknown value of their return type; a method declared to return a `String`
 returns a computed string or `null` (a string only, for the methods in `LibraryResults`). They may throw the
 exceptions of their `throws` clause, including any subclass. If the method returns an object of a library class,
@@ -101,6 +109,11 @@ The checks are evaluated in source order, so a definite exception makes later ch
 (`parseInt`, `decode`, `parseDouble`, `UnicodeBlock.of`, `translateEscapes`, ...) are evaluated on the host when all
 arguments are known, giving the exact result or exception. The length of a `StringBuilder` is unknown, so
 preconditions on it are decided only when the arguments alone decide them.
+
+Each `case` of `LibrarySummaries` is a rule with an explicit, stable name (`named("Thread.setDaemon")`); a rule may
+summarize many methods (e.g., `Math.primitive` for all methods of `Math` on primitive values). The names identify the
+rules in the coverage and correctness tests and in their lists of justified differences and untested rules,
+independently of where a rule is in the file; `LibrarySummariesTest` checks that they are distinct.
 
 | Method(s) | Exceptions and preconditions |
 |---|---|

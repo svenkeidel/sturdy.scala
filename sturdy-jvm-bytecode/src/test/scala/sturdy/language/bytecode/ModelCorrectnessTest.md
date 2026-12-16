@@ -134,8 +134,8 @@ empty arrays) have no elements in `AbstractArrayOps.inBounds`, so that the deep 
 ## Coverage: every model of the analysis
 
 `ModelCorrectnessCoverageTest` tests every model that the analysis applies: each operation of the interfaces of the
-models that does not decline (`MethodModels.key`) and each rule of the library summaries (`summary
-LibrarySummaries.scala:<line>`).
+models that does not decline (`MethodModels.key`) and each rule of the library summaries by its name (`SummaryModels.key`,
+e.g. `summary Thread.setDaemon`).
 
 * **Discovery.** The analysis with the models runs every target of the coverage test of the models
   (`ModelCoverage.targetClasses`, which apply every operation and summary) and of `ModelCorrectnessTargets`. A

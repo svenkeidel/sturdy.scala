@@ -38,7 +38,7 @@ object ModelCorrectness:
     val callbacksOfNestedModels: mutable.LinkedHashSet[Method] = mutable.LinkedHashSet()
     // the JDK methods that the call resolved to
     val callees: mutable.LinkedHashSet[Method] = mutable.LinkedHashSet()
-    // the models (keys of the operations, MethodModels.key, and rules of the summaries, summaryKey) that the analysis
+    // the models (keys of the operations, MethodModels.key, and rules of the summaries, SummaryModels.key) that the analysis
     // applied while the probe ran
     val models: mutable.LinkedHashSet[String] = mutable.LinkedHashSet()
     // of the deep analysis: the library methods without model and summary that it called (their results are unknown
@@ -215,7 +215,7 @@ object ModelCorrectness:
             if firing.nonEmpty then appliedInModel += ((k, context))
 
     // The models that the analysis applied (the keys of the operations of the interfaces of the models, MethodModels.key,
-    // and the rules of the summaries, ModelCorrectness.summaryKey), with the call sites of the program that entered
+    // and the rules of the summaries, SummaryModels.key), with the call sites of the program that entered
     // the library when the analysis applied them: the probes that test them (ModelCorrectnessCoverageTest). An
     // operation that declines (returns None) is not applied: the analysis analyzes the method's bytecode, or uses
     // its summary, instead.
@@ -226,7 +226,7 @@ object ModelCorrectness:
     val appliedInModel: mutable.Set[(String, Site)] = mutable.Set()
     private val firing = mutable.Stack[mutable.ArrayBuffer[String]]()
 
-    // called by the listeners of the models (MethodModels.listener, LibrarySummaries.summaryListener)
+    // called by the listeners of the models (MethodModels.listener)
     def fired(key: String): Unit = if firing.nonEmpty then firing.top += key
 
     private def invokeModelOrBytecode(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
@@ -398,8 +398,6 @@ object ModelCorrectness:
     // constructs the messages of the exceptions with String.format)
     lazy val checkClasses: Set[String] = Set("java/util/Objects", "jdk/internal/util/Preconditions")
 
-  // the key of the rule of a summary (LibrarySummaries.summaryRule) among the keys of the models
-  def summaryKey(rule: String): String = s"summary $rule"
 
   // the probe of a target: the last invoke instruction of the method
   def probeSite(target: Method): Site =

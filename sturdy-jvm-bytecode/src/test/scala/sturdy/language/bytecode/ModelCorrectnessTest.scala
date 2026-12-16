@@ -6,7 +6,6 @@ import sturdy.effect.SturdyThrowable
 import sturdy.language.bytecode.ModelCorrectness.*
 import sturdy.language.bytecode.RealPrograms.*
 import sturdy.language.bytecode.abstractions.Site
-import sturdy.language.bytecode.analyses.LibrarySummaries
 import sturdy.language.bytecode.generic.MethodModels
 
 // The correctness of the models of JDK methods against a deep analysis of their bytecode (see ModelCorrectness and
@@ -27,13 +26,10 @@ object ModelCorrectnessTargets:
   def analyze(target: Method, deep: Boolean, probe: Site): ProbeAnalysis =
     val analysis = ProbeAnalysis(project, deep, probe)
     val modelListener = MethodModels.listener.get()
-    val summaryListener = LibrarySummaries.summaryListener.get()
     MethodModels.listener.set(Some(k => analysis.fired(k)))
-    LibrarySummaries.summaryListener.set(Some(r => analysis.fired(summaryKey(r))))
     try analysis.invokeExternal(target) catch case _: SturdyThrowable => ()
     finally
       MethodModels.listener.set(modelListener)
-      LibrarySummaries.summaryListener.set(summaryListener)
     analysis
 
   def check(target: Method): (Result, ProbeAnalysis, ProbeAnalysis) = check(target, probeSite(target))

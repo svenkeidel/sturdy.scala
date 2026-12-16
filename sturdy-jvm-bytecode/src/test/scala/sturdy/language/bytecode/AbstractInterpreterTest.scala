@@ -93,6 +93,17 @@ class LibrarySummariesTest extends AnyFunSuite:
       info(s"concrete: $concrete, abstract: $abstractResult")
       assert(isSound(concrete, abstractResult), s"abstract result $abstractResult does not contain concrete result $concrete")
 
+  // the names of the rules (LibrarySummaries.named) identify the rules in the coverage tests and in their lists of
+  // justified and untested models (SummaryModels.key): two rules must not share a name
+  test("the rules of the library summaries have distinct names"):
+    val file = Seq("sturdy-jvm-bytecode/", "").map(d => java.nio.file.Paths.get(s"${d}src/main/scala/sturdy/language/bytecode/analyses/LibrarySummaries.scala"))
+      .find(java.nio.file.Files.exists(_)).getOrElse(fail("LibrarySummaries.scala not found"))
+    val names = "named\\(\"([^\"]+)\"\\)".r.findAllMatchIn(java.nio.file.Files.readString(file)).map(_.group(1)).toSeq
+    info(s"${names.size} rules")
+    assert(names.size > 100)
+    val duplicates = names.groupBy(identity).collect { case (n, ns) if ns.size > 1 => n }
+    assert(duplicates.isEmpty, s"rules with the same name: ${duplicates.mkString(", ")}")
+
 // the constant analysis with the models of the reflection API and of boxing (analyses.ReflectionModel): the results
 // must be sound (the numbers are unit values, abstractions.Numbers, so the results are not exact)
 class ReflectionAnalysisTest extends AnyFunSuite:

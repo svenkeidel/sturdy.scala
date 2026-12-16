@@ -132,7 +132,7 @@ object QualitasCallGraphs:
 
     // the library methods without a model or summary whose result is an unknown object (a reference type other than
     // String, whose results are computed strings), with the call sites where the analysis called them (all rounds):
-    // "resolved" are library methods that a call resolves to (AbstractInterpreter.Instance.libraryModel), "unknown
+    // "resolved" are library methods that a call resolves to (AbstractInterpreter.Instance.unmodeledLibraryMethod), "unknown
     // receiver" are the declared targets of calls on unknown objects that are not summarized
     val unmodeled = mutable.HashMap[(String, String), mutable.HashSet[(Method, Int)]]()
 

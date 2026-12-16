@@ -15,7 +15,8 @@ import java.net.URL
 // Models of library methods that return objects of the analyzed program, for the constant analysis: the abstract
 // instance of the interface of the models of JDK methods (generic.JDKModels), whose operations the concrete
 // interpreter implements in ConcreteJDKModels. The operations that the analysis does not model have their default
-// (None): the method is treated like any library method without a model (AbstractInterpreter.libraryModel).
+// (None): the next model of the dispatch is consulted (AbstractInterpreter.Instance.invokeModel): the summary of the
+// method, if any, or else the unknown result of a library method without a model.
 //
 // Without a model, the result of a library method is an unknown value. When the program calls one of its own methods
 // on such an unknown object, the analysis cannot know which method is called and does not analyze it, which is

@@ -13,7 +13,7 @@ unmodeled methods of the JDK.
 ## Methods without a model or summary (165)
 
 Calls that the analysis resolves to a JDK method that has neither a model nor a summary
-(`AbstractInterpreter.Instance.libraryModel`). A model or summary for one of these methods makes its result known.
+(`AbstractInterpreter.Instance.unmodeledLibraryMethod`). A model or summary for one of these methods makes its result known.
 
 *Result now* is the result of the method after the changes that followed this list: a new model, or what
 `LibraryAllocations` (strict mode) infers from the bytecode of the method for an exact receiver of the declaring class

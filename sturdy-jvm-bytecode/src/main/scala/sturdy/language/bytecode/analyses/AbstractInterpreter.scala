@@ -296,7 +296,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
   // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object.
   // unknownCall: the effects on the arguments of a call of a method of an unknown object that is not summarized (as
-  // the effects of a library method without a model, see AbstractInterpreter.Instance.libraryModel).
+  // the effects of a library method without a model, see AbstractInterpreter.Instance.unmodeledLibraryMethod).
   // trimmed: whether the object of the class has no heap cell for the field (Opts.trimLibraryFields): its reads are
   // unknown and its writes are ignored
   class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (Site, StaticMth, Seq[Value]) => Value,
@@ -1169,16 +1169,26 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         val strings = args.distinct.map(a => () => createStringObj(a))
         makeArrayOfLength(site)(arrayAlloc(site), joinAll(strings)(using jvV), ArrayType(ClassType.String), Some(args.size))
 
-    // library and native methods are not analyzed, summarized library methods may throw exceptions and have side effects
+    // The semantics of a library or native method, chosen in one place: the first of the models (modelChain) whose
+    // operation applies to the method and its arguments (an operation may decline, then the next one is consulted), or
+    // else an unknown result (unmodeledLibraryMethod). Library methods are not analyzed, except the template methods on
+    // objects of the program (see templateClasses), which are analyzed even if a model or summary exists.
     override def invokeModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
-      // template methods on objects of the program are analyzed (see templateClasses), even if a model exists
-      val result = reflection.invoke(mth, args)
-        .orElse(methodHandles.invoke(mth, args))
-        .orElse(if isTemplateMethod(mth, args) then None else models.invoke(mth, args))
-        .orElse(fileSystem.invoke(mth, args))
-        .orElse(libraryModel(mth, args))
+      val template = isTemplateMethod(mth, args)
+      val result = (if template then templateModelChain else modelChain).iterator
+        .map(_.invoke(mth, args)).collectFirst { case Some(v) => v }
+        .orElse(if template then None else unmodeledLibraryMethod(mth, args))
       if result.isDefined then callOverrides(mth, args)
       result
+
+    // the models, in the order in which invokeModel consults them: the reflection API and boxing, method handles, the
+    // models of the JDK, the natives of the file system, and the declarative summaries (SummaryModels). For template
+    // methods, the models of the JDK and the summaries are skipped.
+    private lazy val modelChain: Seq[MethodModels[Value]] = Seq(reflection, methodHandles, models, fileSystem, summaries)
+    private lazy val templateModelChain: Seq[MethodModels[Value]] = Seq(reflection, methodHandles, fileSystem)
+
+    // the summaries of library methods (LibrarySummaries), as models
+    private lazy val summaries = SummaryModels[Value](project, summaryIsSubtype, (mth, args) => librarySummary(mth, args))
 
     // models of the reflection API and of boxing
     private lazy val reflection = AbstractReflectionModel(this)
@@ -1192,25 +1202,33 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // models of the natives of the file system
     private lazy val fileSystem = AbstractFileSystemModel(this)
 
-    private def libraryModel(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
-      if isTemplateMethod(mth, args) then None
-      else if mth.isNative || project.isLibraryType(mth.classFile.thisType) then
-        // a library method without a model may add anything to the collections that it gets, and write the fields
-        // that library classes declare in the objects of the program
-        if !LibraryResults.keepsArguments(mth.classFile.thisType) then
-          args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
-        models.writeLibraryFields(args)
-        models.storeLibraryFields(mth, args)
-        models.callListeners(mth, args)
-        LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1), summaryIsSubtype) match
-          case None =>
-            unmodeledLibraryCall(site, mth)
-            models.writeArrayArguments(mth, args)
-            val nonNull = LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)
-            Some(models.withLibraryFields(mth, args, unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
-              nonNull = nonNull, result = allocatedResult(mth, args, nonNull))))
-          case Some(summary) => Some(models.withLibraryFields(mth, args, applySummary(mth, args, summary)))
-      else None
+    // the effects of a call of a library method without a model (with a summary or not): it may add anything to the
+    // collections that it gets, and write the fields that library classes declare in the objects of the program
+    private def libraryCallEffects(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Unit =
+      if !LibraryResults.keepsArguments(mth.classFile.thisType) then
+        args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
+      models.writeLibraryFields(args)
+      models.storeLibraryFields(mth, args)
+      models.callListeners(mth, args)
+
+    // the operation of a summarized library method (SummaryModels): the effects of a library call, then the summary on
+    // the arguments (decided after the effects, as the arguments may have changed)
+    private def librarySummary(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Value =
+      libraryCallEffects(mth, args)
+      val summary = LibrarySummaries.summary(mth, ArgsView(args, if mth.isStatic then 0 else 1), summaryIsSubtype)
+        .getOrElse(throw IllegalStateException(s"no summary of ${MethodModels.key(mth)}"))
+      models.withLibraryFields(mth, args, applySummary(mth, args, summary))
+
+    // a library or native method without a model and without a summary: an unknown result (or an object of the class
+    // that the method allocates, see LibraryAllocations), and the exceptions that it declares
+    private def unmodeledLibraryMethod(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Option[Value] =
+      Option.when(mth.isNative || project.isLibraryType(mth.classFile.thisType)):
+        libraryCallEffects(mth, args)
+        unmodeledLibraryCall(site, mth)
+        models.writeArrayArguments(mth, args)
+        val nonNull = LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)
+        models.withLibraryFields(mth, args, unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
+          nonNull = nonNull, result = allocatedResult(mth, args, nonNull)))
 
     // template methods: the methods of abstract library classes and the default methods of library interfaces that
     // the program extends or implements, which call the abstract methods of the receiver (e.g., AbstractCollection.
@@ -1301,12 +1319,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // called when the contents of collections or maps of the model become unknown (see AbstractJDKModels.makeUnknown)
     def contentsMadeUnknown(cause: String, containers: Set[AbstractObject]): Unit = ()
 
-    // called for each call of a library or native method that has no model and no summary (see libraryModel)
+    // called for each call of a library or native method that has no model and no summary (see unmodeledLibraryMethod)
     protected def unmodeledLibraryCall(site: Site, mth: Method): Unit = ()
 
     // the summarized library method that a call of the static method on an unknown object resolves to
     // a method of an unknown object may add anything to the collections that it gets, and write the fields that
-    // library classes declare in the objects of the program and the arrays that it gets (as in libraryModel)
+    // library classes declare in the objects of the program and the arrays that it gets (as in libraryCallEffects)
     private def unknownLibraryCall(site: Site, staticMethod: StaticMth, args: Seq[Value]): Value =
       unknownReceiverCall(site, staticMethod)
       args.foreach(models.makeUnknown(_, s"unknown receiver ${staticMethod.declaringClass.toJava}.${staticMethod.name}${staticMethod.descriptor.toJVMDescriptor}"))

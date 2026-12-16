@@ -503,7 +503,7 @@ object LibraryAllocations:
       cache.put(project, a)
       a
 
-  // the classes of the results of the library methods without a model (AbstractInterpreter.libraryModel)
+  // the classes of the results of the library methods without a model (AbstractInterpreter.Instance.unmodeledLibraryMethod)
   def strict(project: Project[URL]): LibraryAllocations = strictCache.synchronized:
     Option(strictCache.get(project)).getOrElse:
       val a = LibraryAllocations(project, strict = true)
