@@ -15,7 +15,7 @@ import sturdy.effect.failure.{Failure, FailureKind}
 import sturdy.effect.operandstack.DecidableOperandStack
 import sturdy.effect.store.Store
 import sturdy.effect.symboltable.DecidableSymbolTable
-import sturdy.effect.{Effect, EffectList, EffectStack}
+import sturdy.effect.{Effect, EffectList, EffectStack, SturdyThrowable}
 import sturdy.fix
 import sturdy.language.bytecode.abstractions.{ArrayOpContext, FieldAccessContext, FieldIdent, InvokeContext, InvokeType, Site, StaticMethodDeclaration, getIdent}
 import sturdy.language.bytecode.algorithms.java6.{accessControl, resolveClass, resolveField, resolveInterfaceMethod, resolveMethod}
@@ -538,11 +538,11 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         val ident = FieldIdent(declaringClass, name, fieldType)
         val resolvedField = resolveField(ident, mth.classFile.thisType)
         if !requiresInitialization(resolvedField.classFile.thisType) then
-          stack.push(typedResult(staticFieldOfUninitializedClass(resolvedField), fieldType))
+          stack.push(staticFieldOfUninitializedClass(resolvedField))
         else
           val addr = getStaticFieldAddr(mth.classFile.thisType, mth, ident)
           val v = store.readOrElse(addr, fail(BytecodeFailure.UnboundStaticVar, name))
-          stack.push(typedResult(v, fieldType))
+          stack.push(v)
 
       case PUTSTATIC(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
@@ -571,7 +571,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         if field.isStatic then
           throwClass(ClassTypeValues.IncompatibleClassChangeError)
         val v = objectOps.getField(site, mth.classFile)(obj, ident)
-        stack.push(typedResult(v, fieldType))
+        stack.push(v)
 
       case PUTFIELD(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
@@ -599,7 +599,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         val args = stack.popNOrAbort(descriptor.parametersCount)
         val ret = invoke(resolvedMethod, args)
         if !descriptor.returnType.isVoidType then
-          stack.push(typedResult(ret, descriptor.returnType))
+          stack.push(ret)
 
       case INVOKEVIRTUAL(declaringClass, name, methodDescriptor) =>
         handleObjectInvocation(mth)(declaringClass, name, methodDescriptor)(InvokeType.Virtual)
@@ -917,7 +917,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       case _ => ()
     val ret = objectOps.invokeMethod(site, invType, mth.classFile)(StaticMethodDeclaration(declaringClass.mostPreciseClassType, name, methodDescriptor), obj, args)(invokeWrapper)
     if !methodDescriptor.returnType.isVoidType then
-      stack.push(typedResult(ret, methodDescriptor.returnType))
+      stack.push(ret)
 
   // invokespecial in an interface: the receiver must be a subtype of the interface (checked by the linking of the
   // object operations, selectMethodForInvocation); the concrete interpreter checks it before with the message of the VM
@@ -1033,17 +1033,20 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       val saved = currentContext
       currentContext = ctx
       try enterMethod_open(pc, mth)
+      catch case e: SturdyThrowable =>
+        // a computation that only throws leaves the state of the effects in the canonical form of thrown states
+        // (leaveThrownState): when all alternatives of a join throw, the operand stack is restored to its state before
+        // the join (e.g., the receiver of an invocation that only throws), and the fixpoint joins the output state of
+        // the node with the output states of the other iterations of the node, where the operand stack holds the
+        // values of other instructions (e.g., the int or long that the method returns), which yields untyped values.
+        leaveThrownState()
+        throw e
       finally currentContext = saved
       FixOut.Jump()
     case FixIn.Exception =>
       throw IllegalStateException("FixIn.Exception is not evaluated")
 
   inline def external[A](f: Fixed ?=> A): A = f(using fixed)
-
-  // the value that an invoke or field read instruction pushes, as a value of the type of the call site's descriptor
-  // or of the field: an abstract interpreter replaces a value without type (e.g., the join of an int and a long)
-  // with the unknown value of the type, since the instructions that follow need its size category (pop2, dup2, ...)
-  protected def typedResult(v: V, tpe: Type): V = v
 
   // the context of the code that the interpreter evaluates (FixIn.Jump): the context of the invocation of its method
   protected var currentContext: List[Site] = Nil
