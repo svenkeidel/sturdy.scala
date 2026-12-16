@@ -402,7 +402,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         if project.isLibraryType(ident.declaringClass) && !isModelInitialized(ident) then store.write(addr, topOf(ident.fieldType)))
     case _ => ()
 
-  private def isProgramAllocation(site: Site): Boolean = site match
+  private def isProgramAllocation(site: Site): Boolean = site.base match
     case Site.Instruction(mth, _) => !project.isLibraryType(mth.classFile.thisType)
     case _ => false
 

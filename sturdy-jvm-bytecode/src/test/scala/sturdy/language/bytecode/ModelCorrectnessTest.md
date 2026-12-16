@@ -109,7 +109,7 @@ heaps before and after the probe are distinct. With `deep = false` it is the ana
   calls allocate there (e.g., the array of `Array.newInstance` in `Arrays.copyOf`), are distinguished by the call
   site of the program that entered the JDK (`Site.InContext`), so that two `ArrayList`s of the program do not share
   their arrays. The fixpoint analyzes the JDK's methods separately per call site of the program as well
-  (`GenericInterpreter.fixContext`, the context of `FixIn.Jump`): otherwise it analyzes a JDK method once for all its
+  (the context of the invocations, `GenericInterpreter.calleeContext`, which is the context of `FixIn.Jump`): otherwise it analyzes a JDK method once for all its
   calls, with the join of their heaps, and an item that a later call adds to a map would be in the map at an earlier
   call.
 * **Default values.** The heap updates of the analysis are weak, so the initial `null` of a JDK field remains after

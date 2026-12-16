@@ -962,3 +962,61 @@ edges the site hides.
   [`QualitasUnmodeledMethods.md`](QualitasUnmodeledMethods.md): 165 methods without a model or summary, and 218
   methods that the analysis only calls on unknown receivers.
 
+
+### 2026-12-15 23:49 UTC: after the new JDK models, one project at a time with 12 GB
+
+Commit `3f9b361` (the models of `67e62b1`, `e1b4063` and `3f9b361`, see below). Default switches, 3,600 s per
+project (`CG_TIMEOUT=3600`), the JDKs of JCG's Docker image. The projects ran one at a time with `-Xmx12g` (80 % of
+the 15 GB of the machine). Columns as in the results of 2026-12-14 15:11.
+
+| Project | Java | Status (rounds) | Time | P | R | \|A\| | \|G\| | TP | P methods | R methods |
+|---|---|---|---|---|---|---|---|---|---|---|
+| antlr-4.13.2 | 25 | Timeout (2) | 3,660 s | 0.638 | 0.142 | 3,609 | 16,207 | 2,301 | 0.846 | 0.069 |
+| axion-1.0-M2 | 8 | Completed (6) | 30 s | 0.391 | 0.954 | 12,246 | 5,021 | 4,788 | 0.749 | 0.999 |
+| batik-1.19 | 25 | Completed (8) | 1,448 s | 0.383 | 0.917 | 48,122 | 20,114 | 18,454 | 0.579 | 0.953 |
+| batik-1.7 | 8 | Completed (12) | 2,616 s | 0.404 | 0.920 | 44,335 | 19,466 | 17,901 | 0.578 | 0.953 |
+| checkstyle-14.3.0 | 25 | Timeout (1) | 3,600 s | 0.366 | 0.092 | 3,975 | 15,886 | 1,455 | 0.565 | 0.309 |
+| commons-collections-4.6.0 | 25 | Timeout (1) | 3,604 s | 0.648 | 0.186 | 23,660 | 82,457 | 15,330 | 0.913 | 0.204 |
+| freemind-1.0.1 | 8 | Completed (9) | 251 s | 0.575 | 0.598 | 21,702 | 20,872 | 12,477 | 0.738 | 0.632 |
+| hsqldb-2.0.0 | 8 | Completed (8) | 3,045 s | 0.454 | 0.976 | 42,774 | 19,904 | 19,428 | 0.716 | 0.994 |
+| hsqldb-2.7.4 | 25 | Timeout (1) | 3,600 s | 0.400 | 0.866 | 49,928 | 23,085 | 19,986 | 0.697 | 0.865 |
+| htmlunit-5.5.0 | 25 | Timeout (1) | 3,600 s | 0.379 | 0.240 | 22,659 | 35,774 | 8,586 | 0.462 | 0.201 |
+| jasml-0.10 | 8 | Completed (3) | 6 s | 0.740 | 0.960 | 2,829 | 2,180 | 2,093 | 0.901 | 1.000 |
+| javacc-5.0 | 8 | Completed (10) | 14 s | 0.646 | 0.997 | 12,796 | 8,295 | 8,268 | 0.731 | 1.000 |
+| javacc-8.1.0 | 25 | Completed (6) | 26 s | 0.591 | 0.996 | 13,203 | 7,834 | 7,804 | 0.677 | 1.000 |
+| jgrapht-1.5.3 | 25 | Timeout (1) | 3,600 s | 0.399 | 0.796 | 32,185 | 16,116 | 12,827 | 0.803 | 0.864 |
+| log4j-2.26.1 | 25 | Timeout (52) | 3,600 s | 0.389 | 0.684 | 16,559 | 9,421 | 6,444 | 0.583 | 0.686 |
+| lucene-10.4.0 | 25 | Completed (10) | 2,650 s | 0.067 | 0.899 | 107,406 | 8,011 | 7,198 | 0.100 | 0.980 |
+| proguard-4.9 | 8 | Completed (6) | 805 s | 0.539 | 0.998 | 22,215 | 12,011 | 11,984 | 0.641 | 1.000 |
+| proguard-7.9.1 | 25 | Completed (11) | 2,033 s | 0.388 | 0.984 | 51,071 | 20,158 | 19,830 | 0.498 | 0.990 |
+| xerces-2.10.0 | 8 | Completed (7) | 135 s | 0.197 | 0.992 | 24,867 | 4,927 | 4,890 | 0.263 | 0.998 |
+| xerces-2.12.2 | 25 | Completed (7) | 130 s | 0.198 | 0.992 | 25,001 | 4,981 | 4,943 | 0.262 | 0.998 |
+
+**Compared with 2026-12-14 15:11** (same time limit; that run had 4 GB per project, three projects at a time, so some
+of the difference in time and the five runs out of memory are due to the memory):
+
+* 13 projects complete (9 before): batik-1.19, hsqldb-2.0.0, lucene and proguard-7.9.1 now complete within the hour;
+  they ran out of memory or timed out before. Nothing runs out of memory with 12 GB.
+* The recall of the completed projects rose: freemind 0.083 → 0.598, xerces-2.10.0 0.186 → 0.992, axion
+  0.759 → 0.954, batik-1.7 0.820 → 0.920, javacc-5.0 0.981 → 0.997, javacc-8.1.0 0.974 → 0.996. jasml (0.960) is
+  unchanged: its missing edges lead into the JDK's own XML parser behind `DocumentBuilderFactory.newInstance`
+  (`com.sun.org.apache.xerces.internal`), whose DOM the analysis does not model.
+* Precision fell where the analysis now reaches much more code: axion 0.523 → 0.391, freemind 0.721 → 0.575. On the
+  other projects it changed by at most 0.025. Precision is lowest on lucene (0.067) and xerces (0.20).
+* Seven projects still time out: antlr (round 2, same result as before), checkstyle (round 1, recall 0.09),
+  commons-collections (round 1, recall 0.186, 0.220 before), htmlunit (round 1, 0.240), hsqldb-2.7.4 (0.866),
+  jgrapht (0.796) and log4j (round 52, 0.684). log4j now has a call graph; with 4 GB it ran out of memory writing it.
+
+**What changed in the analysis** (details in [`LIBRARY_MODELS.md`](../../../../../../LIBRARY_MODELS.md)):
+
+1. Calls on the model objects of JDK collections are recorded as edges to the JDK's own classes (e.g.
+   `ArrayList$Itr.hasNext` for the iterator of an `ArrayList`), cause 1 of 2026-12-15 05:50.
+2. Models for the unmodeled JDK methods of [`QualitasUnmodeledMethods.md`](QualitasUnmodeledMethods.md) (Java 2D,
+   `AccessController.doPrivileged`, `ClassLoader.loadClass`, resources and `Properties.load` of resources,
+   `StringTokenizer`, ...), and the results of the other unmodeled methods are objects of the class that their
+   bytecode allocates (`LibraryAllocations`) instead of unknown objects.
+3. The fields of JDK objects that the program sets with setters and reads with getters, the listeners that the program
+   registers with Swing and AWT (called as alternatives at the registration), the context and system class loaders,
+   the factories of registries (`Logger.getLogger`, `Calendar.getInstance`, `KeyStroke.getKeyStroke`, ...), the
+   final static fields of JDK classes, and `Properties.getProperty` per key.
+4. The fix of `new RenderingHints(null)` (cause 4 of 2026-12-15 05:50; batik's `StaticRenderer`).

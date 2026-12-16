@@ -16,11 +16,6 @@ enum Site:
   // abstract interpreters: the content of a string builder allocated at the builder site, as seen through the
   // reference that the append at the call site returned (see analyses.AbstractJDKModels)
   case BuilderVersion(builder: Site, call: Site)
-  // abstract interpreters: an allocation in library code, distinguished by the call site in the program that entered
-  // the library (the deep analysis of the correctness tests of the models, ModelCorrectnessTest, which analyzes the
-  // bytecode of the JDK: without the context, the internal objects of all collections of a class, e.g., the arrays
-  // of all ArrayLists, would be one abstract object)
-  case InContext(allocation: Site, context: Site)
   // abstract interpreters: the unique java.lang.Class object of a type
   case ClassObject(t: Type)
   // abstract interpreters: the java.lang.reflect objects (Method, Constructor, Field) that reflect a class member
@@ -47,6 +42,18 @@ enum Site:
   case VMException(cls: ClassType)
   // not created within the program
   case External
+  // object sensitivity with heap cloning (analyses.AbstractInterpreter.ObjectSensitivity): an allocation site
+  // (Instruction) of the objects that methods allocate in a context: the allocation sites of the receivers of the
+  // invocations that lead to the allocation, the innermost first. Also an allocation in library code, distinguished by
+  // the call site in the program that entered the library (the deep analysis of the correctness tests of the models,
+  // ModelCorrectnessTest, which analyzes the bytecode of the JDK: without the context, the internal objects of all
+  // collections of a class, e.g., the arrays of all ArrayLists, would be one abstract object)
+  case InContext(site: Site, context: List[Site])
+
+  // the site without its context (see InContext)
+  def base: Site = this match
+    case InContext(s, _) => s
+    case s => s
 
   // the hash code is computed once (addresses, sites and field identifiers are keys of the heap, of the fixpoint
   // cache and of the read tracker, and their hash codes hash the nested sites recursively). Races are benign: every

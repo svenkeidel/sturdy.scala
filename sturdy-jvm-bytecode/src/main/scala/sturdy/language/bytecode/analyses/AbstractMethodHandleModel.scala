@@ -1391,7 +1391,7 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
 
   // call sites that the program allocates (with new ConstantCallSite(...)) have targets that the analysis does not
   // know, since it does not analyze the constructors of the JDK
-  private def isProgramSite(s: Site): Boolean = s match
+  private def isProgramSite(s: Site): Boolean = s.base match
     case Site.Instruction(m, _) => !project.isLibraryType(m.classFile.thisType) && !modeledCallSites.contains(s)
     case _ => false
 

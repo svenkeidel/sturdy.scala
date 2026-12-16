@@ -58,7 +58,7 @@ object NjrRoundsProfiling:
       c.computations += 1
       val key = (mth, pc)
       c.nodeComps(key) = c.nodeComps.getOrElse(key, 0L) + 1
-      val in = effectStack.getInState(FixIn.Jump(pc, mth))
+      val in = effectStack.getInState(FixIn.Jump(pc, mth, invocationContext))
       c.nodeIn.getOrElseUpdate(key, mutable.Set()) += in.hashCode()
       val rep = !c.seen.add((mth, pc, in.hashCode()))
       if rep then c.repeats += 1

@@ -55,7 +55,7 @@ object CallGraphAnalysis:
     private def enterMethod_open0(pc: Int, mth: Method)(using Fixed): Unit =
       if !logging then super.enterMethod_open(pc, mth)
       else
-        val dom = FixIn.Jump(pc, mth)
+        val dom = FixIn.Jump(pc, mth, invocationContext)
         val key = (dom, effectStack.getInState(dom))
         val saved = current
         current = mutable.HashSet()

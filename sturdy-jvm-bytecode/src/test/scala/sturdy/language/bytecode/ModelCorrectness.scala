@@ -316,8 +316,10 @@ object ModelCorrectness:
     // The deep analysis analyzes the JDK's methods separately for each call site of the program that entered the JDK:
     // otherwise the fixpoint analyzes a JDK method once for all its calls, with the join of their heaps as input, and
     // returns the join to every call (e.g., the items that a later call passes to a TreeMap would be in the map at an
-    // earlier call). The analysis with the models analyzes no JDK methods.
-    override protected def fixContext: Any = if deep then context else null
+    // earlier call). The analysis with the models analyzes no JDK methods. The call site is the context of the
+    // invocations (GenericInterpreter.calleeContext, the context of FixIn.Jump) while the JDK method runs.
+    override def calleeContext(mth: Method, args: Seq[Value]): List[Site] =
+      if deep && context != null then List(context) else super.calleeContext(mth, args)
 
     override def invoke(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Value =
       val entersLibrary = project.isLibraryType(mth.classFile.thisType) && (site match
@@ -332,7 +334,7 @@ object ModelCorrectness:
     // the allocations of the JDK's bytecode in the deep analysis are distinguished by the call site that entered the JDK
     private def qualified(site: Site): Site = site match
       case Site.Instruction(m, _) if deep && context != null && m != null && project.isLibraryType(m.classFile.thisType) =>
-        Site.InContext(site, context)
+        Site.InContext(site, List(context))
       case s => s
 
     override def createObject(classType: ClassType)(using site: Site): Value =
