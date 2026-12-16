@@ -538,11 +538,11 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         val ident = FieldIdent(declaringClass, name, fieldType)
         val resolvedField = resolveField(ident, mth.classFile.thisType)
         if !requiresInitialization(resolvedField.classFile.thisType) then
-          stack.push(staticFieldOfUninitializedClass(resolvedField))
+          stack.push(typedResult(staticFieldOfUninitializedClass(resolvedField), fieldType))
         else
           val addr = getStaticFieldAddr(mth.classFile.thisType, mth, ident)
           val v = store.readOrElse(addr, fail(BytecodeFailure.UnboundStaticVar, name))
-          stack.push(v)
+          stack.push(typedResult(v, fieldType))
 
       case PUTSTATIC(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
@@ -571,7 +571,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         if field.isStatic then
           throwClass(ClassTypeValues.IncompatibleClassChangeError)
         val v = objectOps.getField(site, mth.classFile)(obj, ident)
-        stack.push(v)
+        stack.push(typedResult(v, fieldType))
 
       case PUTFIELD(declaringClass, name, fieldType) =>
         val ident = FieldIdent(declaringClass, name, fieldType)
@@ -599,7 +599,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
         val args = stack.popNOrAbort(descriptor.parametersCount)
         val ret = invoke(resolvedMethod, args)
         if !descriptor.returnType.isVoidType then
-          stack.push(ret)
+          stack.push(typedResult(ret, descriptor.returnType))
 
       case INVOKEVIRTUAL(declaringClass, name, methodDescriptor) =>
         handleObjectInvocation(mth)(declaringClass, name, methodDescriptor)(InvokeType.Virtual)
@@ -917,7 +917,7 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       case _ => ()
     val ret = objectOps.invokeMethod(site, invType, mth.classFile)(StaticMethodDeclaration(declaringClass.mostPreciseClassType, name, methodDescriptor), obj, args)(invokeWrapper)
     if !methodDescriptor.returnType.isVoidType then
-      stack.push(ret)
+      stack.push(typedResult(ret, methodDescriptor.returnType))
 
   // invokespecial in an interface: the receiver must be a subtype of the interface (checked by the linking of the
   // object operations, selectMethodForInvocation); the concrete interpreter checks it before with the message of the VM
@@ -1039,6 +1039,11 @@ trait GenericInterpreter[V, Addr, ObjType, ObjRep, TypeRep, ExcV, J[_] <: MayJoi
       throw IllegalStateException("FixIn.Exception is not evaluated")
 
   inline def external[A](f: Fixed ?=> A): A = f(using fixed)
+
+  // the value that an invoke or field read instruction pushes, as a value of the type of the call site's descriptor
+  // or of the field: an abstract interpreter replaces a value without type (e.g., the join of an int and a long)
+  // with the unknown value of the type, since the instructions that follow need its size category (pop2, dup2, ...)
+  protected def typedResult(v: V, tpe: Type): V = v
 
   // the context of the code that the interpreter evaluates (FixIn.Jump): the context of the invocation of its method
   protected var currentContext: List[Site] = Nil

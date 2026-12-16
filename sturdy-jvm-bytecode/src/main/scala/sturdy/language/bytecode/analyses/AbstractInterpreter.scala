@@ -866,6 +866,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // site of its receiver followed by the context of the receiver's site (its heap context), up to k sites; the
     // invocations on receivers that the analysis does not know exactly (several sites, arrays, unknown objects) are
     // analyzed in the empty context. Static methods are analyzed in the context of their caller.
+    override protected def typedResult(v: Value, tpe: Type): Value = v match
+      case Value.TopValue if !tpe.isVoidType => topOf(tpe)
+      case _ => v
+
     override def calleeContext(mth: Method, args: Seq[Value]): List[Site] =
       if !objectSensitivity.enabled || mth.isStatic then currentContext
       else args.headOption match
