@@ -36,6 +36,16 @@ class ModelPrecisionTest extends AnyFunSuite:
     val r = objects("enumConstantOfName")
     assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Hue@"))), r)
 
+  // the iterators of HashMap declare hasNext in HashMap$HashIterator, which does not implement Iterator (JDKModels.resolve)
+  test("hasNext of an iterator of a HashSet keeps the contents of the set"):
+    val r = objects("hashSetIteratorHasNext")
+    assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)
+
+  // views of the contents of collections are not instances of the interfaces of the program (AbstractInterpreter.viewMayBe)
+  test("a cast to an interface of the program removes the views of collections"):
+    val r = objects("viewCastToProgramInterface")
+    assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)
+
   test("getProperty of a known key returns the value of the key"):
     val r = result("keyedProperty")
     assert(r.contains("valueA") && !r.contains("valueB"), r)

@@ -1188,7 +1188,11 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     super.invoke(mth, args).orElse:
       if mth.isStatic then None
       else onContainer(args.head)(o => Option.when(isView(o)):
-        args.foreach(makeUnknown(_, s"unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)}"))
+        // a method of a type that the view cannot be an instance of (e.g., a method of an interface of the program
+        // called on a view of the contents of a map, which reaches the call by an imprecision of the analysis) is not
+        // called: the result is unknown, the arguments are not changed
+        if AbstractInterpreter.viewMayBe(o, mth.classFile.thisType)(using project) then
+          args.foreach(makeUnknown(_, s"unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)} on ${o.cls.thisType.toJava}@${sites(o).mkString(",")}"))
         topOf(mth.returnType))
 
   // the operation on a collection or map of the model: the receiver is a single container object (see isContainer)

@@ -834,6 +834,33 @@ public class JDKModelTargets {
         return list.get(0) == other ? 1 : 0;
     }
 
+    // hasNext of the iterators of HashMap (HashMap$KeyIterator, ...) is declared by HashMap$HashIterator, which does
+    // not implement Iterator: the model of Iterator.hasNext applies, the contents of the set do not become unknown
+    public static Object hashSetIteratorHasNext() {
+        Set<Item> set = new HashSet<>();
+        set.add(new Item(1));
+        Iterator<Item> it = set.iterator();
+        return it.hasNext() ? it.next() : new Item(2);
+    }
+
+    public interface Tally { int count(Object o); }
+
+    static final class ItemTally implements Tally {
+        public int count(Object o) { return 0; }
+    }
+
+    static Object either(boolean first, Object a, Object b) { return first ? a : b; }
+
+    // a view of the contents of a collection (an iterator of the JDK) is not an instance of an interface of the
+    // program: the cast removes it, so count is not called on it and the contents of the list do not become unknown
+    public static Object viewCastToProgramInterface() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        Object o = either(System.nanoTime() > 0, new ItemTally(), list.iterator());
+        ((Tally) o).count(list);
+        return list.get(0);
+    }
+
     // -------------------------------------------------------------------------------------------------------------
     // XML parsers call the handlers of the program: SAX parsers the ContentHandler, ErrorHandler, EntityResolver,
     // DTDHandler and LexicalHandler, DOM parsers (DocumentBuilder) the ErrorHandler and EntityResolver

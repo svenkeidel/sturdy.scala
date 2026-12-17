@@ -701,10 +701,19 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     methodOps.get(fullKey).orElse(stackOps.get(fullKey)).map(fullKey -> _)
       .orElse(Option.when(mth.isNative && key == ("registerNatives", "()V"))(RegisterNativesKey -> ((_ => registerNatives(cls)): Op)))
       .orElse:
-        // the methods of the classes of the JDK that implement or extend the interfaces and classes of the families
+        // the methods of the classes of the JDK that implement or extend the interfaces and classes of the families,
+        // also the methods that the classes inherit from a superclass outside the family (e.g., hasNext of the
+        // iterators of HashMap, HashMap$KeyIterator, ..., is declared by HashMap$HashIterator, which does not implement
+        // Iterator): those of a class whose concrete subclasses are all in the family
         if mth.isStatic || !modelProject.isLibraryType(cls) then None
-        else families.iterator.filter(f => f.types.exists(isLibrarySubtype(cls, _)))
+        else families.iterator.filter(f => f.types.exists(t => isLibrarySubtype(cls, t) || subclassesIn(cls, t)))
           .flatMap(f => f.ops.get(key).map(familyKey(f, key) -> _)).nextOption()
+
+  // whether the class has concrete subclasses and all of them are subtypes of the type
+  private def subclassesIn(cls: ClassType, t: ClassType): Boolean =
+    val concrete = modelProject.classHierarchy.allSubtypes(cls, reflexive = false).iterator
+      .flatMap(modelProject.classFile).filter(c => !c.isAbstract && !c.isInterfaceDeclaration).toSeq
+    concrete.nonEmpty && concrete.forall(c => isLibrarySubtype(c.thisType, t))
 
   private val Coll = "Ljava/util/Collection;"
 

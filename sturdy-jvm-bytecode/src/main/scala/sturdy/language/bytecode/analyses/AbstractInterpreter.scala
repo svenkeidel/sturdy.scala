@@ -456,7 +456,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           case _ => true
         case ct: ClassType => hierarchy.isKnown(ct)
       def mayBe(ty: ReferenceType): Boolean = !known(ty) || !known(t) || hierarchy.isSubtypeOf(ty, t)
-      val objects = r.objects.filter(o => mayBe(o.cls.thisType) || (isLibraryView(o) && !t.isArrayType))
+      val objects = r.objects.filter(o => mayBe(o.cls.thisType) || (isLibraryView(o) && viewMayBe(o, t)(using project)))
       val arrays = r.arrays.filter(arr => mayBe(arr.arrayType))
       if (objects.size == r.objects.size) && (arrays.size == r.arrays.size) then r
       else r.copy(objects = objects, arrays = arrays)
@@ -554,6 +554,21 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   def isLibraryView(o: AbstractObject): Boolean = objectSite(o) match
     case Some(Site.LibraryView(_, _)) => true
     case _ => false
+
+  // whether a view (see isLibraryView) may be an instance of the type: the concrete class of a view is an unknown
+  // subclass of its class (the class of the JDK that the library method allocates, or the interface that it declares),
+  // so it may be an instance of any class or interface of the libraries, but not of an array type. It is an instance of
+  // a type of the program only if its class is a subtype, or if it is an object whose class the program may provide:
+  // a proxy or a lambda (which implement interfaces of the program) or an object that a library method without a
+  // model returns. The other views (of the contents of collections and maps, the collections with their own contents,
+  // class loaders, resources and futures) are objects of the JDK, whose classes do not extend the types of the program.
+  def viewMayBe(o: AbstractObject, ty: ReferenceType)(using project: Project[URL]): Boolean = ty match
+    case _: ArrayType => false
+    case ct: ClassType =>
+      project.isLibraryType(ct) || !project.classHierarchy.isKnown(ct) ||
+        project.classHierarchy.isSubtypeOf(o.cls.thisType, ct) || (objectSite(o) match
+          case Some(Site.LibraryView(abstractions.ViewKind.Proxy | abstractions.ViewKind.Lambda(_, _) | abstractions.ViewKind.Returned, _)) => true
+          case _ => false)
 
   // the exceptions in the throws clause of a method (the analysis assumes that library methods without a model or
   // summary only throw these)
@@ -1173,7 +1188,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       override def ifInstanceOf[A](v: RefValue, ty: ReferenceType)(ifTrue: => A)(ifFalse: => A): A =
         // the concrete class of a view is an unknown subtype of the class of the abstract object
         val decisions = v.objects.flatMap(o =>
-            if isSubtype(o.cls.thisType, ty) then Set(true) else if isLibraryView(o) && !ty.isArrayType then Set(true, false) else Set(false)) ++
+            if isSubtype(o.cls.thisType, ty) then Set(true) else if isLibraryView(o) && viewMayBe(o, ty)(using project) then Set(true, false) else Set(false)) ++
           v.arrays.map(a => isSubtype(a.arrayType, ty)) ++
           (if v.unknown then Set(true, false) else Set())
         if decisions.isEmpty || decisions == Set(true) then ifTrue
@@ -1188,7 +1203,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     override protected def castValue(objectref: Value, referenceType: ReferenceType): Value = objectref match
       case Value.ReferenceValue(r) =>
         Value.ReferenceValue(r.copy(
-          objects = r.objects.filter(o => isSubtype(o.cls.thisType, referenceType) || (isLibraryView(o) && !referenceType.isArrayType)),
+          objects = r.objects.filter(o => isSubtype(o.cls.thisType, referenceType) || (isLibraryView(o) && viewMayBe(o, referenceType)(using project))),
           arrays = r.arrays.filter(a => isSubtype(a.arrayType, referenceType))))
       case v => v
 
