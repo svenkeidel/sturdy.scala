@@ -88,6 +88,9 @@ object LibraryResults:
   // single methods of other classes that only read their arguments
   private val keepsArgumentMethods: Map[String, Set[String]] = Map(
     "java/lang/System" -> Set("identityHashCode"),
+    "java/lang/Enum" -> Set("compareTo", "equals", "hashCode", "name", "ordinal", "toString", "getDeclaringClass"),
+    "java/util/BitSet" -> Set("equals", "hashCode", "intersects", "get", "cardinality", "length", "size", "isEmpty",
+      "nextSetBit", "nextClearBit", "previousSetBit", "previousClearBit", "toString", "stream", "toByteArray", "toLongArray"),
     "java/util/Collections" -> Set("frequency", "disjoint"),
     "java/util/TreeMap" -> Set("comparator"),
     "java/util/TreeSet" -> Set("comparator"))

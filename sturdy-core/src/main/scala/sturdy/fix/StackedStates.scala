@@ -176,11 +176,36 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   final class Callee(val key: (Dom, state.In), val entry: OutCacheEntry, val version: Int)
   // reads: id << 32 | version; valueIds and values: the keys read with readValue and their values
   final class Inputs(val reads: Array[Long], val valueIds: Array[Int], val values: Array[Any], val callees: Array[Callee])
+  // The callees of a computation are recorded once: a computation may request the same node many times (from several
+  // call sites, or at every iteration of a loop that calls it), and recording each request made the inputs of the
+  // entries grow with the number of requests. Requests answered by the same entry with the same version are the same
+  // input. If a node is answered by the same entry with two versions, no computation now can observe both: the entry
+  // cannot be revived, so its inputs are unknown (and no more callees are recorded).
   private final class FrameInputs:
     val reads: mutable.LongMap[Int] = mutable.LongMap()
     val values: mutable.LongMap[Any] = mutable.LongMap()
     val callees: mutable.ArrayBuffer[Callee] = mutable.ArrayBuffer()
     var unknown: Boolean = false
+    // the version of each recorded callee entry (by identity), and the keys of the recurrent calls without result
+    private val calleeVersions = java.util.IdentityHashMap[OutCacheEntry, Integer]()
+    private var bottomCallees: mutable.HashSet[(Dom, state.In)] = null
+    def addCallee(key: (Dom, state.In), entry: OutCacheEntry): Unit =
+      if (!unknown) {
+        if (entry == null) {
+          if (bottomCallees == null) bottomCallees = mutable.HashSet()
+          if (bottomCallees.add(key)) callees += Callee(key, null, 0)
+        } else {
+          val version = entry.version
+          val previous = calleeVersions.put(entry, version)
+          if (previous == null) callees += Callee(key, entry, version)
+          else if (previous.intValue != version) {
+            unknown = true
+            callees.clear()
+            calleeVersions.clear()
+            bottomCallees = null
+          }
+        }
+      }
   private val frameInputs: mutable.ArrayBuffer[FrameInputs] = mutable.ArrayBuffer()
   private var readHookInstalled = false
   private def recordReads: Boolean = reviving && readTracker != null
@@ -214,8 +239,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
   private def currentInputs: FrameInputs = if (recordReads && stackHeight > 0) frameInputs(stackHeight - 1) else null
   private def recordCallee(key: (Dom, state.In), entry: OutCacheEntry): Unit =
     val fi = currentInputs
-    if (fi != null)
-      fi.callees += Callee(key, entry, if (entry == null) 0 else entry.version)
+    if (fi != null) fi.addCallee(key, entry)
 
   // revives the outdated entry if a computation of its node would observe the same inputs (see above)
   private def revive(top: OutCacheEntry): Boolean =
@@ -686,7 +710,7 @@ final class StackedStates[Dom, Codom, In, Out](val state: StateT[In, Out])
       if (newStackHeight > 0 && !updatedResult.isInstanceOf[PopResult.Unstable]) {
         val parent = frameInputs(newStackHeight - 1)
         if (entry != null && (entry.result.eq(result) || entry.result == result) && (entry.out.asInstanceOf[AnyRef].eq(out.asInstanceOf[AnyRef]) || entry.out == out))
-          parent.callees += Callee(stateFrame, entry, entry.version)
+          parent.addCallee(stateFrame, entry)
         else parent.unknown = true
       }
     }
