@@ -197,6 +197,12 @@ object ModelCorrectnessCoverage:
       Justified("ClassNotFoundException(explicit at ClassLoader.findClass",
         "the loader of the program overrides findClass: the deep analysis does not know the class of the loader at the " +
           "JDK's calls of findClass (the parent loaders) and dispatches to ClassLoader.findClass as well")),
+    "java/util/Iterator.nextElement()Ljava/lang/Object;" -> Seq(
+      Justified("result: the deep analysis gives JDKModelTargets$Item@hashtableKeysElements:17",
+        "Hashtable.Enumerator returns the key, the value or the entry by its int field type, which the deep analysis " +
+          "abstracts by a unit value"),
+      Justified("result: the deep analysis gives Hashtable$Entry",
+        "Hashtable.Enumerator returns the key, the value or the entry by its int field type: see the key")),
   )
 
   // the models that no probe tests, with the reason (besides the models of notDeep and the native methods)
