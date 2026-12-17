@@ -1020,3 +1020,64 @@ of the difference in time and the five runs out of memory are due to the memory)
    the factories of registries (`Logger.getLogger`, `Calendar.getInstance`, `KeyStroke.getKeyStroke`, ...), the
    final static fields of JDK classes, and `Properties.getProperty` per key.
 4. The fix of `new RenderingHints(null)` (cause 4 of 2026-12-15 05:50; batik's `StaticRenderer`).
+
+### 2026-12-17 06:39 UTC: 1-object sensitivity without heap context
+
+Commit `bf10f4a`, `STURDY_OBJ_SENS=1,0`: an invocation of an instance method is analyzed in the context of the
+allocation site of its receiver (1-object sensitivity), and allocations get no heap context (the option of
+`8472219`/`1ec1d01`, see `AbstractInterpreter.ObjectSensitivity`). Otherwise as on 2026-12-15 23:49: default
+switches, 3,600 s per project, one project at a time with `-Xmx12g`. Two container restarts interrupted hsqldb-2.0.0,
+which then ran again from the start. The four projects without a call graph have no precision and recall; their time
+is from the progress log.
+
+| Project | Java | Status (rounds) | Time | P | R | \|A\| | \|G\| | TP | P methods | R methods |
+|---|---|---|---|---|---|---|---|---|---|---|
+| antlr-4.13.2 | 25 | Timeout (2) | 3,660 s | 0.687 | 0.163 | 3,841 | 16,207 | 2,637 | 0.878 | 0.077 |
+| axion-1.0-M2 | 8 | Completed (5) | 26 s | 0.395 | 0.954 | 12,118 | 5,021 | 4,788 | 0.754 | 0.999 |
+| batik-1.19 | 25 | Timeout (3) | 3,602 s | 0.417 | 0.909 | 43,853 | 20,114 | 18,282 | 0.605 | 0.950 |
+| batik-1.7 | 8 | Timeout (3), out of memory writing the call graph | 3,600 s | | | | 19,466 | | | |
+| checkstyle-14.3.0 | 25 | Timeout (1) | 3,600 s | 0.492 | 0.323 | 10,414 | 15,886 | 5,125 | 0.643 | 0.577 |
+| commons-collections-4.6.0 | 25 | Timeout (2) | 3,600 s | 0.769 | 0.963 | 103,328 | 82,457 | 79,436 | 0.929 | 0.969 |
+| freemind-1.0.1 | 8 | Completed (9) | 522 s | 0.578 | 0.597 | 21,553 | 20,872 | 12,463 | 0.740 | 0.632 |
+| hsqldb-2.0.0 | 8 | Timeout (1) | 3,600 s | 0.535 | 0.350 | 13,044 | 19,904 | 6,975 | 0.840 | 0.453 |
+| hsqldb-2.7.4 | 25 | Out of memory (heap) | 2,260 s | | | | 23,085 | | | |
+| htmlunit-5.5.0 | 25 | Timeout (1) | 3,600 s | 0.435 | 0.282 | 23,229 | 35,774 | 10,105 | 0.570 | 0.232 |
+| jasml-0.10 | 8 | Completed (2) | 5 s | 0.749 | 0.960 | 2,795 | 2,180 | 2,093 | 0.901 | 1.000 |
+| javacc-5.0 | 8 | Completed (10) | 15 s | 0.646 | 0.997 | 12,801 | 8,295 | 8,268 | 0.731 | 1.000 |
+| javacc-8.1.0 | 25 | Completed (6) | 27 s | 0.591 | 0.996 | 13,203 | 7,834 | 7,804 | 0.677 | 1.000 |
+| jgrapht-1.5.3 | 25 | Timeout (2) | 3,600 s | 0.377 | 0.877 | 37,431 | 16,116 | 14,126 | 0.795 | 0.928 |
+| log4j-2.26.1 | 25 | Killed by the memory limit of the container | 3,060 s | | | | 9,421 | | | |
+| lucene-10.4.0 | 25 | Timeout (5) | 3,602 s | 0.053 | 0.911 | 137,902 | 8,011 | 7,297 | 0.099 | 0.982 |
+| proguard-4.9 | 8 | Completed (6) | 229 s | 0.545 | 0.998 | 21,995 | 12,011 | 11,984 | 0.644 | 1.000 |
+| proguard-7.9.1 | 25 | Out of memory (heap) | 1,140 s | | | | 20,158 | | | |
+| xerces-2.10.0 | 8 | Completed (11) | 517 s | 0.199 | 0.992 | 24,632 | 4,927 | 4,890 | 0.263 | 0.998 |
+| xerces-2.12.2 | 25 | Completed (10) | 529 s | 0.200 | 0.992 | 24,774 | 4,981 | 4,943 | 0.262 | 0.998 |
+
+An earlier run with the same option (commit `1ec1d01`, 2026-12-16) differed in three projects: lucene crashed after
+545 s with `NotImplementedError` (the size of an untyped value at a `pop2`, see below), batik-1.19 ran out of memory,
+and log4j completed (9 rounds, 3,430 s, P 0.434, R 0.631). In this run log4j's JVM reached a resident size of 14.0 GB
+(12 GB heap and the rest of the JVM) and was killed by the memory limit of the container after 51 minutes. The other
+projects had the same results up to small differences (hsqldb-2.0.0 R 0.323 → 0.350, htmlunit P 0.466 → 0.435).
+
+**Compared with the context-insensitive analysis of 2026-12-15 23:49:**
+
+* Recall rises on the projects that time out in both: commons-collections 0.186 → 0.963 (P 0.648 → 0.769, in round 2
+  instead of round 1), checkstyle 0.092 → 0.323 (P 0.366 → 0.492), htmlunit 0.240 → 0.282 (P 0.379 → 0.435), jgrapht
+  0.796 → 0.877 and antlr 0.142 → 0.163 (not analyzed per edge; presumably calls on receivers that are allocated
+  at different sites, which the insensitive analysis merges).
+* The analysis is more expensive on the large projects: 8 projects complete instead of 13. hsqldb-2.0.0 (completed
+  in 3,045 s, R 0.976), lucene (2,650 s), batik-1.19 (1,448 s) and batik-1.7 time out; hsqldb-2.7.4 and proguard-7.9.1
+  run out of the 12 GB of heap, and batik-1.7 runs out writing its call graph. hsqldb-2.0.0 stays in round 1
+  (R 0.350).
+* The projects that complete in both have nearly the same precision and recall (jasml P 0.740 → 0.749, proguard-4.9
+  0.539 → 0.545, xerces 0.197 → 0.199, the recall unchanged): their imprecision is not due to merged receivers.
+  freemind (251 → 522 s) and xerces (135 → 517 s) take longer, proguard-4.9 is faster (805 → 229 s).
+
+**The fix of `bf10f4a`.** When all alternatives of a join throw, the operand stack joiner (`retainNone` of
+`JoinableDecidableOperandStack`) restores the operand stack from before the join, e.g. with the receiver of an
+invocation that only throws. The fixpoint stored this state as the output of the method's jump node and joined it with
+the outputs of later iterations, whose operand stacks hold other values: in lucene the receiver `IndexWriter` with the
+`long` that `IndexWriter.updateDocument` returns, which yields the untyped top value, whose size `pop2` needs. A jump
+node whose computation throws now leaves the operand frame cleared, the canonical form of thrown states
+(`leaveThrownState`). Object sensitivity makes such first iterations that only throw more frequent (a method's first
+computation in a new context), but the bug does not depend on it.
