@@ -32,7 +32,8 @@ import scala.jdk.CollectionConverters.*
 //
 // Usage: Test/runMain sturdy.language.bytecode.QualitasCallGraphs <out-dir> <project>...
 // Output in <out-dir>: <project>-callgraph.csv.gz (the call graph, JCG format), <project>.meta.tsv (status), and the
-// diagnostics <project>.visited.tsv, <project>.receivers.tsv, <project>.entries.tsv and <project>.unmodeled.tsv (the
+// statistics <project>.rounds.tsv (per round) and <project>.progress.tsv (every 10 s), see
+// callgraph.CallGraphAnalysis.RoundStats, and the diagnostics <project>.visited.tsv, <project>.receivers.tsv, <project>.entries.tsv and <project>.unmodeled.tsv (the
 // library methods without a model or summary that return unknown objects, with their call sites).
 // Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME, STURDY_REDUNDANCY
 // (=1: <project>.redundancy.tsv, the computations of the fixpoint that repeat an earlier one with the same inputs).
@@ -161,10 +162,25 @@ object QualitasCallGraphs:
   val stackSamples = mutable.ArrayBuffer[String]()
 
   def analyze(proj: Project[URL], main: Method,
-              mk: (Project[URL], Map[abstractions.Addr, AbstractInterpreter.Value]) => CallGraphAnalysis = CallGraphAnalysis(_, _)): (Status, Option[CallGraphAnalysis], Long) =
+              mk: (Project[URL], Map[abstractions.Addr, AbstractInterpreter.Value]) => CallGraphAnalysis = CallGraphAnalysis(_, _),
+              progress: Option[File] = None): (Status, Option[CallGraphAnalysis], Long) =
     stackSamples.clear()
+    // the progress of the analysis every 10 s (written as it runs, so that it survives a crash of the JVM): the
+    // statistics of the current round so far (callgraph.CallGraphAnalysis.RoundStats) and the used heap
+    val progressWriter = progress.map { f =>
+      val w = PrintWriter(java.io.FileWriter(f))
+      w.println(s"seconds\t${CG.RoundStats.header}\tused_heap_mb")
+      w.flush()
+      w
+    }
     // samples of the stack of analyzed methods (every 10 s)
     def sample(seconds: Long, interp: CallGraphAnalysis): Unit =
+      progressWriter.foreach { w =>
+        val rt = Runtime.getRuntime
+        val stats = try interp.currentRoundStats.tsv catch case _: Throwable => ""
+        w.println(s"$seconds\t$stats\t${(rt.totalMemory() - rt.freeMemory()) / (1 << 20)}")
+        w.flush()
+      }
       val st = interp.methodStack
       stackSamples += s"${seconds}s round ${interp.round} depth ${st.size}: " + st.take(25).map(show).mkString(" <- ")
       // CG_FRAMES=<file>: the active frames of the fixpoint with their in-states (diagnostics of recursion)
@@ -181,7 +197,7 @@ object QualitasCallGraphs:
           }
         finally w.close()
       }
-    val r = CG.analyzeMain(proj, main, timeoutSeconds, mk, sample)
+    val r = try CG.analyzeMain(proj, main, timeoutSeconds, mk, sample) finally progressWriter.foreach(_.close())
     (r.status, r.instance, r.millis)
 
   def show(m: Method): String = CG.show(m)
@@ -207,7 +223,15 @@ object QualitasCallGraphs:
       val main = CG.mainMethod(proj, conf.main)
       // only the edges and the outcome outlive the analysis (its state may fill the heap)
       val (status, millis, outcome, edges, visited, receivers) =
-        val (status, interp, millis) = analyze(proj, main)
+        val (status, interp, millis) = analyze(proj, main, progress = Some(File(out, s"$p.progress.tsv")))
+        // the statistics of each round, the last one up to the end of the analysis (e.g., the timeout)
+        interp.foreach { i =>
+          val w = PrintWriter(File(out, s"$p.rounds.tsv"))
+          try
+            w.println(CG.RoundStats.header)
+            i.allRoundStats.foreach(r => w.println(r.tsv))
+          finally w.close()
+        }
         val edges = interp.map(i => status match
           case Status.Completed(_) => i.edges
           case _ => i.allEdges).getOrElse(mutable.HashSet()).toArray

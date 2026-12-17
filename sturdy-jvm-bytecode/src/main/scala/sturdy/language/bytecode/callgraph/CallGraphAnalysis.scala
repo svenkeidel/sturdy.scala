@@ -39,7 +39,44 @@ object CallGraphAnalysis:
     // how the analysis of main ended (in the last round)
     var outcome = ""
 
-    override def roundStarted(r: Int): Unit = round = r
+    // statistics per round (see RoundStats); the round in progress is `currentRoundStats`
+    val roundStats = mutable.ArrayBuffer[RoundStats]()
+    private val created = System.nanoTime()
+    private var roundStart = created
+    // the distinct edges recorded in the current round (by computations of the round, not by reused cache entries),
+    // and those of them that no earlier round recorded
+    private val roundEdges = mutable.HashSet[Edge]()
+    private var roundNew = 0
+    private var roundRemoved = 0
+    private var roundChanged = 0
+    private var roundEntries = 0L
+
+    override def roundStarted(r: Int): Unit =
+      if round > 0 then roundStats += currentRoundStats
+      round = r
+      roundStart = System.nanoTime()
+      roundEdges.clear()
+      roundNew = 0
+      roundRemoved = 0
+      roundChanged = 0
+      roundEntries = 0
+
+    // the statistics of all rounds, including the current (or last) one
+    def allRoundStats: Seq[RoundStats] = (roundStats :+ currentRoundStats).toSeq
+
+    // the statistics of the current round so far: with the cache entries removed and the addresses changed after it
+    // once the next round starts
+    def currentRoundStats: RoundStats =
+      RoundStats(round, (roundStart - created) / 1000000, (System.nanoTime() - roundStart) / 1000000, roundEntries,
+        roundEdges.size, roundNew, allEdges.size, roundChanged, roundRemoved)
+
+    override def startNextRound(changed: Seq[Any]): Unit =
+      roundChanged = changed.size
+      super.startNextRound(changed)
+
+    private def record(e: Edge): Unit =
+      current += e
+      if roundEdges.add(e) && allEdges.add(e) then roundNew += 1
 
     // diagnostics for timeouts: how often the analysis enters each method (over all rounds), and the stack of the
     // methods it is analyzing
@@ -48,6 +85,7 @@ object CallGraphAnalysis:
 
     override def enterMethod_open(pc: Int, mth: Method)(using Fixed): Unit =
       entries(mth) = entries.getOrElse(mth, 0) + 1
+      roundEntries += 1
       methodStack = mth :: methodStack
       try enterMethod_open0(pc, mth)
       finally methodStack = methodStack.drop(1)
@@ -66,6 +104,7 @@ object CallGraphAnalysis:
           logs.getOrElseUpdate(key, mutable.HashSet()) ++= log
 
     override protected def cacheEntryRemoved(dom: FixIn, in: Any): Unit =
+      roundRemoved += 1
       if logging then logs.remove((dom, in))
 
     override def roundsFinished(): Unit =
@@ -74,9 +113,7 @@ object CallGraphAnalysis:
     override def invoke(mth: Method, args: Seq[AbstractInterpreter.Value])(using site: Site)(using Fixed): AbstractInterpreter.Value =
       site match
         case Site.Instruction(caller, pc) if caller != null =>
-          val e = (caller, pc, mth)
-          current += e
-          allEdges += e
+          record((caller, pc, mth))
         case _ => ()
       super.invoke(mth, args)
 
@@ -87,10 +124,21 @@ object CallGraphAnalysis:
         case Site.Instruction(caller, pc) if caller != null =>
           project.resolveMethodReference(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor,
               forceLookupInSuperinterfacesOnFailure = true).foreach: mth =>
-            val e = (caller, pc, mth)
-            current += e
-            allEdges += e
+            record((caller, pc, mth))
         case _ => ()
+
+  // The statistics of a round: its start and duration (ms since the instance was created), the number of method
+  // entries it analyzed (enterMethod_open, including reanalysis in the fixpoint iteration), the distinct edges it
+  // recorded (computations of the round; with Opts.cacheAcrossRounds, the reused cache entries record none), how many
+  // of them no earlier round recorded, all edges recorded so far, and, after the round, the number of addresses of the
+  // global state whose value changed in it and the number of cache entries removed because they read one of them
+  // (Opts.cacheAcrossRounds).
+  final case class RoundStats(round: Int, startMillis: Long, millis: Long, methodEntries: Long, edges: Int,
+                              newEdges: Int, allEdges: Int, changedAddresses: Int, removedEntries: Int):
+    def tsv: String = productIterator.mkString("\t")
+
+  object RoundStats:
+    val header: String = "round\tstart_ms\tms\tmethod_entries\tedges\tnew_edges\tall_edges\tchanged_addresses\tremoved_cache_entries"
 
   enum Status:
     case Completed(rounds: Int)
