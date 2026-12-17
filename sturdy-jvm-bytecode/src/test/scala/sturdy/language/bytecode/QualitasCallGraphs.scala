@@ -33,8 +33,9 @@ import scala.jdk.CollectionConverters.*
 // Usage: Test/runMain sturdy.language.bytecode.QualitasCallGraphs <out-dir> <project>...
 // Output in <out-dir>: <project>-callgraph.csv.gz (the call graph, JCG format), <project>.meta.tsv (status), and the
 // statistics <project>.rounds.tsv (per round) and <project>.progress.tsv (every 10 s), see
-// callgraph.CallGraphAnalysis.RoundStats, and the diagnostics <project>.visited.tsv, <project>.receivers.tsv, <project>.entries.tsv and <project>.unmodeled.tsv (the
-// library methods without a model or summary that return unknown objects, with their call sites).
+// callgraph.CallGraphAnalysis.RoundStats, and the diagnostics <project>.visited.tsv, <project>.receivers.tsv, <project>.entries.tsv, <project>.unmodeled.tsv (the
+// library methods without a model or summary that return unknown objects, with their call sites) and <project>.unknown.tsv
+// (the causes that made the contents of collections and maps unknown).
 // Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME, STURDY_REDUNDANCY
 // (=1: <project>.redundancy.tsv, the computations of the fixpoint that repeat an earlier one with the same inputs).
 object QualitasCallGraphs:
@@ -154,6 +155,14 @@ object QualitasCallGraphs:
         staticMethod.descriptor.returnType)
       super.unknownReceiverCall(site, staticMethod)
 
+    // the causes that made the contents of collections and maps unknown (AbstractJDKModels.makeUnknown): the number of
+    // calls and the containers per cause
+    val madeUnknown = mutable.HashMap[String, (Long, mutable.HashSet[AbstractInterpreter.AbstractObject])]()
+    override def contentsMadeUnknown(cause: String, containers: Set[AbstractInterpreter.AbstractObject]): Unit =
+      val (n, cs) = madeUnknown.getOrElse(cause, (0L, mutable.HashSet()))
+      cs ++= containers
+      madeUnknown(cause) = (n + 1, cs)
+
   // the receivers that an invoke instruction saw: unknown (not analyzed objects), possibly null, only null, the
   // maximum number of abstract objects, and views of library models
   class Receiver(val declared: String, var unknown: Boolean = false, var maybeNull: Boolean = false,
@@ -252,6 +261,13 @@ object QualitasCallGraphs:
               val app = sites.filter((c, _) => isApplicationClass(conf, c.classFile))
               val example = (if app.nonEmpty then app else sites).headOption.map((c, pc) => s"${show(c)}@$pc").getOrElse("")
               w.println(s"$kind\t$m\t${sites.size}\t${app.size}\t$example")
+          finally w.close()
+        // the causes that made the contents of containers unknown, with the number of calls and of containers
+        interp.foreach: i =>
+          val w = PrintWriter(File(out, s"$p.unknown.tsv"))
+          try
+            w.println("calls\tcontainers\tcause")
+            for (c, (n, cs)) <- i.madeUnknown.toSeq.sortBy(-_._2._1) do w.println(s"$n\t${cs.size}\t$c")
           finally w.close()
         val entries = interp.toSeq.flatMap(_.entries.toSeq.sortBy(-_._2).take(300).map((m, n) => s"$n\t${show(m)}"))
         val ew = PrintWriter(File(out, s"$p.entries.tsv"))

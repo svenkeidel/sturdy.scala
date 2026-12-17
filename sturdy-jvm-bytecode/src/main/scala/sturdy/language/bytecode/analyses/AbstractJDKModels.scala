@@ -214,49 +214,50 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private def backing(o: AbstractObject): Value = store.read(fieldAddr(o, Backing)).getOrElse(unknownValue)
 
-  private def sources(v: Value, slot: Slot, depth: Int = 0): Seq[Source] =
-    if depth > 8 then return Seq(Source.Unknown)
-    v match
+  // the sources of the slot of the value, each once. Views refer to their backing objects, which may be views
+  // themselves: the views and their backing objects form a graph, which is finite (a view is allocated at
+  // Site.LibraryView(kind, call site), so there are finitely many views) but may be cyclic (e.g., a view of a view
+  // allocated in a loop at the same call site) and may share backing objects (a view whose backing reference has
+  // several objects). The graph is traversed once per object and slot: a backing object that is reached again
+  // (another path or a cycle) adds no sources.
+  private def sources(v: Value, slot: Slot): Seq[Source] =
+    val result = scala.collection.mutable.LinkedHashSet[Source]()
+    val visited = scala.collection.mutable.HashSet[(AbstractObject, Slot)]()
+    def valueSources(v: Value, slot: Slot): Unit = v match
       case Value.ReferenceValue(r) =>
-        Option.when(r.unknown)(Source.Unknown).toSeq ++
-          r.arrays.toSeq.flatMap(a => if slot == Slot.Elements then Seq(Source.Stored(a.elements)) else Seq()) ++
-          r.objects.toSeq.flatMap(o => objectSources(o, slot, depth))
-      case _ => Seq(Source.Unknown)
-
-  private def objectSources(o: AbstractObject, slot: Slot, depth: Int): Seq[Source] =
-    def viewed(s: Slot) = sources(backing(o), s, depth + 1)
-    o match
+        if r.unknown then result += Source.Unknown
+        if slot == Slot.Elements then r.arrays.foreach(a => result += Source.Stored(a.elements))
+        r.objects.foreach(o => if visited.add((o, slot)) then objectSources(o, slot))
+      case _ => result += Source.Unknown
+    def objectSources(o: AbstractObject, slot: Slot): Unit = o match
       // the summaries of the contents
       case c: AbstractCollection => slot match
-        case Slot.Elements => Seq(Source.Stored(c.elements))
-        case Slot.Values => Seq()
-        case Slot.Comparator => Seq(Source.Stored(c.comparator))
+        case Slot.Elements => result += Source.Stored(c.elements)
+        case Slot.Values => ()
+        case Slot.Comparator => result += Source.Stored(c.comparator)
       case m: AbstractMap => slot match
-        case Slot.Elements => Seq(Source.Stored(m.keys))
-        case Slot.Values => Seq(Source.Stored(m.values))
-        case Slot.Comparator => Seq(Source.Stored(m.comparator))
-      case _ => viewSources(o, slot, viewed)
-
-  private def viewSources(o: AbstractObject, slot: Slot, viewed: Slot => Seq[Source]): Seq[Source] =
-    viewKind(o) match
-      case None => Seq(Source.Unknown)
-      // the collections that the models allocate are AbstractCollections and AbstractMaps
-      case Some(ViewKind.Owned) => Seq(Source.Unknown)
-      case Some(ViewKind.Map) => viewed(slot)
-      case Some(ViewKind.Entry) => if slot == Slot.Comparator then Seq() else viewed(slot)
-      case Some(ViewKind.Elements) => if slot == Slot.Values then Seq() else viewed(slot)
-      case Some(ViewKind.Values) => slot match
-        case Slot.Elements => viewed(Slot.Values)
-        case Slot.Values => Seq()
-        case Slot.Comparator => Seq()
-      case Some(ViewKind.Entries) => slot match
-        case Slot.Elements => Seq(Source.Entries(backing(o)))
-        case _ => Seq()
-      // the contents of a proxy (whose methods call its invocation handler) are unknown
-      case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => Seq(Source.Unknown)
-      // the contents of a lambda (whose method calls its implementation) are unknown
-      case Some(ViewKind.Lambda(_, _)) => Seq(Source.Unknown)
-      case Some(ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader | ViewKind.Future) => Seq(Source.Unknown)
+        case Slot.Elements => result += Source.Stored(m.keys)
+        case Slot.Values => result += Source.Stored(m.values)
+        case Slot.Comparator => result += Source.Stored(m.comparator)
+      case _ => viewSources(o, slot)
+    def viewSources(o: AbstractObject, slot: Slot): Unit =
+      def viewed(s: Slot): Unit = valueSources(backing(o), s)
+      viewKind(o) match
+        case None => result += Source.Unknown
+        // the collections that the models allocate are AbstractCollections and AbstractMaps
+        case Some(ViewKind.Owned) => result += Source.Unknown
+        case Some(ViewKind.Map) => viewed(slot)
+        case Some(ViewKind.Entry) => if slot != Slot.Comparator then viewed(slot)
+        case Some(ViewKind.Elements) => if slot != Slot.Values then viewed(slot)
+        case Some(ViewKind.Values) => if slot == Slot.Elements then viewed(Slot.Values)
+        case Some(ViewKind.Entries) => if slot == Slot.Elements then result += Source.Entries(backing(o))
+        // the contents of a proxy (whose methods call its invocation handler) are unknown
+        case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => result += Source.Unknown
+        // the contents of a lambda (whose method calls its implementation) are unknown
+        case Some(ViewKind.Lambda(_, _)) => result += Source.Unknown
+        case Some(ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader | ViewKind.Future) => result += Source.Unknown
+    valueSources(v, slot)
+    result.toSeq
 
   // the contents of a slot, None if the slot is empty
   private def read(v: Value, slot: Slot)(using site: Site): Option[Value] =
