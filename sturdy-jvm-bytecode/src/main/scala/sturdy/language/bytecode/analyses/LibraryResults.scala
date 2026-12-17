@@ -71,6 +71,9 @@ object LibraryResults:
     "java/lang/String", "java/lang/Integer", "java/lang/Long", "java/lang/Short", "java/lang/Byte", "java/lang/Double",
     "java/lang/Float", "java/lang/Boolean", "java/lang/Character", "java/math/BigInteger", "java/math/BigDecimal",
     "java/util/UUID",
+    // the static helpers of Objects (equals, hashCode, toString, compare, requireNonNull) only call methods of their
+    // arguments (the summaries of the callbacks are in LibrarySummaries)
+    "java/util/Objects",
     // the immutable collections of Guava, whose factories (copyOf, of, sortedCopyOf) only read the collections that
     // they get (the builders are not immutable)
     "com/google/common/collect/ImmutableCollection", "com/google/common/collect/ImmutableList",
@@ -82,4 +85,12 @@ object LibraryResults:
     "com/google/common/collect/RegularImmutableSet", "com/google/common/collect/RegularImmutableMap",
     "com/google/common/collect/SingletonImmutableList", "com/google/common/collect/SingletonImmutableSet")
 
-  def keepsArguments(cls: ClassType): Boolean = keepsArgumentClasses.contains(cls.fqn)
+  // single methods of other classes that only read their arguments
+  private val keepsArgumentMethods: Map[String, Set[String]] = Map(
+    "java/lang/System" -> Set("identityHashCode"),
+    "java/util/Collections" -> Set("frequency", "disjoint"),
+    "java/util/TreeMap" -> Set("comparator"),
+    "java/util/TreeSet" -> Set("comparator"))
+
+  def keepsArguments(cls: ClassType, name: String): Boolean =
+    keepsArgumentClasses.contains(cls.fqn) || keepsArgumentMethods.get(cls.fqn).exists(_.contains(name))

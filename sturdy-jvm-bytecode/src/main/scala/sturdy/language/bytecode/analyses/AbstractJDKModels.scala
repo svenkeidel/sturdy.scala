@@ -1191,7 +1191,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         // a method of a type that the view cannot be an instance of (e.g., a method of an interface of the program
         // called on a view of the contents of a map, which reaches the call by an imprecision of the analysis) is not
         // called: the result is unknown, the arguments are not changed
-        if AbstractInterpreter.viewMayBe(o, mth.classFile.thisType)(using project) then
+        // the methods of Object (hashCode, equals, toString) do not change the contents of the view or of its arguments
+        if AbstractInterpreter.viewMayBe(o, mth.classFile.thisType)(using project) && mth.classFile.thisType != ClassType.Object then
           args.foreach(makeUnknown(_, s"unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)} on ${o.cls.thisType.toJava}@${sites(o).mkString(",")}"))
         topOf(mth.returnType))
 

@@ -46,6 +46,15 @@ class ModelPrecisionTest extends AnyFunSuite:
     val r = objects("viewCastToProgramInterface")
     assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)
 
+  // calls of library methods that only read their arguments (LibraryResults.keepsArguments) and of the methods of
+  // Object on views do not make the contents of collections unknown
+  for (target, what) <- Seq(("objectsEqualsKeepsContents", "Objects.equals"),
+                            ("viewCastToString", "a cast of an iterator to String"),
+                            ("viewHashCode", "hashCode of an iterator")) do
+    test(s"$what keeps the contents of the list"):
+      val r = objects(target)
+      assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)
+
   test("getProperty of a known key returns the value of the key"):
     val r = result("keyedProperty")
     assert(r.contains("valueA") && !r.contains("valueB"), r)

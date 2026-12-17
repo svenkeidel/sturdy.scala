@@ -861,6 +861,31 @@ public class JDKModelTargets {
         return list.get(0);
     }
 
+    // Objects.equals only calls equals of its argument: it does not change the contents of a collection
+    public static Object objectsEqualsKeepsContents() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        java.util.Objects.equals(list, new ArrayList<Item>());
+        return list.get(0);
+    }
+
+    // an iterator of a list is not a String (AbstractInterpreter.viewMayBe): the cast removes it
+    public static Object viewCastToString() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        Object o = either(System.nanoTime() > 0, "a", list.iterator());
+        ((String) o).compareTo("b");
+        return list.get(0);
+    }
+
+    // hashCode of an iterator (the identity hash code of Object) does not change the contents of the list
+    public static Object viewHashCode() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        list.iterator().hashCode();
+        return list.get(0);
+    }
+
     // -------------------------------------------------------------------------------------------------------------
     // XML parsers call the handlers of the program: SAX parsers the ContentHandler, ErrorHandler, EntityResolver,
     // DTDHandler and LexicalHandler, DOM parsers (DocumentBuilder) the ErrorHandler and EntityResolver

@@ -557,18 +557,32 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
 
   // whether a view (see isLibraryView) may be an instance of the type: the concrete class of a view is an unknown
   // subclass of its class (the class of the JDK that the library method allocates, or the interface that it declares),
-  // so it may be an instance of any class or interface of the libraries, but not of an array type. It is an instance of
-  // a type of the program only if its class is a subtype, or if it is an object whose class the program may provide:
-  // a proxy or a lambda (which implement interfaces of the program) or an object that a library method without a
-  // model returns. The other views (of the contents of collections and maps, the collections with their own contents,
-  // class loaders, resources and futures) are objects of the JDK, whose classes do not extend the types of the program.
+  // so it may be an instance of a class or interface of the libraries that one of the subclasses of its class in the
+  // libraries extends (a view of a map entry, HashMap$Node, is not a String or a Comparable), but not of an array type.
+  // It is an instance of a type of the program only if its class is a subtype, or if it is an object whose class the
+  // program may provide: a proxy or a lambda (which implement interfaces of the program) or an object that a library
+  // method without a model returns. The other views (of the contents of collections and maps, the collections with
+  // their own contents, class loaders, resources and futures) are objects of the JDK, whose classes do not extend the
+  // types of the program.
   def viewMayBe(o: AbstractObject, ty: ReferenceType)(using project: Project[URL]): Boolean = ty match
     case _: ArrayType => false
     case ct: ClassType =>
-      project.isLibraryType(ct) || !project.classHierarchy.isKnown(ct) ||
-        project.classHierarchy.isSubtypeOf(o.cls.thisType, ct) || (objectSite(o) match
+      !project.classHierarchy.isKnown(ct) || project.classHierarchy.isSubtypeOf(o.cls.thisType, ct) ||
+        (project.isLibraryType(ct) && librarySubclassMayBe(o.cls.thisType, ct)) || (objectSite(o) match
           case Some(Site.LibraryView(abstractions.ViewKind.Proxy | abstractions.ViewKind.Lambda(_, _) | abstractions.ViewKind.Returned, _)) => true
           case _ => false)
+
+  // whether a class of the libraries, or one of its subclasses there, is a subtype of the type (cached per project, as
+  // the analysis asks for the same pairs of classes at many casts and calls)
+  private def librarySubclassMayBe(cls: ClassType, ty: ClassType)(using project: Project[URL]): Boolean =
+    val cache = subclassMayBeCache.synchronized:
+      subclassMayBeCache.computeIfAbsent(project, _ => java.util.concurrent.ConcurrentHashMap[(ClassType, ClassType), Boolean]())
+    cache.computeIfAbsent((cls, ty), _ =>
+      val hierarchy = project.classHierarchy
+      !hierarchy.isKnown(cls) || hierarchy.allSubtypes(cls, reflexive = true).exists(s => hierarchy.isSubtypeOf(s, ty)))
+
+  private val subclassMayBeCache =
+    java.util.WeakHashMap[Project[URL], java.util.concurrent.ConcurrentHashMap[(ClassType, ClassType), Boolean]]()
 
   // the exceptions in the throws clause of a method (the analysis assumes that library methods without a model or
   // summary only throw these)
@@ -1269,7 +1283,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // the effects of a call of a library method without a model (with a summary or not): it may add anything to the
     // collections that it gets, and write the fields that library classes declare in the objects of the program
     private def libraryCallEffects(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Unit =
-      if !LibraryResults.keepsArguments(mth.classFile.thisType) then
+      if !LibraryResults.keepsArguments(mth.classFile.thisType, mth.name) then
         args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
       models.writeLibraryFields(args)
       models.storeLibraryFields(mth, args)
