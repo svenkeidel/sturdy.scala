@@ -1223,7 +1223,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         if AbstractInterpreter.viewMayBe(o, mth.classFile.thisType)(using project) && mth.classFile.thisType != ClassType.Object &&
             !LibraryResults.readsArguments(mth.classFile.thisType, mth.name, mth.descriptor) then
           args.foreach(makeUnknown(_, s"unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)} on ${o.cls.thisType.toJava}@${sites(o).mkString(",")}"))
-        withOrigin(s"result of unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)}")(topOf(mth.returnType)))
+        withOrigin(s"result of unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)}")(interp.libraryResultOf(mth.returnType)))
 
   // the operation on a collection or map of the model: the receiver is a single container object (see isContainer)
   private def onContainer(v: Value)(f: AbstractObject => Option[Value]): Option[Value] = v match
@@ -1939,6 +1939,215 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       element(c, Slot.Elements, NoSuchElementException, ClassType.ClassCastException))
   override def collectionsMax(c: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c, comparator)
   override def collectionsMin(c: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] = extremum(c, comparator)
+  // -------------------------------------------------------------------------------------------------------------
+  // java.util.stream and java.util.Optional (see JDKModels.collectionStream): a stream of a collection is a view of its
+  // elements (ViewKind.Elements), the other streams and the optionals are collections with their own elements
+  // (ViewKind.Owned). The intermediate operations that keep the elements (filter, distinct, sorted, limit, ...) return
+  // the stream itself, the others a new stream with the results of the function. The functions are called on the
+  // elements or not at all (the stream may be empty, or a short-circuiting operation may stop before an element).
+
+  private val StreamType = ClassType("java/util/stream/Stream")
+  private val OptionalType = ClassType("java/util/Optional")
+  private val CollectorType = ClassType("java/util/stream/Collector")
+  private val SupplierType = ClassType("java/util/function/Supplier")
+  private val BinaryOperatorType = ClassType("java/util/function/BinaryOperator")
+  // the factory method of Collectors and its arguments, in synthetic fields of the collector
+  private val CollectorKind = FieldIdent(CollectorType, "$kind", ClassType.String)
+  private def collectorArg(i: Int) = FieldIdent(CollectorType, "$arg" + i, ClassType.Object)
+
+  // a stream (or optional) with the elements, allocated at the call site
+  private def ownedWith(cls: ClassType, elements: Iterable[Value])(using Site): Value =
+    val c = owned(cls)
+    elements.foreach(write(c, Slot.Elements, _))
+    c
+  private def elementsOf(v: Value)(using Site): Option[Value] = read(v, Slot.Elements)
+  // the results of the function on each element (or of none)
+  private def mapped(elements: Option[Value], f: Value, iface: ClassType, name: String, descriptor: String)(using Site, Fixed): Option[Value] =
+    joined(elements.toSeq.map(e => apply(f, iface, name, descriptor, Seq(e))))
+
+  override def collectionStream(c: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(c, ViewKind.Elements, StreamType)
+  override def streamOf(elements: Value, array: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(ownedWith(StreamType, if array then read(elements, Slot.Elements).toSeq else Seq(elements)))
+  override def streamEmpty()(using site: Site, fixed: Fixed): Option[Value] = Some(owned(StreamType))
+  override def streamConcat(a: Value, b: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(ownedWith(StreamType, elementsOf(a).toSeq ++ elementsOf(b)))
+  override def primitiveStream(cls: String)(using site: Site, fixed: Fixed): Option[Value] = Some(owned(ClassType(cls)))
+  override def streamFilter(s: Value, predicate: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    nonNull(predicate): p =>
+      elementsOf(selfOf(o)).foreach(e => maybe(apply(p, PredicateType, "test", "(Ljava/lang/Object;)Z", Seq(e))))
+      selfOf(o)
+  override def streamMap(s: Value, function: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    nonNull(function)(f => ownedWith(StreamType, mapped(elementsOf(selfOf(o)), f, FunctionType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;")))
+  override def streamFlatMap(s: Value, function: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    nonNull(function): f =>
+      val streams = mapped(elementsOf(selfOf(o)), f, FunctionType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;")
+      ownedWith(StreamType, streams.flatMap(elementsOf))
+  override def streamMapToPrimitive(s: Value, function: Value, iface: String, name: String, descriptor: String, streamClass: String)(using site: Site, fixed: Fixed): Option[Value] =
+    container(s): o =>
+      nonNull(function): f =>
+        elementsOf(selfOf(o)).foreach(e => maybe(apply(f, ClassType(iface), name, descriptor, Seq(e))))
+        owned(ClassType(streamClass))
+  override def streamSame(s: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s)(selfOf)
+  override def streamSorted(s: Value, comparator: Option[Value])(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    elementsOf(selfOf(o)).foreach(e => maybe(compare(comparator, e, e)))
+    mayThrow(selfOf(o), ClassType.ClassCastException)
+  override def streamPeek(s: Value, consumer: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    nonNull(consumer): c =>
+      elementsOf(selfOf(o)).foreach(e => maybe(apply(c, ConsumerType, "accept", "(Ljava/lang/Object;)V", Seq(e))))
+      selfOf(o)
+  override def streamForEach(s: Value, consumer: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    eachElement(s, consumer, ConsumerType, "accept", "(Ljava/lang/Object;)V")
+  override def streamCollect(s: Value, collector: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    nonNull(collector)(c => collectInto(elementsOf(selfOf(o)), c))
+  override def streamToList(s: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    ownedWith(ListType, elementsOf(selfOf(o)))
+  override def streamToArray(s: Value, generator: Option[Value])(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    val elements = elementOrNull(selfOf(o), Slot.Elements)
+    generator match
+      case None => arrayOps.makeArray(site)(arrayAlloc(site), elements, ArrayType(ClassType.Object), topInt)
+      case Some(g) => nonNull(g): gen =>
+        val arr = apply(gen, IntFunctionType, "apply", "(I)Ljava/lang/Object;", Seq(topInt))
+        write(arr, Slot.Elements, elements)
+        mayThrow(arr, ClassType.ArrayStoreException)
+  override def streamFind(s: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    ownedWith(OptionalType, elementsOf(selfOf(o)))
+  override def streamMinMax(s: Value, comparator: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    val elements = elementsOf(selfOf(o))
+    elements.foreach(e => maybe(compare(Some(comparator), e, e)))
+    ownedWith(OptionalType, elements)
+  override def streamReduce(s: Value, identity: Option[Value], op: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    nonNull(op): f =>
+      val elements = elementsOf(selfOf(o))
+      val start = joined(elements.toSeq ++ identity)
+      // the operator is applied to the elements and its results (once for each: its results are joined with them)
+      val results = start.toSeq.map(a => apply(f, BinaryOperatorType, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", Seq(a, a)))
+      val all = joined(start.toSeq ++ results)
+      identity match
+        case Some(_) => all.getOrElse(nullValue)
+        case None => ownedWith(OptionalType, all)
+  override def streamMatch(s: Value, predicate: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s): o =>
+    nonNull(predicate): p =>
+      elementsOf(selfOf(o)).foreach(e => maybe(apply(p, PredicateType, "test", "(Ljava/lang/Object;)Z", Seq(e))))
+      topInt
+  override def streamCount(s: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s)(_ => topOf(LongType))
+  override def streamIterator(s: Value)(using site: Site, fixed: Fixed): Option[Value] = viewOf(s, ViewKind.Elements, IteratorType)
+  override def streamClose(s: Value)(using site: Site, fixed: Fixed): Option[Value] = container(s)(_ => void)
+
+  private def primitiveOf(p: String): BaseType = p match
+    case "I" => IntegerType
+    case "J" => LongType
+    case _ => DoubleType
+  override def primitiveStreamBoxed(s: Value, primitive: String)(using site: Site, fixed: Fixed): Option[Value] = container(s): _ =>
+    val bt = primitiveOf(primitive)
+    ownedWith(StreamType, Seq(interp.libraryResultOf(ReflectionLookup.wrapperTypes(bt), nonNull = true)))
+  override def primitiveStreamMapToObj(s: Value, function: Value, iface: String, descriptor: String, primitive: String)(using site: Site, fixed: Fixed): Option[Value] =
+    container(s): _ =>
+      nonNull(function): f =>
+        val r = apply(f, ClassType(iface), "apply", descriptor, Seq(topOf(primitiveOf(primitive))))
+        ownedWith(StreamType, Seq(r))
+  override def primitiveStreamCall(s: Value, function: Value, iface: String, name: String, descriptor: String, primitive: String, same: Boolean)(using site: Site, fixed: Fixed): Option[Value] =
+    container(s): o =>
+      nonNull(function): f =>
+        maybe(apply(f, ClassType(iface), name, descriptor, Seq(topOf(primitiveOf(primitive)))))
+        if same then selfOf(o) else if descriptor.endsWith("Z") then topInt else void
+
+  // a collector records the factory method of Collectors and its arguments
+  override def collectorOf(kind: String, args: Seq[Value])(using site: Site, fixed: Fixed): Option[Value] =
+    val c = owned(CollectorType)
+    c.asRef.objects.foreach: o =>
+      store.write(fieldAddr(o, CollectorKind), interp.makeStringObj(kind))
+      args.zipWithIndex.foreach((a, i) => joinField(fieldAddr(o, collectorArg(i)), a))
+    Some(c)
+
+  // the result of collecting the elements with the collector (unknown for collectors that the models did not create)
+  private def collectInto(elements: Option[Value], collector: Value)(using site: Site, fixed: Fixed): Value =
+    val r = collector.asRef
+    val collectors = r.objects.filter(o => o.cls.thisType == CollectorType || viewKind(o).contains(ViewKind.Owned) &&
+      store.read(fieldAddr(o, CollectorKind)).toOption.isDefined)
+    val known = collectors.toSeq.flatMap(o => readStatic(fieldAddr(o, CollectorKind)).flatMap(knownStrings).getOrElse(Seq()).map(k => (o, k)))
+    def arg(o: AbstractObject, i: Int): Value = readStatic(fieldAddr(o, collectorArg(i))).getOrElse(unknownValue)
+    def fn(f: Value, e: Value): Value = apply(f, FunctionType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", Seq(e))
+    val results = known.map: (o, kind) =>
+      () => kind match
+        case "toList" => ownedWith(ListType, elements)
+        case "toSet" =>
+          val set = owned(SetType)
+          elements.foreach(e => set.asRef.objects.foreach(so => { hashOf(e); write(selfOf(so), Slot.Elements, e) }))
+          set
+        case "toCollection" =>
+          val target = apply(arg(o, 0), SupplierType, "get", "()Ljava/lang/Object;", Seq())
+          elements.foreach(e => maybe(callResult(target, CollectionType, "add", "(Ljava/lang/Object;)Z", Seq(e), InvokeType.Interface)))
+          target
+        case "joining" =>
+          elements.foreach(e => maybe(valueOf(e)))
+          strings(Seq(StringPattern.Top))
+        case "toMap" =>
+          val m = owned(MapType)
+          elements.foreach: e =>
+            val k = fn(arg(o, 0), e)
+            val v = fn(arg(o, 1), e)
+            hashOf(k)
+            write(m, Slot.Elements, k)
+            write(m, Slot.Values, v)
+            readStatic(fieldAddr(o, collectorArg(2))).foreach(merge => maybe(apply(merge, BinaryOperatorType, "apply",
+              "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", Seq(v, v))))
+          readStatic(fieldAddr(o, collectorArg(3))).foreach(sup => maybe(apply(sup, SupplierType, "get", "()Ljava/lang/Object;", Seq())))
+          mayThrow(m, IllegalStateException)
+        case "groupingBy" | "groupingByFactory" =>
+          val m = owned(MapType)
+          val downstream = readStatic(fieldAddr(o, collectorArg(if kind == "groupingBy" then 1 else 2)))
+          if kind == "groupingByFactory" then maybe(apply(arg(o, 1), SupplierType, "get", "()Ljava/lang/Object;", Seq()))
+          elements.foreach: e =>
+            val k = fn(arg(o, 0), e)
+            hashOf(k)
+            write(m, Slot.Elements, k)
+          write(m, Slot.Values, downstream.map(d => collectInto(elements, d)).getOrElse(ownedWith(ListType, elements)))
+          m
+        case "partitioningBy" =>
+          val m = owned(MapType)
+          elements.foreach(e => maybe(apply(arg(o, 0), PredicateType, "test", "(Ljava/lang/Object;)Z", Seq(e))))
+          write(m, Slot.Elements, interp.libraryResultOf(ClassType.Boolean, nonNull = true))
+          write(m, Slot.Values, readStatic(fieldAddr(o, collectorArg(1))).map(d => collectInto(elements, d)).getOrElse(ownedWith(ListType, elements)))
+          m
+        case "mapping" =>
+          collectInto(joined(elements.toSeq.map(e => fn(arg(o, 0), e))), arg(o, 1))
+        case "counting" => interp.libraryResultOf(ClassType.Long, nonNull = true)
+        case _ => unknownValue
+    val unknown = Option.when(r.unknown || r.objects.size > collectors.size || collectors.size > known.map(_._1).distinct.size)(() => unknownValue)
+    if results.isEmpty && unknown.isEmpty then unknownValue else alternatives(results ++ unknown)
+
+  // optionals
+  override def optionalOf(e: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(ownedWith(OptionalType, Seq(e)))
+  override def optionalEmpty()(using site: Site, fixed: Fixed): Option[Value] = Some(owned(OptionalType))
+  override def optionalGet(o: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o)(c => element(selfOf(c), Slot.Elements, NoSuchElementException))
+  override def optionalOrElseThrow(o: Value, supplier: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    alternatives(read(selfOf(c), Slot.Elements).map(e => () => e).toSeq :+
+      (() => interp.throwValue(apply(supplier, SupplierType, "get", "()Ljava/lang/Object;", Seq()))))
+  override def optionalOrElse(o: Value, other: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    alternatives(read(selfOf(c), Slot.Elements).map(e => () => e).toSeq :+ (() => other))
+  override def optionalOrElseGet(o: Value, supplier: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    alternatives(read(selfOf(c), Slot.Elements).map(e => () => e).toSeq :+ (() => apply(supplier, SupplierType, "get", "()Ljava/lang/Object;", Seq())))
+  override def optionalIsPresent(o: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o)(_ => topInt)
+  override def optionalIfPresent(o: Value, consumer: Value, orElse: Option[Value])(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    read(selfOf(c), Slot.Elements).foreach(e => maybe(apply(consumer, ConsumerType, "accept", "(Ljava/lang/Object;)V", Seq(e))))
+    orElse.foreach(r => maybe(apply(r, RunnableType, "run", "()V", Seq())))
+    void
+  override def optionalMap(o: Value, function: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    ownedWith(OptionalType, mapped(read(selfOf(c), Slot.Elements), function, FunctionType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;"))
+  override def optionalFlatMap(o: Value, function: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    alternatives(mapped(read(selfOf(c), Slot.Elements), function, FunctionType, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;")
+      .map(v => () => v).toSeq :+ (() => owned(OptionalType)))
+  override def optionalFilter(o: Value, predicate: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    read(selfOf(c), Slot.Elements).foreach(e => maybe(apply(predicate, PredicateType, "test", "(Ljava/lang/Object;)Z", Seq(e))))
+    selfOf(c)
+  override def optionalOr(o: Value, supplier: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    alternatives(Seq(() => selfOf(c), () => apply(supplier, SupplierType, "get", "()Ljava/lang/Object;", Seq())))
+  override def optionalStream(o: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
+    ownedWith(StreamType, read(selfOf(c), Slot.Elements))
+
+  override def sortedComparator(c: Value)(using site: Site, fixed: Fixed): Option[Value] = container(c): o =>
+    elementOrNull(selfOf(o), Slot.Comparator)
+
   override def collectionsNCopies(e: Value)(using site: Site, fixed: Fixed): Option[Value] =
     val c = owned(ListType)
     write(c, Slot.Elements, e)

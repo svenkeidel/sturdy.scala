@@ -369,6 +369,55 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   // a list with the element (n times)
   def collectionsNCopies(e: V)(using Site, Fixed): Option[V] = None
 
+  // java.util.stream and java.util.Optional: streams and optionals are collections of the models (the elements of a
+  // stream of a collection are a view of the collection's elements, the other streams and the optionals have their own
+  // elements, at the call site). The functions of the program are called on the elements (or not at all: the stream
+  // may be empty, a short-circuiting operation may stop). Collectors are objects of the models that record the
+  // factory method of Collectors and its arguments (collectorOf), which collect interprets.
+  def collectionStream(c: V)(using Site, Fixed): Option[V] = None
+  def streamOf(elements: V, array: Boolean)(using Site, Fixed): Option[V] = None
+  def streamEmpty()(using Site, Fixed): Option[V] = None
+  def streamConcat(a: V, b: V)(using Site, Fixed): Option[V] = None
+  def primitiveStream(cls: String)(using Site, Fixed): Option[V] = None
+  def streamFilter(s: V, predicate: V)(using Site, Fixed): Option[V] = None
+  def streamMap(s: V, function: V)(using Site, Fixed): Option[V] = None
+  def streamFlatMap(s: V, function: V)(using Site, Fixed): Option[V] = None
+  def streamMapToPrimitive(s: V, function: V, iface: String, name: String, descriptor: String, streamClass: String)(using Site, Fixed): Option[V] = None
+  def streamSame(s: V)(using Site, Fixed): Option[V] = None
+  def streamSorted(s: V, comparator: Option[V])(using Site, Fixed): Option[V] = None
+  def streamPeek(s: V, consumer: V)(using Site, Fixed): Option[V] = None
+  def streamForEach(s: V, consumer: V)(using Site, Fixed): Option[V] = None
+  def streamCollect(s: V, collector: V)(using Site, Fixed): Option[V] = None
+  def streamToList(s: V)(using Site, Fixed): Option[V] = None
+  def streamToArray(s: V, generator: Option[V])(using Site, Fixed): Option[V] = None
+  def streamFind(s: V)(using Site, Fixed): Option[V] = None
+  def streamMinMax(s: V, comparator: V)(using Site, Fixed): Option[V] = None
+  def streamReduce(s: V, identity: Option[V], op: V)(using Site, Fixed): Option[V] = None
+  def streamMatch(s: V, predicate: V)(using Site, Fixed): Option[V] = None
+  def streamCount(s: V)(using Site, Fixed): Option[V] = None
+  def streamIterator(s: V)(using Site, Fixed): Option[V] = None
+  def streamClose(s: V)(using Site, Fixed): Option[V] = None
+  def primitiveStreamBoxed(s: V, primitive: String)(using Site, Fixed): Option[V] = None
+  def primitiveStreamMapToObj(s: V, function: V, iface: String, descriptor: String, primitive: String)(using Site, Fixed): Option[V] = None
+  // same: the result is the stream (filter, map), otherwise a boolean or void
+  def primitiveStreamCall(s: V, function: V, iface: String, name: String, descriptor: String, primitive: String, same: Boolean)(using Site, Fixed): Option[V] = None
+  def collectorOf(kind: String, args: Seq[V])(using Site, Fixed): Option[V] = None
+  def optionalOf(e: V)(using Site, Fixed): Option[V] = None
+  def optionalEmpty()(using Site, Fixed): Option[V] = None
+  def optionalGet(o: V)(using Site, Fixed): Option[V] = None
+  def optionalOrElseThrow(o: V, supplier: V)(using Site, Fixed): Option[V] = None
+  def optionalOrElse(o: V, other: V)(using Site, Fixed): Option[V] = None
+  def optionalOrElseGet(o: V, supplier: V)(using Site, Fixed): Option[V] = None
+  def optionalIsPresent(o: V)(using Site, Fixed): Option[V] = None
+  def optionalIfPresent(o: V, consumer: V, orElse: Option[V])(using Site, Fixed): Option[V] = None
+  def optionalMap(o: V, function: V)(using Site, Fixed): Option[V] = None
+  def optionalFlatMap(o: V, function: V)(using Site, Fixed): Option[V] = None
+  def optionalFilter(o: V, predicate: V)(using Site, Fixed): Option[V] = None
+  def optionalOr(o: V, supplier: V)(using Site, Fixed): Option[V] = None
+  def optionalStream(o: V)(using Site, Fixed): Option[V] = None
+  // the comparator of a sorted map or set (TreeMap, TreeSet, PriorityQueue): the one it was created with, or null
+  def sortedComparator(c: V)(using Site, Fixed): Option[V] = None
+
   // the factories of the immutable collections and maps (List.of, Set.of, Map.of, Map.ofEntries, Map.entry, copyOf):
   // the elements are the arguments, or the elements of the array of the varargs overload
   def listOf(elements: Seq[V])(using Site, Fixed): Option[V] = None
@@ -721,6 +770,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     concrete.nonEmpty && concrete.forall(c => isLibrarySubtype(c.thisType, t))
 
   private val Coll = "Ljava/util/Collection;"
+  private val StreamD = "Ljava/util/stream/Stream;"
+  private val OptionalD = "Ljava/util/Optional;"
+  private val Pred = "Ljava/util/function/Predicate;"
+  private val Func = "Ljava/util/function/Function;"
+  private val Cons = "Ljava/util/function/Consumer;"
 
   private val AtomicRef = "java/util/concurrent/atomic/AtomicReference"
 
@@ -1048,7 +1102,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"javax/xml/xpath/XPathFactory.newInstance($Str${Str}Ljava/lang/ClassLoader;)Ljavax/xml/xpath/XPathFactory;")(a => xPathFactoryNewInstance(a(0), a(1), a(2))),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader()Lorg/xml/sax/XMLReader;")(_ => xmlReaderFactoryCreateXMLReader()),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader($Str)Lorg/xml/sax/XMLReader;")(a => xmlReaderFactoryCreateXMLReader(a(0))),
-  ) ++ guavaFactories ++ (1 to 5).map(n =>
+  ) ++ guavaFactories ++ streamFactories ++ (1 to 5).map(n =>
     op(s"java/util/EnumSet.of(${"Ljava/lang/Enum;" * n})Ljava/util/EnumSet;")(a => enumSetOf(a.take(n), None))
   ) ++ (0 to 10).flatMap(n => Seq(
     op(s"java/util/List.of(${Obj * n})Ljava/util/List;")(a => listOf(a.take(n))),
@@ -1157,6 +1211,73 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
             Option.when(input == "Ljava/io/InputStream;")(op("parse", s"($input$handler$Str)V")(a => saxParserParse(a(0), a(1), a(2), a(3))))
       yield entry)),
 
+    // streams (of references and of primitives) and optionals
+    Family(Seq(ClassType("java/util/stream/Stream")), Map(
+      op("filter", s"($Pred)$StreamD")(a => streamFilter(a(0), a(1))),
+      op("takeWhile", s"($Pred)$StreamD")(a => streamFilter(a(0), a(1))),
+      op("dropWhile", s"($Pred)$StreamD")(a => streamFilter(a(0), a(1))),
+      op("map", s"($Func)$StreamD")(a => streamMap(a(0), a(1))),
+      op("flatMap", s"($Func)$StreamD")(a => streamFlatMap(a(0), a(1))),
+      op("mapToInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/stream/IntStream;")(a =>
+        streamMapToPrimitive(a(0), a(1), "java/util/function/ToIntFunction", "applyAsInt", "(Ljava/lang/Object;)I", "java/util/stream/IntStream")),
+      op("mapToLong", "(Ljava/util/function/ToLongFunction;)Ljava/util/stream/LongStream;")(a =>
+        streamMapToPrimitive(a(0), a(1), "java/util/function/ToLongFunction", "applyAsLong", "(Ljava/lang/Object;)J", "java/util/stream/LongStream")),
+      op("mapToDouble", "(Ljava/util/function/ToDoubleFunction;)Ljava/util/stream/DoubleStream;")(a =>
+        streamMapToPrimitive(a(0), a(1), "java/util/function/ToDoubleFunction", "applyAsDouble", "(Ljava/lang/Object;)D", "java/util/stream/DoubleStream")),
+      op("distinct", s"()$StreamD")(a => streamSame(a(0))),
+      op("sorted", s"()$StreamD")(a => streamSorted(a(0), None)),
+      op("sorted", s"(Ljava/util/Comparator;)$StreamD")(a => streamSorted(a(0), Some(a(1)))),
+      op("peek", s"($Cons)$StreamD")(a => streamPeek(a(0), a(1))),
+      op("limit", s"(J)$StreamD")(a => streamSame(a(0))),
+      op("skip", s"(J)$StreamD")(a => streamSame(a(0))),
+      op("unordered", "()Ljava/util/stream/BaseStream;")(a => streamSame(a(0))),
+      op("parallel", "()Ljava/util/stream/BaseStream;")(a => streamSame(a(0))),
+      op("sequential", "()Ljava/util/stream/BaseStream;")(a => streamSame(a(0))),
+      op("forEach", s"($Cons)V")(a => streamForEach(a(0), a(1))),
+      op("forEachOrdered", s"($Cons)V")(a => streamForEach(a(0), a(1))),
+      op("collect", s"(Ljava/util/stream/Collector;)$Obj")(a => streamCollect(a(0), a(1))),
+      op("toList", "()Ljava/util/List;")(a => streamToList(a(0))),
+      op("toArray", s"()[$Obj")(a => streamToArray(a(0), None)),
+      op("toArray", s"(Ljava/util/function/IntFunction;)[$Obj")(a => streamToArray(a(0), Some(a(1)))),
+      op("findFirst", s"()$OptionalD")(a => streamFind(a(0))),
+      op("findAny", s"()$OptionalD")(a => streamFind(a(0))),
+      op("min", s"(Ljava/util/Comparator;)$OptionalD")(a => streamMinMax(a(0), a(1))),
+      op("max", s"(Ljava/util/Comparator;)$OptionalD")(a => streamMinMax(a(0), a(1))),
+      op("reduce", s"(Ljava/util/function/BinaryOperator;)$OptionalD")(a => streamReduce(a(0), None, a(1))),
+      op("reduce", s"(${Obj}Ljava/util/function/BinaryOperator;)$Obj")(a => streamReduce(a(0), Some(a(1)), a(2))),
+      op("anyMatch", s"($Pred)Z")(a => streamMatch(a(0), a(1))),
+      op("allMatch", s"($Pred)Z")(a => streamMatch(a(0), a(1))),
+      op("noneMatch", s"($Pred)Z")(a => streamMatch(a(0), a(1))),
+      op("count", "()J")(a => streamCount(a(0))),
+      op("iterator", "()Ljava/util/Iterator;")(a => streamIterator(a(0))),
+      op("close", "()V")(a => streamClose(a(0))))),
+    Family(Seq(ClassType("java/util/stream/IntStream"), ClassType("java/util/stream/LongStream"), ClassType("java/util/stream/DoubleStream")),
+      Map.from(Seq(("Int", "I"), ("Long", "J"), ("Double", "D")).flatMap((t, p) => Seq(
+        op("boxed", s"()$StreamD")(a => primitiveStreamBoxed(a(0), p)),
+        op("mapToObj", s"(Ljava/util/function/${t}Function;)$StreamD")(a => primitiveStreamMapToObj(a(0), a(1), s"java/util/function/${t}Function", s"($p)$Obj", p)),
+        op("forEach", s"(Ljava/util/function/${t}Consumer;)V")(a => primitiveStreamCall(a(0), a(1), s"java/util/function/${t}Consumer", "accept", s"($p)V", p, same = false)),
+        op("filter", s"(Ljava/util/function/${t}Predicate;)Ljava/util/stream/${t}Stream;")(a => primitiveStreamCall(a(0), a(1), s"java/util/function/${t}Predicate", "test", s"($p)Z", p, same = true)),
+        op("map", s"(Ljava/util/function/${t}UnaryOperator;)Ljava/util/stream/${t}Stream;")(a => primitiveStreamCall(a(0), a(1), s"java/util/function/${t}UnaryOperator", s"applyAs$t", s"($p)$p", p, same = true)),
+        op("anyMatch", s"(Ljava/util/function/${t}Predicate;)Z")(a => primitiveStreamCall(a(0), a(1), s"java/util/function/${t}Predicate", "test", s"($p)Z", p, same = false)),
+        op("allMatch", s"(Ljava/util/function/${t}Predicate;)Z")(a => primitiveStreamCall(a(0), a(1), s"java/util/function/${t}Predicate", "test", s"($p)Z", p, same = false)),
+        op("noneMatch", s"(Ljava/util/function/${t}Predicate;)Z")(a => primitiveStreamCall(a(0), a(1), s"java/util/function/${t}Predicate", "test", s"($p)Z", p, same = false)))
+      ))),
+    Family(Seq(ClassType("java/util/Optional")), Map(
+      op("get", s"()$Obj")(a => optionalGet(a(0))),
+      op("orElseThrow", s"()$Obj")(a => optionalGet(a(0))),
+      op("orElseThrow", s"(Ljava/util/function/Supplier;)$Obj")(a => optionalOrElseThrow(a(0), a(1))),
+      op("orElse", s"($Obj)$Obj")(a => optionalOrElse(a(0), a(1))),
+      op("orElseGet", s"(Ljava/util/function/Supplier;)$Obj")(a => optionalOrElseGet(a(0), a(1))),
+      op("isPresent", "()Z")(a => optionalIsPresent(a(0))),
+      op("isEmpty", "()Z")(a => optionalIsPresent(a(0))),
+      op("ifPresent", s"($Cons)V")(a => optionalIfPresent(a(0), a(1), None)),
+      op("ifPresentOrElse", s"(${Cons}Ljava/lang/Runnable;)V")(a => optionalIfPresent(a(0), a(1), Some(a(2)))),
+      op("map", s"($Func)$OptionalD")(a => optionalMap(a(0), a(1))),
+      op("flatMap", s"($Func)$OptionalD")(a => optionalFlatMap(a(0), a(1))),
+      op("filter", s"($Pred)$OptionalD")(a => optionalFilter(a(0), a(1))),
+      op("or", s"(Ljava/util/function/Supplier;)$OptionalD")(a => optionalOr(a(0), a(1))),
+      op("stream", s"()$StreamD")(a => optionalStream(a(0))))),
+
     // collections, maps, their iterators, enumerations and entries
     Family(Seq(ClassType("java/util/Map$Entry")), Map(
       op("getKey", s"()$Obj")(a => entryGetKey(a(0))),
@@ -1230,6 +1351,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("higherEntry", s"($Obj)Ljava/util/Map$$Entry;")(a => navigableMapHigherEntry(a(0), a(1))),
       op("lowerEntry", s"($Obj)Ljava/util/Map$$Entry;")(a => navigableMapLowerEntry(a(0), a(1))),
       op("navigableKeySet", "()Ljava/util/NavigableSet;")(a => navigableMapNavigableKeySet(a(0))),
+      op("comparator", "()Ljava/util/Comparator;")(a => sortedComparator(a(0))),
       op("descendingKeySet", "()Ljava/util/NavigableSet;")(a => navigableMapDescendingKeySet(a(0))),
       op("descendingMap", "()Ljava/util/NavigableMap;")(a => navigableMapDescendingMap(a(0))))),
     Family(Seq(ClassType("java/util/Collection")), constructorOps ++ Map(
@@ -1251,6 +1373,9 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("clear", "()V")(a => collectionClear(a(0))),
       op("clone", s"()$Obj")(a => collectionClone(a(0))),
       op("forEach", "(Ljava/util/function/Consumer;)V")(a => iterableForEach(a(0), a(1))),
+      op("stream", s"()$StreamD")(a => collectionStream(a(0))),
+      op("parallelStream", s"()$StreamD")(a => collectionStream(a(0))),
+      op("comparator", "()Ljava/util/Comparator;")(a => sortedComparator(a(0))),
       op("removeIf", "(Ljava/util/function/Predicate;)Z")(a => collectionRemoveIf(a(0), a(1))),
       op("replaceAll", "(Ljava/util/function/UnaryOperator;)V")(a => listReplaceAll(a(0), a(1))),
       op("sort", "(Ljava/util/Comparator;)V")(a => listSort(a(0), a(1))),
@@ -1309,6 +1434,45 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("elements", "()Ljava/util/Enumeration;")(a => vectorElements(a(0))),
       op("capacity", "()I")(a => vectorCapacity(a(0))))),
   )
+
+  // the factories of streams, optionals and collectors
+  private lazy val streamFactories: Seq[(String, Op)] =
+    val C = "Ljava/util/stream/Collector;"
+    val S = "Ljava/util/stream/Collectors"
+    val Fn = "Ljava/util/function/Function;"
+    val Sup = "Ljava/util/function/Supplier;"
+    val Bin = "Ljava/util/function/BinaryOperator;"
+    val CS = "Ljava/lang/CharSequence;"
+    def collector(name: String, params: String, kind: String) =
+      op(s"java/util/stream/Collectors.$name($params)$C")(a => collectorOf(kind, a))
+    Seq(
+      op(s"java/util/stream/Stream.of($Obj)$StreamD")(a => streamOf(a(0), array = false)),
+      op(s"java/util/stream/Stream.ofNullable($Obj)$StreamD")(a => streamOf(a(0), array = false)),
+      op(s"java/util/stream/Stream.of([$Obj)$StreamD")(a => streamOf(a(0), array = true)),
+      op(s"java/util/Arrays.stream([$Obj)$StreamD")(a => streamOf(a(0), array = true)),
+      op(s"java/util/stream/Stream.empty()$StreamD")(_ => streamEmpty()),
+      op(s"java/util/stream/Stream.concat($StreamD$StreamD)$StreamD")(a => streamConcat(a(0), a(1))),
+      op(s"java/util/stream/IntStream.range(II)Ljava/util/stream/IntStream;")(_ => primitiveStream("java/util/stream/IntStream")),
+      op(s"java/util/stream/IntStream.rangeClosed(II)Ljava/util/stream/IntStream;")(_ => primitiveStream("java/util/stream/IntStream")),
+      op(s"java/util/stream/LongStream.range(JJ)Ljava/util/stream/LongStream;")(_ => primitiveStream("java/util/stream/LongStream")),
+      op(s"java/util/stream/LongStream.rangeClosed(JJ)Ljava/util/stream/LongStream;")(_ => primitiveStream("java/util/stream/LongStream")),
+      op(s"java/util/Optional.of($Obj)$OptionalD")(a => optionalOf(a(0))),
+      op(s"java/util/Optional.ofNullable($Obj)$OptionalD")(a => optionalOf(a(0))),
+      op(s"java/util/Optional.empty()$OptionalD")(_ => optionalEmpty()),
+      collector("toList", "", "toList"), collector("toUnmodifiableList", "", "toList"),
+      collector("toSet", "", "toSet"), collector("toUnmodifiableSet", "", "toSet"),
+      collector("toCollection", Sup, "toCollection"),
+      collector("joining", "", "joining"), collector("joining", CS, "joining"), collector("joining", s"$CS$CS$CS", "joining"),
+      collector("toMap", s"$Fn$Fn", "toMap"), collector("toMap", s"$Fn$Fn$Bin", "toMap"), collector("toMap", s"$Fn$Fn$Bin$Sup", "toMap"),
+      collector("toUnmodifiableMap", s"$Fn$Fn", "toMap"), collector("toUnmodifiableMap", s"$Fn$Fn$Bin", "toMap"),
+      collector("toConcurrentMap", s"$Fn$Fn", "toMap"), collector("toConcurrentMap", s"$Fn$Fn$Bin", "toMap"),
+      collector("groupingBy", Fn, "groupingBy"), collector("groupingBy", s"$Fn$C", "groupingBy"),
+      collector("groupingBy", s"$Fn$Sup$C", "groupingByFactory"),
+      collector("groupingByConcurrent", Fn, "groupingBy"), collector("groupingByConcurrent", s"$Fn$C", "groupingBy"),
+      collector("partitioningBy", "Ljava/util/function/Predicate;", "partitioningBy"),
+      collector("partitioningBy", s"Ljava/util/function/Predicate;$C", "partitioningBy"),
+      collector("mapping", s"$Fn$C", "mapping"),
+      collector("counting", "", "counting"))
 
   // the factories of Guava (com.google.common.collect) that return collections and maps of java.util
   private lazy val guavaFactories: Seq[(String, Op)] =

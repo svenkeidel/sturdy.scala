@@ -58,6 +58,34 @@ class ModelPrecisionTest extends AnyFunSuite:
       val r = objects(target)
       assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)
 
+  // streams, optionals and collectors return the elements of their sources and the results of the functions
+  for target <- Seq("streamFilterMap", "streamCollectToList", "streamGroupingBy", "optionalOrElse",
+                    "programListIterator", "programSubList") do
+    test(s"$target returns items"):
+      val r = objects(target)
+      assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)
+
+  test("the result of map is the result of the function"):
+    val r = objects("streamFilterMap")
+    assert(r.exists(_.exists(_.contains("lambda$streamFilterMap"))), r)
+
+  // the elements of the varargs array (which may be null: the array is filled with null before the stores)
+  test("Stream.of returns the elements of the array"):
+    val r = result("streamOfElements", "()Ljava/lang/Object;")
+    assert(r.contains("JDKModelTargets$Item@") && !r.contains("?"), r)
+
+  test("Boolean.TRUE is a box"):
+    val r = objects("booleanTrue")
+    assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("Boolean@"))), r)
+
+  test("the methods of BigDecimal return BigDecimals"):
+    val r = result("bigDecimalSum", "()Ljava/lang/Object;")
+    assert(r.contains("java.math.BigDecimal@") && !r.contains("?"), r)
+
+  test("comparator of a TreeMap returns its comparator"):
+    val r = result("treeMapComparator", "()Ljava/lang/Object;")
+    assert(r.contains("treeMapComparator") && r.contains("Lambda") && !r.contains("?"), r)
+
   test("getProperty of a known key returns the value of the key"):
     val r = result("keyedProperty")
     assert(r.contains("valueA") && !r.contains("valueB"), r)

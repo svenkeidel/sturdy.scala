@@ -879,6 +879,168 @@ public class JDKModelTargets {
         return list.get(0);
     }
 
+    // streams, optionals and collectors (analyses.AbstractJDKModels, streams)
+    public static Object streamFilterMap() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        return list.stream().filter(i -> i != null).map(i -> new Item(2)).findFirst().get();
+    }
+
+    public static Object streamCollectToList() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        List<Item> copy = list.stream().sorted().collect(java.util.stream.Collectors.toList());
+        return copy.get(0);
+    }
+
+    public static Object streamGroupingBy() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        Map<String, List<Item>> groups = list.stream().collect(java.util.stream.Collectors.groupingBy(i -> "k"));
+        return groups.get("k").get(0);
+    }
+
+    public static Object streamOfElements() {
+        return java.util.stream.Stream.of(new Item(1), new Item(2)).collect(java.util.stream.Collectors.toSet()).iterator().next();
+    }
+
+    public static Object optionalOrElse() {
+        return Optional.of(new Item(1)).orElse(new Item(2));
+    }
+
+    public static Object booleanTrue() {
+        return Boolean.TRUE;
+    }
+
+    public static Object bigDecimalSum() {
+        return java.math.BigDecimal.ZERO.add(java.math.BigDecimal.ONE);
+    }
+
+    public static Object treeMapComparator() {
+        Comparator<Item> c = (a, b) -> 0;
+        TreeMap<Item, Item> map = new TreeMap<>(c);
+        return map.comparator();
+    }
+
+    // the remaining operations of the models of streams, optionals and collectors (ModelCoverageTest)
+    private static List<Item> items() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        return list;
+    }
+
+    public static Object streamIntermediate() {
+        return items().parallelStream().takeWhile(i -> true).dropWhile(i -> false).distinct()
+            .sorted((a, b) -> 0).peek(i -> {}).limit(5).skip(0).unordered().parallel().sequential()
+            .flatMap(i -> java.util.stream.Stream.of(i)).findAny().orElse(null);
+    }
+
+    public static Object streamTerminal() {
+        java.util.stream.Stream<Item> s = items().stream();
+        s.forEach(i -> {});
+        items().stream().forEachOrdered(i -> {});
+        Object[] a = items().stream().toArray();
+        Item[] b = items().stream().toArray(Item[]::new);
+        Object c = items().stream().min((x, y) -> 0).get();
+        Object d = items().stream().max((x, y) -> 0).get();
+        Object e = items().stream().reduce((x, y) -> x).get();
+        Object f = items().stream().reduce(new Item(4), (x, y) -> x);
+        boolean g = items().stream().anyMatch(i -> true) && items().stream().allMatch(i -> true) && items().stream().noneMatch(i -> false);
+        long h = items().stream().count();
+        Object i0 = items().stream().iterator().next();
+        java.util.stream.Stream<Item> t = items().stream();
+        t.close();
+        List<Item> l = items().stream().toList();
+        return List.of(a, b, c, d, e, f, g, h, i0, l);
+    }
+
+    public static Object streamFactories() {
+        Object a = java.util.stream.Stream.of(new Item(1)).findFirst().get();
+        Object b = java.util.stream.Stream.ofNullable(new Item(2)).count();
+        Object c = Arrays.stream(new Item[] { new Item(3) }).findFirst().get();
+        Object d = java.util.stream.Stream.concat(java.util.stream.Stream.empty(), java.util.stream.Stream.of(new Item(4))).count();
+        return List.of(a, b, c, d);
+    }
+
+    public static Object primitiveStreams() {
+        long a = java.util.stream.IntStream.range(0, 2).boxed().count();
+        long b = java.util.stream.IntStream.rangeClosed(0, 2).mapToObj(i -> new Item(i)).count();
+        long c = java.util.stream.LongStream.range(0, 2).filter(i -> true).map(i -> i).count();
+        long d = java.util.stream.LongStream.rangeClosed(0, 2).boxed().count();
+        java.util.stream.IntStream.range(0, 2).forEach(i -> {});
+        boolean e = java.util.stream.IntStream.range(0, 2).anyMatch(i -> true) && java.util.stream.IntStream.range(0, 2).allMatch(i -> true)
+            && java.util.stream.IntStream.range(0, 2).noneMatch(i -> false);
+        long f = items().stream().mapToInt(i -> 1).count() + items().stream().mapToLong(i -> 1).count();
+        double g = items().stream().mapToDouble(i -> 1.0).mapToObj(x -> new Item(5)).count();
+        long h = java.util.stream.LongStream.range(0, 2).mapToObj(x -> new Item(6)).count();
+        items().stream().mapToLong(i -> 1).forEach(x -> {});
+        items().stream().mapToDouble(i -> 1.0).forEach(x -> {});
+        boolean i = items().stream().mapToLong(i0 -> 1).anyMatch(x -> true) && items().stream().mapToLong(i0 -> 1).allMatch(x -> true)
+            && items().stream().mapToLong(i0 -> 1).noneMatch(x -> false)
+            && items().stream().mapToDouble(i0 -> 1).anyMatch(x -> true) && items().stream().mapToDouble(i0 -> 1).allMatch(x -> true)
+            && items().stream().mapToDouble(i0 -> 1).noneMatch(x -> false);
+        long j = items().stream().mapToInt(i0 -> 1).filter(x -> true).map(x -> x).count()
+            + items().stream().mapToDouble(i0 -> 1).filter(x -> true).map(x -> x).boxed().count();
+        return List.of(a, b, c, d, e, f, g, h, i, j);
+    }
+
+    public static Object collectors() {
+        java.util.function.Function<Item, Item> id = x -> x;
+        java.util.function.BinaryOperator<Item> first = (x, y) -> x;
+        return List.of(
+            items().stream().collect(java.util.stream.Collectors.toUnmodifiableList()),
+            items().stream().collect(java.util.stream.Collectors.toUnmodifiableSet()),
+            items().stream().collect(java.util.stream.Collectors.toCollection(ArrayList::new)),
+            items().stream().map(x -> "a").collect(java.util.stream.Collectors.joining()),
+            items().stream().map(x -> "a").collect(java.util.stream.Collectors.joining(",")),
+            items().stream().map(x -> "a").collect(java.util.stream.Collectors.joining(",", "[", "]")),
+            items().stream().collect(java.util.stream.Collectors.toMap(id, id)),
+            items().stream().collect(java.util.stream.Collectors.toMap(id, id, first)),
+            items().stream().collect(java.util.stream.Collectors.toMap(id, id, first, HashMap::new)),
+            items().stream().collect(java.util.stream.Collectors.toUnmodifiableMap(id, id)),
+            items().stream().collect(java.util.stream.Collectors.toUnmodifiableMap(id, id, first)),
+            items().stream().collect(java.util.stream.Collectors.toConcurrentMap(id, id)),
+            items().stream().collect(java.util.stream.Collectors.toConcurrentMap(id, id, first)),
+            items().stream().collect(java.util.stream.Collectors.groupingBy(id, java.util.stream.Collectors.toSet())),
+            items().stream().collect(java.util.stream.Collectors.groupingBy(id, TreeMap::new, java.util.stream.Collectors.toSet())),
+            items().stream().collect(java.util.stream.Collectors.groupingByConcurrent(id)),
+            items().stream().collect(java.util.stream.Collectors.groupingByConcurrent(id, java.util.stream.Collectors.toSet())),
+            items().stream().collect(java.util.stream.Collectors.partitioningBy(x -> true)),
+            items().stream().collect(java.util.stream.Collectors.partitioningBy(x -> true, java.util.stream.Collectors.toSet())),
+            items().stream().collect(java.util.stream.Collectors.mapping(id, java.util.stream.Collectors.toList())),
+            items().stream().collect(java.util.stream.Collectors.counting()));
+    }
+
+    public static Object optionals() {
+        Optional<Item> o = Optional.ofNullable(new Item(1));
+        Optional<Item> e = Optional.empty();
+        o.ifPresent(x -> {});
+        o.ifPresentOrElse(x -> {}, () -> {});
+        return List.of(o.filter(x -> true), o.flatMap(x -> Optional.of(x)), o.map(x -> x), o.isEmpty(), o.isPresent(),
+            e.or(() -> Optional.of(new Item(2))), e.orElseGet(() -> new Item(3)), o.orElseThrow(),
+            o.orElseThrow(IllegalStateException::new), o.stream().count());
+    }
+
+    public static Object sortedComparators() {
+        Comparator<Item> c = (a, b) -> 0;
+        return List.of(new TreeSet<Item>(c).comparator(), new PriorityQueue<Item>(c).comparator(),
+            java.util.Collections.min(items(), c));
+    }
+
+    // a list of the program that extends AbstractList: the iterator of AbstractList calls its get method
+    static final class ItemList extends AbstractList<Item> {
+        public Item get(int i) { return new Item(3); }
+        public int size() { return 1; }
+    }
+
+    public static Object programListIterator() {
+        return new ItemList().iterator().next();
+    }
+
+    public static Object programSubList() {
+        return new ItemList().subList(0, 1).get(0);
+    }
+
     // Objects.equals only calls equals of its argument: it does not change the contents of a collection
     public static Object objectsEqualsKeepsContents() {
         List<Item> list = new ArrayList<>();

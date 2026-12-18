@@ -1110,7 +1110,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       val sites = oid.addrs.collect { case Addr.Object(s) => s }
       val owned = sites.nonEmpty && sites.forall { case Site.LibraryView(abstractions.ViewKind.Owned, _) => true; case _ => false }
       val view = sites.exists { case Site.LibraryView(_, _) => true; case _ => false }
-      if view && !owned then None
+      // the sublists that the template methods of AbstractList allocate for lists of the program are analyzed by their
+      // bytecode (isTemplateMethod), they are not collections of the models
+      if templateHelperClasses.contains(cls.thisType.fqn) then None
+      else if view && !owned then None
       else
         val kind = containerKinds.getOrElseUpdate(cls.thisType,
           if !project.isLibraryType(cls.thisType) then programContainerKind(cls) else libraryContainerKind(cls.thisType))
@@ -1368,10 +1371,45 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       "javax/xml/parsers/DocumentBuilder", "javax/xml/parsers/SAXParser")
 
     private def isTemplateMethod(mth: Method, args: Seq[Value]): Boolean =
-      !mth.isStatic && !mth.isNative && mth.body.isDefined && templateClasses.contains(mth.classFile.thisType.fqn) && (args.head match
-        case Value.ReferenceValue(r) => !r.unknown && r.arrays.isEmpty && r.objects.nonEmpty &&
-          r.objects.forall(o => !project.isLibraryType(o.cls.thisType) && !isLibraryView(o))
+      !mth.isNative && mth.body.isDefined && {
+        val cls = mth.classFile.thisType.fqn
+        if mth.isStatic then
+          // the private helpers of the template classes (e.g., AbstractCollection.finishToArray, called by toArray with
+          // an iterator of the receiver), which only the template methods call
+          mth.isPrivate && templateClasses.contains(cls)
+        else if templateClasses.contains(cls) then programBacked(args.head)
+        // the helper classes of AbstractList (its iterators and sublists), which the template methods allocate for
+        // lists of the program: their constructors get the list (or a sublist of it), their methods are analyzed on the
+        // helpers that a template method allocated
+        else if templateHelperClasses.contains(cls) then
+          if mth.isConstructor then args.lift(1).exists(programBacked) && programBackedHelpers(args.head)
+          else programBackedHelpers(args.head)
+        else false
+      }
+
+    // the helper classes of AbstractList that its template methods allocate (iterator, listIterator, subList)
+    private lazy val templateHelperClasses: Set[String] = Set(
+      "java/util/AbstractList$Itr", "java/util/AbstractList$ListItr", "java/util/AbstractList$SubList",
+      "java/util/AbstractList$RandomAccessSubList", "java/util/AbstractList$SubList$1")
+
+    // a helper object that a template method (or a method of a helper) allocated: it serves a list of the program, as
+    // the template methods are only analyzed for receivers of the program
+    private def isProgramHelper(o: AbstractObject): Boolean =
+      templateHelperClasses.contains(o.cls.thisType.fqn) && (objectSite(o) match
+        case Some(Site.Instruction(m, _)) if m != null =>
+          val c = m.classFile.thisType.fqn
+          templateClasses.contains(c) || templateHelperClasses.contains(c)
         case _ => false)
+
+    // objects of classes defined outside the JDK (not views), or helpers that serve them
+    private def programBacked(v: Value): Boolean = v match
+      case Value.ReferenceValue(r) => !r.unknown && r.arrays.isEmpty && r.objects.nonEmpty &&
+        r.objects.forall(o => (!project.isLibraryType(o.cls.thisType) && !isLibraryView(o)) || isProgramHelper(o))
+      case _ => false
+
+    private def programBackedHelpers(v: Value): Boolean = v match
+      case Value.ReferenceValue(r) => !r.unknown && r.arrays.isEmpty && r.objects.nonEmpty && r.objects.forall(isProgramHelper)
+      case _ => false
 
     private def applySummary(mth: Method, args: Seq[Value], summary: LibrarySummaries.Summary)(using site: Site)(using Fixed): Value =
       val offset = if mth.isStatic then 0 else 1
@@ -1473,11 +1511,27 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // method that is declared to return a String returns a string or null, whichever method of the receiver is called:
     // a computed string that may be any string (it describes every string, see Site.ComputedString). nonNull: the
     // method never returns null (LibraryResults). The values of the other types are unknown.
-    def libraryResultOf(returnType: Type, nonNull: Boolean = false): Value = returnType match
-      case ClassType.String =>
-        val s = computedString(StringPattern.Top)
-        if nonNull then s else Value.ReferenceValue(s.asRef.copy(maybeNull = true))
-      case _ => topOf(returnType)
+    // The wrapper classes and BigInteger and BigDecimal: a box of an unknown value (allocated at the call site, see
+    // AbstractReflectionModel.box), or an object of the class with unknown fields (or null, unless nonNull).
+    def libraryResultOf(returnType: Type, nonNull: Boolean = false)(using site: Site): Value =
+      def orNull(v: Value): Value = if nonNull then v else Value.ReferenceValue(v.asRef.copy(maybeNull = true))
+      returnType match
+        case ClassType.String => orNull(computedString(StringPattern.Top))
+        case ct: ClassType if ReflectionLookup.unwrappedTypes.contains(ct) =>
+          val bt = ReflectionLookup.unwrappedTypes(ct)
+          orNull(reflection.box(bt, topOf(bt)))
+        case ct: ClassType if valueClasses.contains(ct.fqn) => orNull(valueObject(ct, Site.LibraryView(abstractions.ViewKind.Returned, site)))
+        case _ => topOf(returnType)
+
+    // the immutable number classes of java.math, whose methods return new objects of the class
+    private lazy val valueClasses = Set("java/math/BigInteger", "java/math/BigDecimal")
+    def isValueClass(ct: ClassType): Boolean = valueClasses.contains(ct.fqn)
+
+    // an object of the class at the site, with unknown fields
+    private def valueObject(ct: ClassType, site: Site): Value =
+      val obj = createObject(ct)(using site)
+      obj.asRef.objects.foreach(_.fields.foreach((ident, addr) => store.write(addr, topOf(ident.fieldType))))
+      obj
 
     // the result of a library method that the analysis does not know: an unknown value of the return type, or one of
     // the exceptions that the method declares (e.g., IOException). The method may throw any subclass of a declared
@@ -1642,6 +1696,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         // the class objects of the primitive types (int.class is compiled to Integer.TYPE)
         case (ct, "TYPE") if ReflectionLookup.unwrappedTypes.contains(ct) => classObject(ReflectionLookup.unwrappedTypes(ct))
         case (ClassType.Void, "TYPE") => classObject(VoidType)
+        // the cached boxes of Boolean, and the constants of BigInteger and BigDecimal (ZERO, ONE, TEN, ...)
+        case (ClassType.Boolean, "TRUE") => reflection.box(BooleanType, Value.Int32(int32(1)))
+        case (ClassType.Boolean, "FALSE") => reflection.box(BooleanType, Value.Int32(int32(0)))
+        case (ct, name) if field.isFinal && isValueClass(ct) && field.fieldType == ct =>
+          valueObject(ct, Site.LibraryView(abstractions.ViewKind.Returned, Site.FieldInitialization(Site.ClassObject(ct), FieldIdent(ct, name, ct))))
         // the objects that the static initializer stores in a final field (e.g., Collections.EMPTY_LIST), at a view
         // site of the field (their fields are unknown)
         case (ct, name) if field.isFinal => field.fieldType match
