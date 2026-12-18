@@ -1,6 +1,6 @@
 package sturdy.language.bytecode.analyses
 
-import org.opalj.br.{ClassType, MethodDescriptor}
+import org.opalj.br.{BooleanType, ClassType, MethodDescriptor}
 
 // The library methods of the JDK that are declared to return a String and never return null (from the source code of
 // the JDK 21 class library). A library method without a model that is declared to return a String returns a string or
@@ -94,6 +94,16 @@ object LibraryResults:
     "java/util/Collections" -> Set("frequency", "disjoint"),
     "java/util/TreeMap" -> Set("comparator"),
     "java/util/TreeSet" -> Set("comparator"))
+
+  // the methods that the analysis assumes to only read their arguments when it calls them on an unknown receiver or a
+  // view without a model, whichever class implements them: equals, Comparable.compareTo, Map.get and Map.containsKey.
+  // An implementation of the program is analyzed as usual when the receiver is one of its objects; an unknown
+  // implementation is assumed not to store its arguments in collections or fields (an unsound assumption that keeps
+  // the contents of collections compared with or looked up in unknown objects).
+  def readsArguments(cls: ClassType, name: String, descriptor: MethodDescriptor): Boolean =
+    (name == "equals" && descriptor == MethodDescriptor(ClassType.Object, BooleanType)) ||
+      (cls.fqn == "java/lang/Comparable" && name == "compareTo") ||
+      (cls.fqn == "java/util/Map" && (name == "get" || name == "containsKey") && descriptor.parametersCount == 1)
 
   def keepsArguments(cls: ClassType, name: String): Boolean =
     keepsArgumentClasses.contains(cls.fqn) || keepsArgumentMethods.get(cls.fqn).exists(_.contains(name))

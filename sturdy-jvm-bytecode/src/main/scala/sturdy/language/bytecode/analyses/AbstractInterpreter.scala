@@ -146,25 +146,63 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     if currentInterners.project ne project then currentInterners = Interners(project)
   }
 
+  // STURDY_UNKNOWN_ORIGINS (diagnostics): unknown references carry the origins of their unknown part, labels that
+  // say where an unknown value entered the analysis (the result of a library method without a model, a field of an
+  // unknown object, the contents of a collection that became unknown, ...; by default the code location that created
+  // it). Joins unite the origins. An origin may derive from others (originParents: e.g., the result of a call on an
+  // unknown receiver derives from the origins of the receiver); the origins without parents are the root causes. The
+  // labels are finitely many (code locations, methods, fields, causes), so the domain stays finite. Without the
+  // variable, references have no origins.
+  val trackOrigins: Boolean = sys.env.contains("STURDY_UNKNOWN_ORIGINS")
+  private val originContext = ThreadLocal[String]()
+  val originParents: java.util.concurrent.ConcurrentHashMap[String, java.util.Set[String]] = java.util.concurrent.ConcurrentHashMap()
+  // per call on an unknown receiver (the static method), the origins of the receiver and the call sites
+  val receiverOrigins: java.util.concurrent.ConcurrentHashMap[String, java.util.concurrent.ConcurrentHashMap[String, java.util.Set[String]]] =
+    java.util.concurrent.ConcurrentHashMap()
+  def deriveOrigin(label: String, parents: Iterable[String]): Unit =
+    if trackOrigins then
+      val s = originParents.computeIfAbsent(label, _ => java.util.concurrent.ConcurrentHashMap.newKeySet())
+      parents.foreach(p => if p != label then s.add(p))
+  // the unknown references created by the body have the origin (unless they get one otherwise)
+  def withOrigin[A](label: => String, parents: => Iterable[String] = Nil)(body: => A): A =
+    if !trackOrigins then body
+    else
+      val l = label
+      deriveOrigin(l, parents)
+      val saved = originContext.get
+      originContext.set(l)
+      try body finally originContext.set(saved)
+  private val originSkipped = Set("topRef", "topOf", "copy", "apply", "unknownObject", "unknownValue", "unknownDocument",
+    "libraryResultOf", "defaultOrigin", "originOf", "lambda$defaultOrigin$1")
+  private def defaultOrigin(): String = originContext.get match
+    case null =>
+      val frames = StackWalker.getInstance().walk(fs => fs.limit(24).filter(f => !originSkipped(f.getMethodName) &&
+        !f.getClassName.startsWith("sturdy.language.bytecode.analyses.AbstractInterpreter$AbstractReference") &&
+        !f.getClassName.startsWith("scala.")).limit(2).toList)
+      import scala.jdk.CollectionConverters.*
+      frames.asScala.map(f => s"${f.getFileName}:${f.getLineNumber} ${f.getMethodName}").mkString("code ", " < ", "")
+    case l => l
+
   // the abstract objects and arrays that a reference may point to, as bitsets of their ids (see Interners)
   final class AbstractReference private (val objects: IdSet[AbstractObject], val arrays: IdSet[AbstractArray],
-                                         val maybeNull: Boolean, val unknown: Boolean):
+                                         val maybeNull: Boolean, val unknown: Boolean, val origins: Set[String]):
     private var cachedHash = 0
     private var hashed = false
     override def hashCode: Int =
       if !hashed then
-        cachedHash = MurmurHash3.finalizeHash(MurmurHash3.mix(MurmurHash3.mix(MurmurHash3.mix(
-          MurmurHash3.mix(0x52454652, objects.hashCode), arrays.hashCode), maybeNull.hashCode), unknown.hashCode), 4)
+        val h = MurmurHash3.mix(MurmurHash3.mix(MurmurHash3.mix(
+          MurmurHash3.mix(0x52454652, objects.hashCode), arrays.hashCode), maybeNull.hashCode), unknown.hashCode)
+        cachedHash = MurmurHash3.finalizeHash(if origins.isEmpty then h else MurmurHash3.mix(h, origins.hashCode), 4)
         hashed = true
       cachedHash
     override def equals(o: Any): Boolean = o match
       case that: AbstractReference =>
         (this eq that) || (maybeNull == that.maybeNull && unknown == that.unknown &&
-          objects == that.objects && arrays == that.arrays)
+          objects == that.objects && arrays == that.arrays && origins == that.origins)
       case _ => false
     def copy(objects: IterableOnce[AbstractObject] = this.objects, arrays: IterableOnce[AbstractArray] = this.arrays,
-             maybeNull: Boolean = this.maybeNull, unknown: Boolean = this.unknown): AbstractReference =
-      AbstractReference(objects, arrays, maybeNull, unknown)
+             maybeNull: Boolean = this.maybeNull, unknown: Boolean = this.unknown, origins: Set[String] = this.origins): AbstractReference =
+      AbstractReference(objects, arrays, maybeNull, unknown, origins)
     def isDefinitelyNull: Boolean = maybeNull && objects.isEmpty && arrays.isEmpty && !unknown
     def isDefinitelyNonNull: Boolean = !maybeNull && !unknown
     def mayBeNull: Boolean = maybeNull || unknown
@@ -175,9 +213,11 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       parts.mkString("{", ", ", "}")
 
   object AbstractReference:
-    def apply(objects: IterableOnce[AbstractObject], arrays: IterableOnce[AbstractArray], maybeNull: Boolean, unknown: Boolean): AbstractReference =
+    def apply(objects: IterableOnce[AbstractObject], arrays: IterableOnce[AbstractArray], maybeNull: Boolean, unknown: Boolean,
+              origins: Set[String] = Set.empty): AbstractReference =
       val is = interners
-      new AbstractReference(IdSet.from(is.objects, objects), IdSet.from(is.arrays, arrays), maybeNull, unknown)
+      val os = if !unknown || !trackOrigins then Set.empty[String] else if origins.nonEmpty then origins else Set(defaultOrigin())
+      new AbstractReference(IdSet.from(is.objects, objects), IdSet.from(is.arrays, arrays), maybeNull, unknown, os)
 
   override type RefValue = AbstractReference
 
@@ -222,7 +262,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     override def apply(v1: RefValue, v2: RefValue): MaybeChanged[RefValue] =
       // a reference that is identical to or subsumed by the first one does not change it
       if ((v1 eq v2) || ((!v2.maybeNull || v1.maybeNull) && (!v2.unknown || v1.unknown) &&
-          v2.objects.subsetOf(v1.objects) && v2.arrays.subsetOf(v1.arrays))) then
+          v2.objects.subsetOf(v1.objects) && v2.arrays.subsetOf(v1.arrays) && v2.origins.subsetOf(v1.origins))) then
         return MaybeChanged.Unchanged(v1)
       // the computed strings of v1 are normalized already: only new computed strings of v2 need a normalization
       val objects = v1.objects ++ v2.objects
@@ -238,7 +278,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         if newComputed then mergeComputedStrings(objects) else objects,
         arrays,
         v1.maybeNull || v2.maybeNull,
-        v1.unknown || v2.unknown)
+        v1.unknown || v2.unknown,
+        v1.origins ++ v2.origins)
       MaybeChanged(joined, v1)
 
   // the unknown value of an element of the array. An element cell that may be unbound is read as the join of its value
@@ -299,7 +340,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   // the effects of a library method without a model, see AbstractInterpreter.Instance.unmodeledLibraryMethod).
   // trimmed: whether the object of the class has no heap cell for the field (Opts.trimLibraryFields): its reads are
   // unknown and its writes are ignored
-  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (Site, StaticMth, Seq[Value]) => Value,
+  class AbstractObjectOps(libraryMethod: StaticMth => Option[Method], unknownCall: (Site, StaticMth, RefValue, Seq[Value]) => Value,
                           trimmed: (ClassFile, FieldIdent) => Boolean = (_, _) => false,
                           containerKind: (AddrSet, ClassFile) => Option[ContainerKind] = (_, _) => None)(using alloc: Allocator[Addr, Site], store: Store[Addr, Value, WithJoin], project: Project[URL], failure: Failure, eff: EffectStack, throwClass: ThrowClass, jv: WithJoin[Value], ju: WithJoin[Unit])
     extends ObjectOps[FieldName, Addr, Value, ClassFile, RefValue, Site, Method, StaticMth, I32, InvokeContext, FieldAccessContext, WithJoin]:
@@ -327,7 +368,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           case None if trimmed(o.cls, field) || !o.isInstanceOf[PlainObject] => topOf(field.fieldType)
           case None => throwClass(site)(ClassTypeValues.IncompatibleClassChangeError)
       onTargets(reads ++
-        Option.when(ref.unknown)(() => topOf(field.fieldType)) ++
+        Option.when(ref.unknown)(() => withOrigin(s"field ${field.declaringClass.toJava}.${field.name} of an unknown object", ref.origins)(topOf(field.fieldType))) ++
         Option.when(ref.arrays.nonEmpty)(() => throwClass(site)(ClassTypeValues.LinkageError)) ++
         Option.when(ref.mayBeNull)(() => npe(site)))(topOf(field.fieldType))
 
@@ -370,7 +411,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         // methods of unknown objects are not analyzed, unless they are summarized library methods
         Option.when(ref.unknown)(() => libraryMethod(staticMethod) match
           case Some(mth) => invoke(topRef.copy(maybeNull = false), mth, args)
-          case None => unknownCall(site, staticMethod, args)) ++
+          case None => unknownCall(site, staticMethod, ref, args)) ++
         Option.when(ref.mayBeNull)(() => npe(site)))(topOf(staticMethod.descriptor.returnType))
 
     override def makeNull(): RefValue = nullRef
@@ -1305,8 +1346,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         unmodeledLibraryCall(site, mth)
         models.writeArrayArguments(mth, args)
         val nonNull = LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)
-        models.withLibraryFields(mth, args, unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
-          nonNull = nonNull, result = allocatedResult(mth, args, nonNull)))
+        models.withLibraryFields(mth, args, withOrigin(s"result of unmodeled library method ${MethodModels.key(mth)}")(
+          unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
+          nonNull = nonNull, result = allocatedResult(mth, args, nonNull))))
 
     // template methods: the methods of abstract library classes and the default methods of library interfaces that
     // the program extends or implements, which call the abstract methods of the receiver (e.g., AbstractCollection.
@@ -1367,7 +1409,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
                 Value.ReferenceValue(obj), operands.map(operand))(invokeWrapper)
             if optional then joinAll(Seq(() => (), () => call()))(using joinUnit) else call()
       val result = summary.result.map(hostValue(_, mth.returnType))
-        .getOrElse(libraryResultOf(mth.returnType, LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)))
+        .getOrElse(withOrigin(s"result of summarized library method ${MethodModels.key(mth)}")(
+          libraryResultOf(mth.returnType, LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor))))
       joinAll(
         Option.when(summary.returns)(() => result).toSeq ++
           summary.throws.map(exc => () => throwClass(site)(exc)) ++
@@ -1403,19 +1446,27 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // the summarized library method that a call of the static method on an unknown object resolves to
     // a method of an unknown object may add anything to the collections that it gets, and write the fields that
     // library classes declare in the objects of the program and the arrays that it gets (as in libraryCallEffects)
-    private def unknownLibraryCall(site: Site, staticMethod: StaticMth, args: Seq[Value]): Value =
+    // (except for the methods that the analysis assumes to only read their arguments, LibraryResults.readsArguments)
+    private def unknownLibraryCall(site: Site, staticMethod: StaticMth, receiver: RefValue, args: Seq[Value]): Value =
       unknownReceiverCall(site, staticMethod)
-      args.foreach(models.makeUnknown(_, s"unknown receiver ${staticMethod.declaringClass.toJava}.${staticMethod.name}${staticMethod.descriptor.toJVMDescriptor}"))
-      models.writeLibraryFields(args)
       val declaringClass = staticMethod.declaringClass.fqn
-      models.writeArrayArguments(declaringClass, staticMethod.name, args)
+      val call = s"unknown receiver ${staticMethod.declaringClass.toJava}.${staticMethod.name}${staticMethod.descriptor.toJVMDescriptor}"
+      if trackOrigins then
+        deriveOrigin(call, receiver.origins)
+        val byOrigin = receiverOrigins.computeIfAbsent(call, _ => java.util.concurrent.ConcurrentHashMap())
+        val origins = if receiver.origins.isEmpty then Set("(none)") else receiver.origins
+        origins.foreach(o => byOrigin.computeIfAbsent(o, _ => java.util.concurrent.ConcurrentHashMap.newKeySet()).add(site.toString))
+      if !LibraryResults.readsArguments(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor) then
+        args.foreach(models.makeUnknown(_, call))
+        models.writeLibraryFields(args)
+        models.writeArrayArguments(declaringClass, staticMethod.name, args)
       // the method may throw the exceptions that its declaration declares
       val declared = project.classFile(staticMethod.declaringClass).flatMap(declaredMethod(_, staticMethod)).toSeq.flatMap(declaredExceptions) ++
         accessExceptions(staticMethod.declaringClass, staticMethod.name)
       // the method of the receiver may be one of the program, unless the class is final
       val nonNull = project.classFile(staticMethod.declaringClass).exists(_.isFinal) &&
         LibraryResults.neverNull(staticMethod.declaringClass, staticMethod.name, staticMethod.descriptor)
-      unknownResult(staticMethod.descriptor.returnType, declared, nonNull = nonNull)(using site)
+      withOrigin(s"result of $call", Seq(call))(unknownResult(staticMethod.descriptor.returnType, declared, nonNull = nonNull)(using site))
 
     // the value of the return type that a library method without a model returns. Since String is a final class, a
     // method that is declared to return a String returns a string or null, whichever method of the receiver is called:

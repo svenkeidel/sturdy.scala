@@ -87,7 +87,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
 
   private val nullValue: Value = Value.ReferenceValue(nullRef)
 
-  private val unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
+  private def unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
 
   private def join(v1: Value, v2: Value): Value = joinAll(Seq(() => v1, () => v2))
 

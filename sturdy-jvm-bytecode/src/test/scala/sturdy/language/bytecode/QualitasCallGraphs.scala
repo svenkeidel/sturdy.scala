@@ -35,7 +35,11 @@ import scala.jdk.CollectionConverters.*
 // statistics <project>.rounds.tsv (per round) and <project>.progress.tsv (every 10 s), see
 // callgraph.CallGraphAnalysis.RoundStats, and the diagnostics <project>.visited.tsv, <project>.receivers.tsv, <project>.entries.tsv, <project>.unmodeled.tsv (the
 // library methods without a model or summary that return unknown objects, with their call sites) and <project>.unknown.tsv
-// (the causes that made the contents of collections and maps unknown).
+// (the causes that made the contents of collections and maps unknown). With STURDY_UNKNOWN_ORIGINS (see
+// AbstractInterpreter.trackOrigins): <project>.receiver-origins.tsv (per call on an unknown receiver, the origins of
+// the receiver and the number of call sites), <project>.origin-roots.tsv (the root origins that the receivers of the
+// calls on unknown receivers derive from, with the number of call sites) and <project>.origin-graph.tsv (the origins
+// and the origins they derive from).
 // Environment: CG_TIMEOUT (seconds per project, default 600), CG_APP_ONLY, JDK8_HOME, JDK25_HOME, STURDY_REDUNDANCY
 // (=1: <project>.redundancy.tsv, the computations of the fixpoint that repeat an earlier one with the same inputs).
 object QualitasCallGraphs:
@@ -218,6 +222,47 @@ object QualitasCallGraphs:
     try JcgCallGraph.writeCsv(jcg, w) finally w.close()
     jcg.size
 
+  // the origins of the receivers of the calls on unknown receivers and their root causes (AbstractInterpreter.trackOrigins)
+  private def writeOrigins(out: File, p: String): Unit =
+    import scala.jdk.CollectionConverters.*
+    val parents: Map[String, Set[String]] = AbstractInterpreter.originParents.asScala.view.mapValues(_.asScala.toSet).toMap
+    val rootCache = mutable.HashMap[String, Set[String]]()
+    def roots(o: String): Set[String] = rootCache.getOrElseUpdate(o, {
+      val seen = mutable.HashSet[String]()
+      val found = mutable.HashSet[String]()
+      val todo = mutable.Stack(o)
+      while todo.nonEmpty do
+        val x = todo.pop()
+        if seen.add(x) then
+          val ps = parents.getOrElse(x, Set())
+          if ps.isEmpty then found += x else ps.foreach(todo.push)
+      if found.isEmpty then Set(o) else found.toSet
+    })
+    // call -> origin -> sites
+    val calls = AbstractInterpreter.receiverOrigins.asScala.toSeq.map((c, m) => c -> m.asScala.toSeq.map((o, s) => o -> s.asScala.toSet))
+    val rw = PrintWriter(File(out, s"$p.receiver-origins.tsv"))
+    try
+      rw.println("sites\tcall\torigin")
+      for (c, os) <- calls; (o, sites) <- os.sortBy(-_._2.size) do rw.println(s"${sites.size}\t$c\t$o")
+    finally rw.close()
+    // root -> (call sites, calls)
+    val byRoot = mutable.HashMap[String, (mutable.HashSet[String], mutable.HashSet[String])]()
+    for (c, os) <- calls; (o, sites) <- os; r <- roots(o) do
+      val (ss, cs) = byRoot.getOrElseUpdate(r, (mutable.HashSet(), mutable.HashSet()))
+      ss ++= sites.map(s => s"$c@$s")
+      cs += c
+    val ow = PrintWriter(File(out, s"$p.origin-roots.tsv"))
+    try
+      ow.println("call_sites\tcalls\troot\texample_calls")
+      for (r, (ss, cs)) <- byRoot.toSeq.sortBy(-_._2._1.size) do
+        ow.println(s"${ss.size}\t${cs.size}\t$r\t${cs.toSeq.sorted.take(5).mkString("; ")}")
+    finally ow.close()
+    val gw = PrintWriter(File(out, s"$p.origin-graph.tsv"))
+    try
+      gw.println("origin\tparents")
+      for (o, ps) <- parents.toSeq.sortBy(_._1) do gw.println(s"$o\t${ps.toSeq.sorted.mkString(" | ")}")
+    finally gw.close()
+
   def main(argv: Array[String]): Unit =
     val out = File(argv.head)
     out.mkdirs()
@@ -269,6 +314,7 @@ object QualitasCallGraphs:
             w.println("calls\tcontainers\tcause")
             for (c, (n, cs)) <- i.madeUnknown.toSeq.sortBy(-_._2._1) do w.println(s"$n\t${cs.size}\t$c")
           finally w.close()
+        if AbstractInterpreter.trackOrigins then writeOrigins(out, p)
         val entries = interp.toSeq.flatMap(_.entries.toSeq.sortBy(-_._2).take(300).map((m, n) => s"$n\t${show(m)}"))
         val ew = PrintWriter(File(out, s"$p.entries.tsv"))
         try

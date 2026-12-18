@@ -86,8 +86,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
 
   private def npe(using Site): Nothing = throwClass(ClassType.NullPointerException)
 
-  private val unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
-  private val unknownValue: Value = topOf(ClassType.Object)
+  private def unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
+  private def unknownValue: Value = topOf(ClassType.Object)
   private val nullValue: Value = Value.ReferenceValue(nullRef)
   private val void: Value = Value.Void
   private val topInt: Value = Value.Int32(topI32)
@@ -209,8 +209,14 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     case Stored(addr: AddrSet)
     // the entries of a map (they are created when they are read)
     case Entries(map: Value)
-    // the contents are unknown
-    case Unknown
+    // the contents are unknown (the origin of the unknown value and the origins it derives from, see
+    // AbstractInterpreter.trackOrigins)
+    case Unknown(origin: String, parents: Set[String] = Set())
+
+  // without AbstractInterpreter.trackOrigins, the unknown sources have no labels (no strings are built)
+  private val unlabelledUnknown = Source.Unknown("")
+  private inline def unknownSource(inline origin: String, inline parents: Set[String] = Set()): Source =
+    if trackOrigins then Source.Unknown(origin, parents) else unlabelledUnknown
 
   private def backing(o: AbstractObject): Value = store.read(fieldAddr(o, Backing)).getOrElse(unknownValue)
 
@@ -225,10 +231,10 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     val visited = scala.collection.mutable.HashSet[(AbstractObject, Slot)]()
     def valueSources(v: Value, slot: Slot): Unit = v match
       case Value.ReferenceValue(r) =>
-        if r.unknown then result += Source.Unknown
+        if r.unknown then result += unknownSource("contents of an unknown object", r.origins)
         if slot == Slot.Elements then r.arrays.foreach(a => result += Source.Stored(a.elements))
         r.objects.foreach(o => if visited.add((o, slot)) then objectSources(o, slot))
-      case _ => result += Source.Unknown
+      case _ => result += unknownSource("contents of an untyped value")
     def objectSources(o: AbstractObject, slot: Slot): Unit = o match
       // the summaries of the contents
       case c: AbstractCollection => slot match
@@ -243,19 +249,20 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     def viewSources(o: AbstractObject, slot: Slot): Unit =
       def viewed(s: Slot): Unit = valueSources(backing(o), s)
       viewKind(o) match
-        case None => result += Source.Unknown
+        case None => result += unknownSource(s"contents of a view without kind ${o.cls.thisType.toJava}")
         // the collections that the models allocate are AbstractCollections and AbstractMaps
-        case Some(ViewKind.Owned) => result += Source.Unknown
+        case Some(ViewKind.Owned) => result += unknownSource(s"contents of an owned view ${o.cls.thisType.toJava}")
         case Some(ViewKind.Map) => viewed(slot)
         case Some(ViewKind.Entry) => if slot != Slot.Comparator then viewed(slot)
         case Some(ViewKind.Elements) => if slot != Slot.Values then viewed(slot)
         case Some(ViewKind.Values) => if slot == Slot.Elements then viewed(Slot.Values)
         case Some(ViewKind.Entries) => if slot == Slot.Elements then result += Source.Entries(backing(o))
         // the contents of a proxy (whose methods call its invocation handler) are unknown
-        case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => result += Source.Unknown
+        case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => result += unknownSource("contents of a proxy")
         // the contents of a lambda (whose method calls its implementation) are unknown
-        case Some(ViewKind.Lambda(_, _)) => result += Source.Unknown
-        case Some(ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader | ViewKind.Future) => result += Source.Unknown
+        case Some(ViewKind.Lambda(_, _)) => result += unknownSource("contents of a lambda")
+        case Some(k @ (ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader | ViewKind.Future)) =>
+          result += unknownSource(s"contents of a ${k.productPrefix} view ${o.cls.thisType.toJava}")
     valueSources(v, slot)
     result.toSeq
 
@@ -267,7 +274,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         case sturdy.data.JOptionA.NoneSome(x) => Some(x)
         case sturdy.data.JOptionA.None() => None
       case Source.Entries(map) => Some(view(ViewKind.Entry, map, EntryType))
-      case Source.Unknown => Some(unknownValue)
+      case Source.Unknown(origin, parents) => Some(withOrigin(origin, parents)(unknownValue))
     values.reduceOption((v1, v2) => alternatives(Seq(() => v1, () => v2)))
 
   // adds the value to the contents of a slot
@@ -315,8 +322,13 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       if containers.nonEmpty then
         interp.contentsMadeUnknown(cause, containers)
         val target = Value.ReferenceValue(AbstractReference(containers, Set(), false, false))
-        write(target, Slot.Elements, unknownValue)
-        write(target, Slot.Values, unknownValue)
+        val contents =
+          if AbstractInterpreter.trackOrigins then
+            val c = cause
+            AbstractInterpreter.withOrigin(s"contents made unknown by $c", Seq(c))(topOf(ClassType.Object))
+          else unknownValue
+        write(target, Slot.Elements, contents)
+        write(target, Slot.Values, contents)
       r.objects.filter(isBuilder).foreach(writeContent(_, Seq(StringPattern.Top)))
     case _ => ()
 
@@ -1192,7 +1204,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         // called on a view of the contents of a map, which reaches the call by an imprecision of the analysis) is not
         // called: the result is unknown, the arguments are not changed
         // the methods of Object (hashCode, equals, toString) do not change the contents of the view or of its arguments
-        if AbstractInterpreter.viewMayBe(o, mth.classFile.thisType)(using project) && mth.classFile.thisType != ClassType.Object then
+        if AbstractInterpreter.viewMayBe(o, mth.classFile.thisType)(using project) && mth.classFile.thisType != ClassType.Object &&
+            !LibraryResults.readsArguments(mth.classFile.thisType, mth.name, mth.descriptor) then
           args.foreach(makeUnknown(_, s"unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)} on ${o.cls.thisType.toJava}@${sites(o).mkString(",")}"))
         topOf(mth.returnType))
 

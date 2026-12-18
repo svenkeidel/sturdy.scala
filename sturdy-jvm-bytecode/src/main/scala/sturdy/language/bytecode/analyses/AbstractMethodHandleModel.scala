@@ -99,7 +99,7 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
   private def ref(v: Value): RefValue = v.asRef
   private def int(i: Int): Value = Value.Int32(int32(i))
   private val nullValue: Value = Value.ReferenceValue(nullRef)
-  private val unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
+  private def unknownObject: Value = Value.ReferenceValue(topRef.copy(maybeNull = false))
 
   // joins values of the same kind (values of different kinds join to the top value)
   private def joinKinds(vs: Seq[Value]): Option[Value] =
