@@ -363,6 +363,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def collectionsShuffle(list: V)(using Site, Fixed): Option[V] = None
   def collectionsMax(c: V)(using Site, Fixed): Option[V] = None
   def collectionsMin(c: V)(using Site, Fixed): Option[V] = None
+  // with a comparator (null: the natural order)
+  def collectionsMax(c: V, comparator: V)(using Site, Fixed): Option[V] = None
+  def collectionsMin(c: V, comparator: V)(using Site, Fixed): Option[V] = None
+  // a list with the element (n times)
+  def collectionsNCopies(e: V)(using Site, Fixed): Option[V] = None
 
   // the factories of the immutable collections and maps (List.of, Set.of, Map.of, Map.ofEntries, Map.entry, copyOf):
   // the elements are the arguments, or the elements of the array of the varargs overload
@@ -983,8 +988,12 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"java/util/Collections.sort(Ljava/util/List;Ljava/util/Comparator;)V")(a => collectionsSort(a(0), a(1))),
     op(s"java/util/Collections.reverse(Ljava/util/List;)V")(a => collectionsReverse(a(0))),
     op(s"java/util/Collections.shuffle(Ljava/util/List;)V")(a => collectionsShuffle(a(0))),
+    op(s"java/util/Collections.shuffle(Ljava/util/List;Ljava/util/Random;)V")(a => collectionsShuffle(a(0))),
     op(s"java/util/Collections.max($Coll)$Obj")(a => collectionsMax(a(0))),
     op(s"java/util/Collections.min($Coll)$Obj")(a => collectionsMin(a(0))),
+    op(s"java/util/Collections.max(${Coll}Ljava/util/Comparator;)$Obj")(a => collectionsMax(a(0), a(1))),
+    op(s"java/util/Collections.min(${Coll}Ljava/util/Comparator;)$Obj")(a => collectionsMin(a(0), a(1))),
+    op(s"java/util/Collections.nCopies(I$Obj)Ljava/util/List;")(a => collectionsNCopies(a(1))),
     op(s"java/util/List.of([$Obj)Ljava/util/List;")(a => listOfArray(a(0))),
     op(s"java/util/EnumSet.allOf(Ljava/lang/Class;)Ljava/util/EnumSet;")(a => enumSetAllOf(a(0))),
     op(s"java/util/EnumSet.noneOf(Ljava/lang/Class;)Ljava/util/EnumSet;")(a => enumSetNoneOf(a(0))),

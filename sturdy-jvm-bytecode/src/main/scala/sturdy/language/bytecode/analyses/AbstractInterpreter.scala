@@ -410,7 +410,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       onTargets(objectCalls ++ arrayCalls ++
         // methods of unknown objects are not analyzed, unless they are summarized library methods
         Option.when(ref.unknown)(() => libraryMethod(staticMethod) match
-          case Some(mth) => invoke(topRef.copy(maybeNull = false), mth, args)
+          case Some(mth) => invoke(ref.copy(objects = Set(), arrays = Set(), maybeNull = false), mth, args)
           case None => unknownCall(site, staticMethod, ref, args)) ++
         Option.when(ref.mayBeNull)(() => npe(site)))(topOf(staticMethod.descriptor.returnType))
 
@@ -511,7 +511,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           case Some(true) => JOptionA.Some(element(a))
           case Some(false) => JOptionA.None()
           case None => JOptionA.NoneSome(element(a))
-      } (JOptionA.NoneSome(loadedTop(ctx)))
+      } (JOptionA.NoneSome(withOrigin("element of an unknown array", ref.origins)(loadedTop(ctx))))
 
     override def set(ctx: ArrayOpContext)(ref: RefValue, idx: I32, v: Value): JOption[WithJoin, Unit] =
       withArrays[JOptionA[Unit]](ctx, ref) { a =>
@@ -1324,7 +1324,8 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // the effects of a call of a library method without a model (with a summary or not): it may add anything to the
     // collections that it gets, and write the fields that library classes declare in the objects of the program
     private def libraryCallEffects(mth: Method, args: Seq[Value])(using site: Site)(using Fixed): Unit =
-      if !LibraryResults.keepsArguments(mth.classFile.thisType, mth.name) then
+      if !LibraryResults.keepsArguments(mth.classFile.thisType, mth.name) &&
+          !LibraryResults.readsArguments(mth.classFile.thisType, mth.name, mth.descriptor) then
         args.foreach(models.makeUnknown(_, s"resolved ${MethodModels.key(mth)}"))
       models.writeLibraryFields(args)
       models.storeLibraryFields(mth, args)
@@ -1653,9 +1654,12 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
                   Site.FieldInitialization(Site.ClassObject(ct), FieldIdent(ct, name, ft))))
                 obj.asRef.objects.foreach(_.fields.foreach((ident, addr) => store.write(addr, topOf(ident.fieldType))))
                 if nullable then Value.ReferenceValue(obj.asRef.copy(maybeNull = true)) else obj
-              case None => topOf(field.fieldType)
-          case _ => topOf(field.fieldType)
-        case _ => topOf(field.fieldType)
+              case None => unknownStatic(field)
+          case _ => unknownStatic(field)
+        case _ => unknownStatic(field)
+
+    private def unknownStatic(field: Field): Value =
+      withOrigin(s"static field ${field.classFile.thisType.toJava}.${field.name} of a library class")(topOf(field.fieldType))
 
     // class objects are unique per type: they are allocated at a site that identifies the type
     override def classObject(t: Type)(using site: Site): Value =

@@ -861,6 +861,24 @@ public class JDKModelTargets {
         return list.get(0);
     }
 
+    public static Object nCopiesElement() {
+        return java.util.Collections.nCopies(3, new Item(1)).get(0);
+    }
+
+    public static Object maxWithComparator() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        return java.util.Collections.max(list, (a, b) -> 0);
+    }
+
+    // creating a stream of a list does not change the list
+    public static Object streamKeepsContents() {
+        List<Item> list = new ArrayList<>();
+        list.add(new Item(1));
+        list.stream();
+        return list.get(0);
+    }
+
     // Objects.equals only calls equals of its argument: it does not change the contents of a collection
     public static Object objectsEqualsKeepsContents() {
         List<Item> list = new ArrayList<>();

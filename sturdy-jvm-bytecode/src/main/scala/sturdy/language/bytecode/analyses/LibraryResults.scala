@@ -91,7 +91,10 @@ object LibraryResults:
     "java/lang/Enum" -> Set("compareTo", "equals", "hashCode", "name", "ordinal", "toString", "getDeclaringClass"),
     "java/util/BitSet" -> Set("equals", "hashCode", "intersects", "get", "cardinality", "length", "size", "isEmpty",
       "nextSetBit", "nextClearBit", "previousSetBit", "previousClearBit", "toString", "stream", "toByteArray", "toLongArray"),
-    "java/util/Collections" -> Set("frequency", "disjoint"),
+    "java/util/Collections" -> Set("frequency", "disjoint", "shuffle", "reverse", "swap", "rotate", "sort", "max", "min",
+      "binarySearch", "indexOfSubList", "lastIndexOfSubList"),
+    // removals do not add elements
+    "java/util/ArrayDeque" -> Set("removeFirstOccurrence", "removeLastOccurrence", "contains", "size", "isEmpty"),
     "java/util/TreeMap" -> Set("comparator"),
     "java/util/TreeSet" -> Set("comparator"))
 
@@ -103,7 +106,10 @@ object LibraryResults:
   def readsArguments(cls: ClassType, name: String, descriptor: MethodDescriptor): Boolean =
     (name == "equals" && descriptor == MethodDescriptor(ClassType.Object, BooleanType)) ||
       (cls.fqn == "java/lang/Comparable" && name == "compareTo") ||
-      (cls.fqn == "java/util/Map" && (name == "get" || name == "containsKey") && descriptor.parametersCount == 1)
+      (cls.fqn == "java/util/Map" && (name == "get" || name == "containsKey") && descriptor.parametersCount == 1) ||
+      // the streams and spliterators of collections read their elements (a stream without a model is unknown, but
+      // creating it does not change the collection)
+      ((name == "stream" || name == "parallelStream" || name == "spliterator") && descriptor.parametersCount == 0)
 
   def keepsArguments(cls: ClassType, name: String): Boolean =
     keepsArgumentClasses.contains(cls.fqn) || keepsArgumentMethods.get(cls.fqn).exists(_.contains(name))

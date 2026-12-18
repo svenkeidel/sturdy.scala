@@ -50,7 +50,10 @@ class ModelPrecisionTest extends AnyFunSuite:
   // Object on views do not make the contents of collections unknown
   for (target, what) <- Seq(("objectsEqualsKeepsContents", "Objects.equals"),
                             ("viewCastToString", "a cast of an iterator to String"),
-                            ("viewHashCode", "hashCode of an iterator")) do
+                            ("viewHashCode", "hashCode of an iterator"),
+                            ("streamKeepsContents", "stream()"),
+                            ("nCopiesElement", "nCopies (its element)"),
+                            ("maxWithComparator", "Collections.max with a comparator (its element)")) do
     test(s"$what keeps the contents of the list"):
       val r = objects(target)
       assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)
