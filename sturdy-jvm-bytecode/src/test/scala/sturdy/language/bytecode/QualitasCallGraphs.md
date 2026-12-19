@@ -1154,3 +1154,28 @@ call sites with an unknown receiver fall from 362 to 194, and those attributed t
 The rest: reflection on unknown objects (14), `ResourceBundle.getKeys` (17), `DirectByteBuffer.asLongBuffer`, the
 `min`/`max`/`average` of primitive streams, `ManagementFactory`, `Runtime`, `Thread.currentThread`. The number of
 edges after 1,800 s is unchanged (51,018 against 51,065, still in round 2).
+
+### 2026-12-19 22:20 UTC: lucene with the models of `Lookup.findClass` and of native functions
+
+Commits `447df03` and `5eaf297`: `Lookup.findClass` finds the class of its name as `Class.forName` does (without
+initializing it), and `Linker.downcallHandle` gives the handle of a native function, which calls no code of the
+program. The linker of `Linker.nativeLinker` is a view of a class of the JDK that implements `Linker`, whose
+`downcallHandle` the model now also covers. Context-insensitive, default switches, 3,600 s, `-Xmx12g`.
+
+| Run | Status (rounds) | Time | P | R | \|A\| | TP | P methods | R methods | FP boundary |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-15 23:49 | Completed | 2,650 s | 0.067 | 0.899 | 107,406 | 7,198 | 0.100 | 0.980 | 25,069 |
+| `447df03` | Completed (11) | 1,152 s | 0.101 | 0.899 | 71,314 | 7,203 | 0.205 | 0.961 | |
+| `5eaf297` | Completed (10) | 1,357 s | 0.109 | 0.971 | 71,561 | 7,777 | 0.209 | 0.996 | 6,223 |
+
+The four sites with 18,700 boundary edges (`MMapDirectory.lookupProvider`, `VectorizationProvider.lookup`,
+`AttributeFactory$1.createInstance`, `PosixNativeAccess.<clinit>`) have none left; the largest site of the boundary
+now has 50 edges (`IOUtils.closeWhileHandlingException`, `close` on a list of `Closeable`s).
+
+With `447df03` alone the recall of methods fell (0.980 → 0.961): the postings writers of lucene (e.g.,
+`Lucene104PostingsWriter`) had only been reached through the unknown constructor handles, which call every
+constructor. Their real caller, `PerFieldPostingsFormat$FieldsWriter.write`, calls `fieldsConsumer` on the keys of a
+map from `buildFieldsGroupMapping`, which fills a map of `HashMap.newHashMap(int)` (Java 19). The method was not
+modeled: its result was a view, whose contents became unknown when the program put entries into it, and the call
+on the unknown key had no targets. `5eaf297` models the sized factories of `HashMap`, `LinkedHashMap`, `WeakHashMap`,
+`HashSet` and `LinkedHashSet`; the recall rises to 0.971 (methods 0.996).
