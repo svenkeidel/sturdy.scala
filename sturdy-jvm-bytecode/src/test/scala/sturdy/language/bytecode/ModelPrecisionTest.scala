@@ -60,7 +60,9 @@ class ModelPrecisionTest extends AnyFunSuite:
 
   // streams, optionals and collectors return the elements of their sources and the results of the functions
   for target <- Seq("streamFilterMap", "streamCollectToList", "streamGroupingBy", "optionalOrElse",
-                    "programListIterator", "programSubList") do
+                    "programListIterator", "programSubList", "programSetCopy", "programMapPutAll", "programSetStream",
+                    "programIteratorSpliterator", "streamIteratorNext", "predicateNegateCalls", "comparatorComparingCalls",
+                    "functionAndThenCalls") do
     test(s"$target returns items"):
       val r = objects(target)
       assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)

@@ -1373,7 +1373,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     private def isTemplateMethod(mth: Method, args: Seq[Value]): Boolean =
       !mth.isNative && mth.body.isDefined && {
         val cls = mth.classFile.thisType.fqn
-        if mth.isStatic then
+        // the combinators of the functional interfaces and comparators of the JDK, on any receiver
+        if isCombinator(cls) || combinatorMethods.contains(s"$cls.${mth.name}") then true
+        else if mth.isStatic then
           // the private helpers of the template classes (e.g., AbstractCollection.finishToArray, called by toArray with
           // an iterator of the receiver), which only the template methods call
           mth.isPrivate && templateClasses.contains(cls)
@@ -1386,6 +1388,24 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
           else programBackedHelpers(args.head)
         else false
       }
+
+    // the combinators of the functional interfaces (Predicate.negate, and, or, Function.andThen, compose, identity, ...)
+    // and of the comparators (Comparator.comparing, thenComparing, reversed, naturalOrder, ..., the comparators of
+    // Collections.reverseOrder and Comparators): their bytecode creates lambdas (or small comparator objects) that call
+    // the functions that they get. All their methods are analyzed, also the private methods that implement the lambdas,
+    // whatever the receiver (these classes have no state other than the functions they combine).
+    private lazy val combinatorClasses: Set[String] =
+      Seq("Predicate", "BiPredicate", "IntPredicate", "LongPredicate", "DoublePredicate", "Function", "BiFunction",
+        "UnaryOperator", "BinaryOperator", "IntUnaryOperator", "LongUnaryOperator", "DoubleUnaryOperator", "Consumer",
+        "BiConsumer", "IntConsumer", "LongConsumer", "DoubleConsumer").map("java/util/function/" + _).toSet ++
+      Set("java/util/Comparator", "java/util/Comparators$NaturalOrderComparator", "java/util/Comparators$NullComparator",
+        "java/util/Collections$ReverseComparator", "java/util/Collections$ReverseComparator2")
+    private lazy val combinatorMethods: Set[String] = Set("java/util/Collections.reverseOrder")
+    // also the classes that OPAL generates for the lambdas of their methods (<class>$<method>(<descriptor>):<pc>$Lambda)
+    private def isCombinator(cls: String): Boolean =
+      combinatorClasses.contains(cls) ||
+        cls.endsWith("$Lambda") && combinatorClasses.contains(cls.substring(0, math.max(cls.indexOf('$'), 0))) ||
+        cls.endsWith("$Lambda") && cls.startsWith("java/util/Collections$") && cls.contains("reverseOrder")
 
     // the helper classes of AbstractList that its template methods allocate (iterator, listIterator, subList)
     private lazy val templateHelperClasses: Set[String] = Set(

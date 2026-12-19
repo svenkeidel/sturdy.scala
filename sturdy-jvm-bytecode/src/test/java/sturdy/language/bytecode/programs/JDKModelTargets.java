@@ -1041,6 +1041,83 @@ public class JDKModelTargets {
         return new ItemList().subList(0, 1).get(0);
     }
 
+    // collections, maps and iterators of the program that the models read: the models call their methods
+    // (AbstractJDKModels.programContents)
+    static final class ItemIterator implements Iterator<Item> {
+        public boolean hasNext() { return true; }
+        public Item next() { return new Item(5); }
+    }
+
+    static final class ItemSet extends AbstractSet<Item> {
+        public Iterator<Item> iterator() { return new ItemIterator(); }
+        public int size() { return 1; }
+    }
+
+    static final class ItemEntry implements Map.Entry<String, Item> {
+        public String getKey() { return "a"; }
+        public Item getValue() { return new Item(6); }
+        public Item setValue(Item v) { return v; }
+    }
+
+    static final class ItemEntryIterator implements Iterator<Map.Entry<String, Item>> {
+        public boolean hasNext() { return true; }
+        public Map.Entry<String, Item> next() { return new ItemEntry(); }
+    }
+
+    static final class ItemEntrySet extends AbstractSet<Map.Entry<String, Item>> {
+        public Iterator<Map.Entry<String, Item>> iterator() { return new ItemEntryIterator(); }
+        public int size() { return 1; }
+    }
+
+    static final class ItemMap extends AbstractMap<String, Item> {
+        public Set<Map.Entry<String, Item>> entrySet() { return new ItemEntrySet(); }
+    }
+
+    public static Object programSetCopy() {
+        return new ArrayList<Item>(new ItemSet()).get(0);
+    }
+
+    public static Object programMapPutAll() {
+        Map<String, Item> map = new HashMap<>();
+        map.putAll(new ItemMap());
+        return map.values().iterator().next();
+    }
+
+    public static Object programSetStream() {
+        return new ItemSet().stream().findFirst().get();
+    }
+
+    public static Object programIteratorSpliterator() {
+        Spliterator<Item> s = Spliterators.spliteratorUnknownSize(new ItemIterator(), 0);
+        return java.util.stream.StreamSupport.stream(s, false).findFirst().get();
+    }
+
+    public static Object streamIteratorNext() {
+        return items().stream().iterator().next();
+    }
+
+    // the combinators of the JDK call the functions that they get (AbstractInterpreter.combinatorClasses)
+    public static Object predicateNegateCalls() {
+        List<Item> seen = new ArrayList<>();
+        java.util.function.Predicate<Item> p = i -> seen.add(new Item(9));
+        items().stream().filter(p.negate()).count();
+        return seen.get(0);
+    }
+
+    public static Object comparatorComparingCalls() {
+        List<Item> seen = new ArrayList<>();
+        Comparator<Item> c = Comparator.comparing((Item i) -> { seen.add(new Item(9)); return i; });
+        c.reversed().compare(new Item(1), new Item(2));
+        return seen.get(0);
+    }
+
+    public static Object functionAndThenCalls() {
+        List<Item> seen = new ArrayList<>();
+        java.util.function.Function<Item, Item> f = i -> { seen.add(new Item(9)); return i; };
+        f.andThen(f).apply(new Item(1));
+        return seen.get(0);
+    }
+
     // Objects.equals only calls equals of its argument: it does not change the contents of a collection
     public static Object objectsEqualsKeepsContents() {
         List<Item> list = new ArrayList<>();

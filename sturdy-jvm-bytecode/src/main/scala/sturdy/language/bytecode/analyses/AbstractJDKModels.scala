@@ -152,6 +152,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private val NavigableMapType = ClassType("java/util/NavigableMap")
   private val EntryType = ClassType("java/util/Map$Entry")
   private val IteratorType = ClassType("java/util/Iterator")
+  private val IterableType = ClassType("java/lang/Iterable")
   private val ListIteratorType = ClassType("java/util/ListIterator")
   private val EnumerationType = ClassType("java/util/Enumeration")
   private val InputStreamType = ClassType("java/io/InputStream")
@@ -212,6 +213,9 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     // the contents are unknown (the origin of the unknown value and the origins it derives from, see
     // AbstractInterpreter.trackOrigins)
     case Unknown(origin: String, parents: Set[String] = Set())
+    // the contents of a collection, map or iterator of the program: read with its methods (iterator, next, ...), see
+    // programContents (unknown, with the label, outside of the models)
+    case Program(o: AbstractObject, label: String)
 
   // without AbstractInterpreter.trackOrigins, the unknown sources have no labels (no strings are built)
   private val unlabelledUnknown = Source.Unknown("")
@@ -262,7 +266,9 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       viewKind(o) match
         // a collection or map of the program (or another object that is not a container of the models) that is the
         // backing object of a view or that a model reads (e.g., the copy constructor of ArrayList)
-        case None => result += unknownSource(s"contents of a program collection ${o.cls.thisType.toJava} read by ${modelCaller()}")
+        case None =>
+          val label = if trackOrigins then s"contents of a program collection ${o.cls.thisType.toJava} read by ${modelCaller()}" else ""
+          result += (if isProgramObject(o) then Source.Program(o, label) else unknownSource(label))
         // the collections that the models allocate are AbstractCollections and AbstractMaps
         case Some(ViewKind.Owned) => result += unknownSource(s"contents of an owned view ${o.cls.thisType.toJava}")
         case Some(ViewKind.Map) => viewed(slot)
@@ -290,7 +296,49 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         case sturdy.data.JOptionA.None() => None
       case Source.Entries(map) => Some(view(ViewKind.Entry, map, EntryType))
       case Source.Unknown(origin, parents) => Some(withOrigin(origin, parents)(unknownValue))
+      case Source.Program(o, label) => programContents(o, slot, label)
     values.reduceOption((v1, v2) => alternatives(Seq(() => v1, () => v2)))
+
+  // the contents of a slot of a collection, map, iterator or enumeration of the program, read as the JDK reads them: the
+  // elements with iterator() (or the receiver itself if it is an iterator), hasNext() and next(), the keys and values
+  // of a map with entrySet().iterator() and getKey() or getValue(), the comparator of a sorted set or map with
+  // comparator(). The methods of the program are analyzed, their exceptions propagate out of the model. Outside of the
+  // models (no Fixed) and for other objects, the contents are unknown.
+  private def programContents(o: AbstractObject, slot: Slot, label: String)(using site: Site): Option[Value] =
+    def unknown = Some(withOrigin(label)(unknownValue))
+    modelFixed match
+      case None => unknown
+      case Some(fixed) =>
+        given Fixed = fixed
+        val self = selfOf(o)
+        def is(t: ClassType) = project.classHierarchy.isSubtypeOf(o.cls.thisType, t)
+        def call(receiver: Value, cls: ClassType, name: String, descriptor: String) =
+          callResult(receiver, cls, name, descriptor, Seq(), InvokeType.Interface)
+        def next(it: Value): Value =
+          callBack(it, IteratorType, "hasNext", "()Z", Seq(), InvokeType.Interface)
+          call(it, IteratorType, "next", "()Ljava/lang/Object;")
+        def entry: Value = next(call(call(self, MapType, "entrySet", "()Ljava/util/Set;"), IterableType, "iterator", "()Ljava/util/Iterator;"))
+        slot match
+          case Slot.Elements =>
+            if is(IteratorType) then Some(next(self))
+            else if is(MapType) then Some(call(entry, EntryType, "getKey", "()Ljava/lang/Object;"))
+            else if is(EntryType) then Some(call(self, EntryType, "getKey", "()Ljava/lang/Object;"))
+            else if is(IterableType) then Some(next(call(self, IterableType, "iterator", "()Ljava/util/Iterator;")))
+            else if is(EnumerationType) then
+              callBack(self, EnumerationType, "hasMoreElements", "()Z", Seq(), InvokeType.Interface)
+              Some(call(self, EnumerationType, "nextElement", "()Ljava/lang/Object;"))
+            else unknown
+          case Slot.Values =>
+            if is(MapType) then Some(call(entry, EntryType, "getValue", "()Ljava/lang/Object;"))
+            else if is(EntryType) then Some(call(self, EntryType, "getValue", "()Ljava/lang/Object;"))
+            else unknown
+          case Slot.Comparator =>
+            if is(SortedSetType) then Some(call(self, SortedSetType, "comparator", "()Ljava/util/Comparator;"))
+            else if is(SortedMapType) then Some(call(self, SortedMapType, "comparator", "()Ljava/util/Comparator;"))
+            else unknown
+
+  // the Fixed of the innermost model that is applied (for the calls of programContents), None outside of the models
+  private var modelFixed: Option[Fixed] = None
 
   // adds the value to the contents of a slot
   private def write(target: Value, slot: Slot, v: Value): Unit =
@@ -1202,7 +1250,11 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       case Value.ReferenceValue(r) if r.objects.size == 1 => Some(r.objects.head.cls.thisType)
       case _ => None)
     modeledCalls = (mth, receiver) :: modeledCalls
-    try invokeModel(mth, args) finally modeledCalls = modeledCalls.tail
+    val savedFixed = modelFixed
+    modelFixed = Some(fixed)
+    try invokeModel(mth, args) finally
+      modeledCalls = modeledCalls.tail
+      modelFixed = savedFixed
 
   // the class of a view (or of a collection with its own contents) that the model of the library method returns: the
   // class of the object that the method of the JDK returns when called on the receiver (e.g., ArrayList$Itr for
@@ -2142,6 +2194,23 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     selfOf(c)
   override def optionalOr(o: Value, supplier: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
     alternatives(Seq(() => selfOf(c), () => apply(supplier, SupplierType, "get", "()Ljava/lang/Object;", Seq())))
+  // a view of the elements of a container of the models or of a collection, map or iterator of the program (whose
+  // elements are read with its methods, see programContents)
+  private def elementsView(c: Value, cls: ClassType)(using Site): Option[Value] = c match
+    case Value.ReferenceValue(r) if r.objects.size == 1 && r.arrays.isEmpty && !r.unknown &&
+        (isContainer(r.objects.head) || isProgramObject(r.objects.head)) =>
+      val v = view(ViewKind.Elements, selfOf(r.objects.head), cls)
+      Some(if r.maybeNull then alternatives(Seq(() => v, () => npe)) else v)
+    case _ => None
+
+  private val SpliteratorType = ClassType("java/util/Spliterator")
+  override def spliteratorOf(source: Value)(using site: Site, fixed: Fixed): Option[Value] = elementsView(source, SpliteratorType)
+  override def streamOfSpliterator(spliterator: Value)(using site: Site, fixed: Fixed): Option[Value] = elementsView(spliterator, StreamType)
+  override def spliteratorForEach(spliterator: Value, action: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    eachElement(spliterator, action, ConsumerType, "accept", "(Ljava/lang/Object;)V")
+  override def spliteratorTryAdvance(spliterator: Value, action: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    eachElement(spliterator, action, ConsumerType, "accept", "(Ljava/lang/Object;)V").map(_ => topInt)
+
   override def optionalStream(o: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
     ownedWith(StreamType, read(selfOf(c), Slot.Elements))
 

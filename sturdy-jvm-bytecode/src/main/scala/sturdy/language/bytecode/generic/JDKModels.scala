@@ -415,6 +415,12 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
   def optionalFilter(o: V, predicate: V)(using Site, Fixed): Option[V] = None
   def optionalOr(o: V, supplier: V)(using Site, Fixed): Option[V] = None
   def optionalStream(o: V)(using Site, Fixed): Option[V] = None
+  // spliterators: the spliterator of a collection or iterator (Spliterators.spliterator, spliteratorUnknownSize,
+  // Collection.spliterator) and the stream of a spliterator (StreamSupport.stream) are views of its elements
+  def spliteratorOf(source: V)(using Site, Fixed): Option[V] = None
+  def streamOfSpliterator(spliterator: V)(using Site, Fixed): Option[V] = None
+  def spliteratorForEach(spliterator: V, action: V)(using Site, Fixed): Option[V] = None
+  def spliteratorTryAdvance(spliterator: V, action: V)(using Site, Fixed): Option[V] = None
   // the comparator of a sorted map or set (TreeMap, TreeSet, PriorityQueue): the one it was created with, or null
   def sortedComparator(c: V)(using Site, Fixed): Option[V] = None
 
@@ -1262,6 +1268,19 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
         op("allMatch", s"(Ljava/util/function/${t}Predicate;)Z")(a => primitiveStreamCall(a(0), a(1), s"java/util/function/${t}Predicate", "test", s"($p)Z", p, same = false)),
         op("noneMatch", s"(Ljava/util/function/${t}Predicate;)Z")(a => primitiveStreamCall(a(0), a(1), s"java/util/function/${t}Predicate", "test", s"($p)Z", p, same = false)))
       ))),
+    // the methods that streams inherit from BaseStream (called on Stream, compiled as calls of BaseStream's methods)
+    Family(Seq(ClassType("java/util/stream/BaseStream")), Map(
+      op("iterator", "()Ljava/util/Iterator;")(a => streamIterator(a(0))),
+      op("close", "()V")(a => streamClose(a(0))),
+      op("unordered", "()Ljava/util/stream/BaseStream;")(a => streamSame(a(0))),
+      op("parallel", "()Ljava/util/stream/BaseStream;")(a => streamSame(a(0))),
+      op("sequential", "()Ljava/util/stream/BaseStream;")(a => streamSame(a(0))),
+      op("onClose", "(Ljava/lang/Runnable;)Ljava/util/stream/BaseStream;")(a => streamSame(a(0))),
+      op("spliterator", "()Ljava/util/Spliterator;")(a => spliteratorOf(a(0))))),
+    Family(Seq(ClassType("java/util/Spliterator")), Map(
+      op("forEachRemaining", s"($Cons)V")(a => spliteratorForEach(a(0), a(1))),
+      op("tryAdvance", s"($Cons)Z")(a => spliteratorTryAdvance(a(0), a(1))),
+      op("trySplit", "()Ljava/util/Spliterator;")(a => streamSame(a(0))))),
     Family(Seq(ClassType("java/util/Optional")), Map(
       op("get", s"()$Obj")(a => optionalGet(a(0))),
       op("orElseThrow", s"()$Obj")(a => optionalGet(a(0))),
@@ -1375,6 +1394,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op("forEach", "(Ljava/util/function/Consumer;)V")(a => iterableForEach(a(0), a(1))),
       op("stream", s"()$StreamD")(a => collectionStream(a(0))),
       op("parallelStream", s"()$StreamD")(a => collectionStream(a(0))),
+      op("spliterator", "()Ljava/util/Spliterator;")(a => spliteratorOf(a(0))),
       op("comparator", "()Ljava/util/Comparator;")(a => sortedComparator(a(0))),
       op("removeIf", "(Ljava/util/function/Predicate;)Z")(a => collectionRemoveIf(a(0), a(1))),
       op("replaceAll", "(Ljava/util/function/UnaryOperator;)V")(a => listReplaceAll(a(0), a(1))),
@@ -1451,6 +1471,10 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       op(s"java/util/stream/Stream.of([$Obj)$StreamD")(a => streamOf(a(0), array = true)),
       op(s"java/util/Arrays.stream([$Obj)$StreamD")(a => streamOf(a(0), array = true)),
       op(s"java/util/stream/Stream.empty()$StreamD")(_ => streamEmpty()),
+      op(s"java/util/stream/StreamSupport.stream(Ljava/util/Spliterator;Z)$StreamD")(a => streamOfSpliterator(a(0))),
+      op(s"java/util/Spliterators.spliterator(${Coll}I)Ljava/util/Spliterator;")(a => spliteratorOf(a(0))),
+      op(s"java/util/Spliterators.spliteratorUnknownSize(Ljava/util/Iterator;I)Ljava/util/Spliterator;")(a => spliteratorOf(a(0))),
+      op(s"java/util/Spliterators.spliterator(Ljava/util/Iterator;JI)Ljava/util/Spliterator;")(a => spliteratorOf(a(0))),
       op(s"java/util/stream/Stream.concat($StreamD$StreamD)$StreamD")(a => streamConcat(a(0), a(1))),
       op(s"java/util/stream/IntStream.range(II)Ljava/util/stream/IntStream;")(_ => primitiveStream("java/util/stream/IntStream")),
       op(s"java/util/stream/IntStream.rangeClosed(II)Ljava/util/stream/IntStream;")(_ => primitiveStream("java/util/stream/IntStream")),
