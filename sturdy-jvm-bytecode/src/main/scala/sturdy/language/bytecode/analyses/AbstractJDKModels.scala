@@ -308,7 +308,22 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     def unknown = Some(withOrigin(label)(unknownValue))
     modelFixed match
       case None => unknown
+      // a read of the contents of the object within the methods that read it (e.g., an iterator of the program whose
+      // next reads a view of the collection itself, by an imprecision of the analysis), or nested too deeply: the
+      // nested reads would analyze the methods again and again, the contents are unknown
+      case Some(_) if programReads.exists(_ eq o) || programReads.size >= MaxProgramReads =>
+        Some(withOrigin(if trackOrigins then s"contents of a program collection ${o.cls.thisType.toJava} read within its methods" else "")(unknownValue))
       case Some(fixed) =>
+        programReads = o :: programReads
+        try programContentsWith(o, slot, label, fixed) finally programReads = programReads.tail
+
+  // the objects whose contents programContents is reading, the innermost first
+  private var programReads: List[AbstractObject] = Nil
+  private val MaxProgramReads = 3
+
+  private def programContentsWith(o: AbstractObject, slot: Slot, label: String, fixed: Fixed)(using site: Site): Option[Value] =
+    def unknown = Some(withOrigin(label)(unknownValue))
+    locally:
         given Fixed = fixed
         val self = selfOf(o)
         def is(t: ClassType) = project.classHierarchy.isSubtypeOf(o.cls.thisType, t)
@@ -2194,12 +2209,12 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     selfOf(c)
   override def optionalOr(o: Value, supplier: Value)(using site: Site, fixed: Fixed): Option[Value] = container(o): c =>
     alternatives(Seq(() => selfOf(c), () => apply(supplier, SupplierType, "get", "()Ljava/lang/Object;", Seq())))
-  // a view of the elements of a container of the models or of a collection, map or iterator of the program (whose
-  // elements are read with its methods, see programContents)
+  // a view of the elements of the containers of the models, collections, maps or iterators of the program (whose
+  // elements are read with their methods, see programContents) that the value may be: the backing reference may have
+  // several objects, or be unknown (then the contents are unknown, see sources)
   private def elementsView(c: Value, cls: ClassType)(using Site): Option[Value] = c match
-    case Value.ReferenceValue(r) if r.objects.size == 1 && r.arrays.isEmpty && !r.unknown &&
-        (isContainer(r.objects.head) || isProgramObject(r.objects.head)) =>
-      val v = view(ViewKind.Elements, selfOf(r.objects.head), cls)
+    case Value.ReferenceValue(r) if r.arrays.isEmpty && (r.objects.nonEmpty || r.unknown) =>
+      val v = view(ViewKind.Elements, Value.ReferenceValue(r.copy(maybeNull = false)), cls)
       Some(if r.maybeNull then alternatives(Seq(() => v, () => npe)) else v)
     case _ => None
 
