@@ -60,7 +60,7 @@ class ModelPrecisionTest extends AnyFunSuite:
 
   // streams, optionals and collectors return the elements of their sources and the results of the functions
   for target <- Seq("streamFilterMap", "streamCollectToList", "streamGroupingBy", "optionalOrElse",
-                    "programListIterator", "programSubList", "programSetCopy", "programMapPutAll", "programSetStream",
+                    "programListIterator", "programSubList", "programSetCopy", "programSelfSetCopy", "programMapPutAll", "programSetStream",
                     "programIteratorSpliterator", "streamIteratorNext", "predicateNegateCalls", "comparatorComparingCalls",
                     "functionAndThenCalls") do
     test(s"$target returns items"):

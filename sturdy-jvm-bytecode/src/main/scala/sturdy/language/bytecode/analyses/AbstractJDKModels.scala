@@ -310,12 +310,26 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       case None => unknown
       // a read of the contents of the object within the methods that read it (e.g., an iterator of the program whose
       // next reads a view of the collection itself, by an imprecision of the analysis), or nested too deeply: the
-      // nested reads would analyze the methods again and again, the contents are unknown
+      // nested reads would analyze the methods again and again. The contents are those that the reads of the object
+      // returned so far (a synthetic field of the object, which grows in the global heap: the rounds of the analysis
+      // repeat until it is stable), nothing before the first read returned
       case Some(_) if programReads.exists(_ eq o) || programReads.size >= MaxProgramReads =>
-        Some(withOrigin(if trackOrigins then s"contents of a program collection ${o.cls.thisType.toJava} read within its methods" else "")(unknownValue))
+        store.read(fieldAddr(o, programRead(slot))) match
+          case sturdy.data.JOptionA.Some(x) => Some(x)
+          case sturdy.data.JOptionA.NoneSome(x) => Some(x)
+          case sturdy.data.JOptionA.None() => None
       case Some(fixed) =>
         programReads = o :: programReads
-        try programContentsWith(o, slot, label, fixed) finally programReads = programReads.tail
+        val result = try programContentsWith(o, slot, label, fixed) finally programReads = programReads.tail
+        result.foreach(v => joinField(fieldAddr(o, programRead(slot)), v))
+        result
+
+  // the contents of a slot of an object of the program that programContents read (see above)
+  private val programReadFields = Map(
+    Slot.Elements -> FieldIdent(ClassType.Object, "$programElements", ClassType.Object),
+    Slot.Values -> FieldIdent(ClassType.Object, "$programValues", ClassType.Object),
+    Slot.Comparator -> FieldIdent(ClassType.Object, "$programComparator", ClassType.Object))
+  private def programRead(slot: Slot): FieldIdent = programReadFields(slot)
 
   // the objects whose contents programContents is reading, the innermost first
   private var programReads: List[AbstractObject] = Nil

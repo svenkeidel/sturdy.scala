@@ -1083,6 +1083,22 @@ public class JDKModelTargets {
         public Set<Map.Entry<String, Item>> entrySet() { return new ItemEntrySet(); }
     }
 
+    // a set of the program whose iterator streams a set that the analysis cannot tell apart from the set itself: the
+    // nested read returns the contents that the reads found so far (AbstractJDKModels.programContents)
+    static final class SelfSet extends AbstractSet<Item> {
+        Set<Item> inner;
+        public Iterator<Item> iterator() { return inner.stream().iterator(); }
+        public int size() { return inner.size(); }
+    }
+
+    public static Object programSelfSetCopy() {
+        Set<Item> items = new HashSet<>();
+        items.add(new Item(7));
+        SelfSet s = new SelfSet();
+        s.inner = System.nanoTime() < 0 ? s : items;
+        return new ArrayList<Item>(s).get(0);
+    }
+
     public static Object programSetCopy() {
         return new ArrayList<Item>(new ItemSet()).get(0);
     }

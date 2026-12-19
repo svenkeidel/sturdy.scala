@@ -335,6 +335,13 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
   private def onTargets[A](alternatives: Seq[() => A])(unknown: => A)(using WithJoin[A]): A =
     if alternatives.isEmpty then unknown else joinAll(alternatives)
 
+  // the result of an operation on a reference that points to no value (an infeasible path, see onTargets): a reference
+  // to no value for reference types (an unknown object would flow to the joins with the feasible paths), the top of
+  // the other types
+  private def infeasibleResult(t: Type): Value = t match
+    case _: ReferenceType => Value.ReferenceValue(AbstractReference(Set(), Set(), false, false))
+    case _ => topOf(t)
+
   // libraryMethod: the summarized library method that is called by a call of the static method on an unknown object.
   // unknownCall: the effects on the arguments of a call of a method of an unknown object that is not summarized (as
   // the effects of a library method without a model, see AbstractInterpreter.Instance.unmodeledLibraryMethod).
@@ -370,7 +377,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       onTargets(reads ++
         Option.when(ref.unknown)(() => withOrigin(s"field ${field.declaringClass.toJava}.${field.name} of an unknown object", ref.origins)(topOf(field.fieldType))) ++
         Option.when(ref.arrays.nonEmpty)(() => throwClass(site)(ClassTypeValues.LinkageError)) ++
-        Option.when(ref.mayBeNull)(() => npe(site)))(topOf(field.fieldType))
+        Option.when(ref.mayBeNull)(() => npe(site)))(infeasibleResult(field.fieldType))
 
     override def setField(context: FieldAccessContext)(ref: RefValue, identifier: FieldName, v: Value): JOption[WithJoin, Unit] =
       val (site, accessingClass) = context
@@ -412,7 +419,7 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
         Option.when(ref.unknown)(() => libraryMethod(staticMethod) match
           case Some(mth) => invoke(ref.copy(objects = Set(), arrays = Set(), maybeNull = false), mth, args)
           case None => unknownCall(site, staticMethod, ref, args)) ++
-        Option.when(ref.mayBeNull)(() => npe(site)))(topOf(staticMethod.descriptor.returnType))
+        Option.when(ref.mayBeNull)(() => npe(site)))(infeasibleResult(staticMethod.descriptor.returnType))
 
     override def makeNull(): RefValue = nullRef
 
