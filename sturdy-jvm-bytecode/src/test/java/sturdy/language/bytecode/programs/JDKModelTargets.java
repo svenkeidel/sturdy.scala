@@ -3383,6 +3383,22 @@ public class JDKModelTargets {
             (Enum.valueOf(java.util.concurrent.TimeUnit.class, "SECONDS") == java.util.concurrent.TimeUnit.SECONDS ? 100000 : 0);
     }
 
+    // the sized factories of Java 19 create empty collections and maps of the model, which keep their contents
+    public static Object sizedFactories() {
+        java.util.HashMap<Item, Item> m = java.util.HashMap.newHashMap(4);
+        java.util.LinkedHashMap<Item, Item> lm = java.util.LinkedHashMap.newLinkedHashMap(4);
+        java.util.WeakHashMap<Item, Item> wm = java.util.WeakHashMap.newWeakHashMap(4);
+        java.util.HashSet<Item> s = java.util.HashSet.newHashSet(4);
+        java.util.LinkedHashSet<Item> ls = java.util.LinkedHashSet.newLinkedHashSet(4);
+        Item a = new Item(1);
+        m.put(a, a);
+        lm.putAll(m);
+        wm.putAll(lm);
+        s.addAll(wm.keySet());
+        ls.addAll(s);
+        return ls.iterator().next();
+    }
+
     // Lookup.findClass finds the class of the name, so the handle of its constructor creates Items only
     public static Object lookupFindClassConstructor() throws Throwable {
         java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();

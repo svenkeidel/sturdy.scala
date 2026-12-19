@@ -1108,7 +1108,7 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
     op(s"javax/xml/xpath/XPathFactory.newInstance($Str${Str}Ljava/lang/ClassLoader;)Ljavax/xml/xpath/XPathFactory;")(a => xPathFactoryNewInstance(a(0), a(1), a(2))),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader()Lorg/xml/sax/XMLReader;")(_ => xmlReaderFactoryCreateXMLReader()),
     op(s"org/xml/sax/helpers/XMLReaderFactory.createXMLReader($Str)Lorg/xml/sax/XMLReader;")(a => xmlReaderFactoryCreateXMLReader(a(0))),
-  ) ++ guavaFactories ++ streamFactories ++ (1 to 5).map(n =>
+  ) ++ guavaFactories ++ sizedFactories ++ streamFactories ++ (1 to 5).map(n =>
     op(s"java/util/EnumSet.of(${"Ljava/lang/Enum;" * n})Ljava/util/EnumSet;")(a => enumSetOf(a.take(n), None))
   ) ++ (0 to 10).flatMap(n => Seq(
     op(s"java/util/List.of(${Obj * n})Ljava/util/List;")(a => listOf(a.take(n))),
@@ -1497,6 +1497,11 @@ abstract class JDKModels[V](modelProject: Project[URL]) extends MethodModels[V](
       collector("partitioningBy", s"Ljava/util/function/Predicate;$C", "partitioningBy"),
       collector("mapping", s"$Fn$C", "mapping"),
       collector("counting", "", "counting"))
+
+  // the factories of java.util (Java 19) that create an empty collection or map for an expected number of elements
+  private lazy val sizedFactories: Seq[(String, Op)] =
+    Seq("HashSet", "LinkedHashSet").map(c => op(s"java/util/$c.new$c(I)Ljava/util/$c;")(_ => newCollection(ClassType(s"java/util/$c"), None))) ++
+      Seq("HashMap", "LinkedHashMap", "WeakHashMap").map(c => op(s"java/util/$c.new$c(I)Ljava/util/$c;")(_ => newMap(ClassType(s"java/util/$c"), None)))
 
   // the factories of Guava (com.google.common.collect) that return collections and maps of java.util
   private lazy val guavaFactories: Seq[(String, Op)] =

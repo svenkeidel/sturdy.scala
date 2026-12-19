@@ -386,7 +386,12 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
 
   override protected def resolve(mth: Method): Option[(String, Op)] =
     val key = MethodModels.key(mth)
-    analysisOps.get(key).map(key -> _).orElse(super.resolve(mth))
+    analysisOps.get(key).map(key -> _).orElse(super.resolve(mth)).orElse:
+      // downcallHandle of an implementation of Linker: the operation of the method of Linker
+      if !mth.isStatic && isDowncall(mth.classFile.thisType, mth.name) then
+        val linkerKey = s"${LinkerClass.fqn}.${mth.name}${mth.descriptor.toJVMDescriptor}"
+        analysisOps.get(linkerKey).map(linkerKey -> _)
+      else None
 
   override def modeledMethods: Set[String] = super.modeledMethods ++ analysisOps.keySet
 
@@ -1379,9 +1384,11 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
   def nativeHandle(using Site): Value =
     mayThrow(handleObject(HandleKind.Native, None), IllegalArgument, ClassType("java/lang/IllegalCallerException"))
 
-  // the methods of Linker that create handles of native functions
+  // the methods of Linker that create handles of native functions, also of the classes of the JDK that implement it
+  // (the linker of Linker.nativeLinker is a view of such a class, e.g., SysVx64Linker, see LibraryAllocations)
   def isDowncall(declaring: ClassType, name: String): Boolean =
-    declaring.fqn == "java/lang/foreign/Linker" && name == "downcallHandle"
+    name == "downcallHandle" && project.classHierarchy.isSubtypeOf(declaring, LinkerClass)
+  private val LinkerClass = ClassType("java/lang/foreign/Linker")
 
   override def methodHandlesPrivateLookupIn(targetClass: Value, caller: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onLookup(caller): l =>
