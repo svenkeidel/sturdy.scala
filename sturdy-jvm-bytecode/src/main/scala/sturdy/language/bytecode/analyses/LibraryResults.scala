@@ -111,5 +111,10 @@ object LibraryResults:
       // creating it does not change the collection)
       ((name == "stream" || name == "parallelStream" || name == "spliterator") && descriptor.parametersCount == 0)
 
+  // the methods that do not write the arrays that they get (the single methods above; the classes above have methods
+  // that do, e.g., String.getChars)
+  def keepsArrayArguments(cls: ClassType, name: String): Boolean =
+    keepsArgumentMethods.get(cls.fqn).exists(_.contains(name))
+
   def keepsArguments(cls: ClassType, name: String): Boolean =
     keepsArgumentClasses.contains(cls.fqn) || keepsArgumentMethods.get(cls.fqn).exists(_.contains(name))

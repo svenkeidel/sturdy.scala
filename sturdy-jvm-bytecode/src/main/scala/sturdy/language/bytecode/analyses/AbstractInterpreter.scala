@@ -1355,7 +1355,10 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
       Option.when(mth.isNative || project.isLibraryType(mth.classFile.thisType)):
         libraryCallEffects(mth, args)
         unmodeledLibraryCall(site, mth)
-        models.writeArrayArguments(mth, args)
+        // the methods that only read their arguments do not write the arrays that they get
+        if !LibraryResults.keepsArrayArguments(mth.classFile.thisType, mth.name) &&
+            !LibraryResults.readsArguments(mth.classFile.thisType, mth.name, mth.descriptor) then
+          models.writeArrayArguments(mth, args)
         val nonNull = LibraryResults.neverNull(mth.classFile.thisType, mth.name, mth.descriptor)
         models.withLibraryFields(mth, args, withOrigin(s"result of unmodeled library method ${MethodModels.key(mth)}")(
           unknownResult(mth.returnType, declaredExceptions(mth) ++ accessExceptions(mth.classFile.thisType, mth.name),
