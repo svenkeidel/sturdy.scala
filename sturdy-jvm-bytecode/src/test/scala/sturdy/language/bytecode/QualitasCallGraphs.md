@@ -1081,3 +1081,76 @@ the outputs of later iterations, whose operand stacks hold other values: in luce
 node whose computation throws now leaves the operand frame cleared, the canonical form of thrown states
 (`leaveThrownState`). Object sensitivity makes such first iterations that only throw more frequent (a method's first
 computation in a new context), but the bug does not depend on it.
+
+### 2026-12-19 19:00 UTC: the call sites at the false-positive boundary
+
+The call graphs of the context-insensitive run of 2026-12-15 23:49. The false-positive boundary holds the false-positive
+edges whose caller is a true-positive method: the call sites where the analysis first goes wrong. Per call site
+(caller and line), the number of boundary edges, and whether the ground truth has any edge from that site (executed).
+
+| Project | Boundary edges | Top 10 sites | At sites not executed | Top executed site |
+|---|---|---|---|---|
+| lucene-10.4.0 | 25,069 | 75% | 25% | `MMapDirectory.lookupProvider:34` `MethodHandle.invoke` (13,003) |
+| hsqldb-2.7.4 | 19,327 | 4% | 72% | `NumberType.convertToString:86` `Object.toString` (32) |
+| jgrapht-1.5.3 | 17,006 | 2% | 18% | `Pair.equals:30` `Objects.equals` (32) |
+| hsqldb-2.0.0 | 15,404 | 3% | 71% | `NumberType.convertToString:86` `Object.toString` (22) |
+| batik-1.19 | 10,588 | 10% | 41% | `FontFace.getFontFamily:136` `Element.getLocalName` (102) |
+| batik-1.7 | 9,788 | 10% | 42% | `FontFace.getFontFamily:136` `Node.getLocalName` (102) |
+| proguard-7.9.1 | 8,893 | 9% | 52% | `AttributeVisitor.visitSourceFileAttribute:4` `visitAnyAttribute` (85) |
+| commons-collections-4.6.0 | 7,557 | 4% | 19% | `AbstractMultiSet$AbstractEntry.toString:24` `String.format` (34) |
+| htmlunit-5.5.0 | 5,438 | 54% | 55% | `MemberBox.invoke:68` `Method.invoke` (1,357) |
+| proguard-4.9 | 4,537 | 7% | 55% | `SimplifiedVisitor.visitSourceFileAttribute:4` `visitAnyAttribute` (45) |
+| freemind-1.0.1 | 3,956 | 12% | 63% | `FreeMindToolBar.add:27` `JToolBar.add` (97) |
+| log4j-2.26.1 | 3,752 | 5% | 83% | `StatusData.getFormattedStatus:164` `Throwable.printStackTrace` (29) |
+| javacc-8.1.0 | 3,627 | 3% | 91% | `RSequence.GenerateNfa:29` `GenerateNfa` (9) |
+| axion-1.0-M2 | 3,600 | 6% | 67% | `StringType.convert:21` `String.valueOf` (21) |
+| javacc-5.0 | 3,391 | 3% | 96% | `RSequence.GenerateNfa:28` `GenerateNfa` (9) |
+| xerces-2.12.2 | 2,593 | 4% | 69% | `XMLDTDValidator.validateDTDattribute:303` `DatatypeValidator.validate` (9) |
+| xerces-2.10.0 | 2,580 | 4% | 68% | `XMLDTDValidator.validateDTDattribute:303` `DatatypeValidator.validate` (9) |
+| jasml-0.10 | 472 | 7% | 90% | `JavaClassParser.readMethod:41` `StringBuffer.append` (13) |
+| checkstyle-14.3.0 | 432 | 68% | 36% | `PackageObjectFactory.createObject:35` `Constructor.newInstance` (247) |
+| antlr-4.13.2 | 201 | 16% | 87% | `BaseRecognizer.match:69` `recoverFromMismatchedToken` (2) |
+
+Only lucene, htmlunit and checkstyle concentrate their false positives at a few sites. In the other projects the top
+10 sites carry 2–12%, and in most of them more than half of the boundary edges are at sites that the tests never
+execute (exception handlers, error reporting, unused configurations), where any sound analysis has false positives.
+The root causes of the largest sites:
+
+1. **Method handles and reflection on unknown classes.** lucene `MMapDirectory.lookupProvider` (13,003 edges) and
+   `VectorizationProvider.lookup` (1,941) call `MethodHandles.lookup().findClass("org.apache.lucene…Provider")`, then
+   `findConstructor` and `invoke`. `Lookup.findClass` is not modeled; its unknown `Class` gives an unknown handle,
+   which calls every compatible program method and constructor. `PosixNativeAccess.<clinit>` (1,877) invokes handles
+   from `Linker.downcallHandle`, i.e. native functions, which call no Java code. `AttributeFactory$1.createInstance`
+   (1,878) invokes a constructor handle of a `Class` argument that is partly unknown. Fix candidates: model
+   `Lookup.findClass` like `Class.forName`, and model downcall handles as handles that call nothing.
+2. **Reflection over many members.** htmlunit `MemberBox.invoke` (2 × 1,357): Rhino's `Method.invoke` receives the 1,693
+   `Method` objects of all host classes plus unknown. checkstyle `PackageObjectFactory.createObject` (247):
+   `Constructor.newInstance` on the constructors of all 247 module classes, whose names come from the configuration
+   file. Both are faithful to the program; only a string or call-site-sensitive analysis could do better.
+3. **Merged receivers of program calls.** batik `getLocalName` (≈ 100 each): the DOM nodes of a document (210–230
+   element objects plus unknown) are merged. proguard `visitAnyAttribute`/`visitAnyClass` (80–85 each): the default
+   methods of the visitor interfaces delegate to `this.visitAnyAttribute`, and `this` merges 350–512 visitors, because
+   the analysis is context-insensitive. 1-object sensitivity (2026-12-17) removes this kind. Also javacc `GenerateNfa`
+   (9–15 objects), xerces `DatatypeValidator.validate` (14 objects plus unknown), log4j `LifeCycle.stop` (22–35),
+   hsqldb `Expression.resolveTypes` (315 objects plus unknown).
+4. **Callbacks of library methods on `Object` arguments.** `Objects.equals`, `Object.equals/hashCode/toString`,
+   `String.valueOf`, `String.format` and `StringBuilder/StringBuffer.append(Object)` call `equals`, `hashCode` or
+   `toString` on every object that may flow into the argument. jgrapht `Pair.equals` (32): `Pair.of` allocates all
+   pairs at one site, so `first` and `second` hold any value (273 objects plus unknown). Values that are partly
+   unknown add the `equals` of every JDK value class (Boolean, Byte, …). hsqldb `NumberType.convertToString` (2,655
+   objects plus unknown), commons-collections `String.format` in tests (28–34), axion `DataType.convert` (21, the
+   parameter merges the values of all callers). Fix candidates: fewer unknown values (see the origins below), and call
+   site or object sensitivity for factory methods such as `Pair.of`.
+5. **Exceptions.** log4j `StatusData.getFormattedStatus` calls `printStackTrace` on a `Throwable` with 1,138 objects
+   plus unknown; the same in javacc, jasml and xerces. Exceptions are merged across the program.
+6. **Listener callbacks.** freemind `JToolBar.add(Action)` and `JMenuItem(Action)` (90–97 each) call
+   `actionPerformed` on every `Action` (≈ 95) that flows into the argument of the program's helper method.
+
+**The origins of unknown objects in jgrapht** (30-minute runs with `STURDY_UNKNOWN_ORIGINS`): after `6d34e22` the
+largest pool of unknown receivers (177–183 call sites each) came from the elements of arrays passed to unmodeled
+library methods that only read them (`BitSet.equals`, `ArrayDeque.removeLastOccurrence`, and through them the
+`Graph` methods). `0fa54fe` keeps the array elements for the methods of `LibraryResults.keepsArgumentMethods`. The
+call sites with an unknown receiver fall from 362 to 194, and those attributed to an origin from 1,244 to 187.
+The rest: reflection on unknown objects (14), `ResourceBundle.getKeys` (17), `DirectByteBuffer.asLongBuffer`, the
+`min`/`max`/`average` of primitive streams, `ManagementFactory`, `Runtime`, `Thread.currentThread`. The number of
+edges after 1,800 s is unchanged (51,018 against 51,065, still in round 2).
