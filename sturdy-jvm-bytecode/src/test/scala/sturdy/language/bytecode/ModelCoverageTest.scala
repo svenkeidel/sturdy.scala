@@ -70,7 +70,12 @@ class ModelCoverageTest extends AnyFunSuite:
   private val unsupported = "the JDK calls the method only on paths that the concrete interpreter cannot run (native methods without a model)"
   private val byName = "the concrete interpreter cannot load the implementation class by its name (FactoryConfigurationError)"
   private val channels = "channels of pipes and sockets: the concrete interpreter has no model of IOUtil.makePipe and of sockets"
+  private val streamInterface = "only resolved for streams whose class is the interface Stream (views for which " +
+    "LibraryAllocations knows no class of the JDK, e.g., in jgrapht); the streams of the targets have classes of the JDK " +
+    "(ReferencePipeline), whose iterator and unordered are operations of the family of Stream"
   val untestedOps: Map[String, String] = Map(
+    "java/util/stream/BaseStream.iterator()Ljava/util/Iterator;" -> streamInterface,
+    "java/util/stream/BaseStream.unordered()Ljava/util/stream/BaseStream;" -> streamInterface,
     "java/lang/invoke/CallSite.getTarget()Ljava/lang/invoke/MethodHandle;" -> overridden,
     "java/lang/invoke/CallSite.dynamicInvoker()Ljava/lang/invoke/MethodHandle;" -> overridden,
     "java/lang/reflect/AccessibleObject.setAccessible(Z)V" -> overridden,

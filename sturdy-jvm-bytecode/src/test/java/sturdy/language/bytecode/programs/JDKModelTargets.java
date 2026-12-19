@@ -1044,8 +1044,13 @@ public class JDKModelTargets {
     // collections, maps and iterators of the program that the models read: the models call their methods
     // (AbstractJDKModels.programContents)
     static final class ItemIterator implements Iterator<Item> {
-        public boolean hasNext() { return true; }
-        public Item next() { return new Item(5); }
+        private boolean done = false;
+        public boolean hasNext() { return !done; }
+        public Item next() {
+            if (done) throw new NoSuchElementException();
+            done = true;
+            return new Item(5);
+        }
     }
 
     static final class ItemSet extends AbstractSet<Item> {
@@ -1060,8 +1065,13 @@ public class JDKModelTargets {
     }
 
     static final class ItemEntryIterator implements Iterator<Map.Entry<String, Item>> {
-        public boolean hasNext() { return true; }
-        public Map.Entry<String, Item> next() { return new ItemEntry(); }
+        private boolean done = false;
+        public boolean hasNext() { return !done; }
+        public Map.Entry<String, Item> next() {
+            if (done) throw new NoSuchElementException();
+            done = true;
+            return new ItemEntry();
+        }
     }
 
     static final class ItemEntrySet extends AbstractSet<Map.Entry<String, Item>> {
@@ -1090,6 +1100,15 @@ public class JDKModelTargets {
     public static Object programIteratorSpliterator() {
         Spliterator<Item> s = Spliterators.spliteratorUnknownSize(new ItemIterator(), 0);
         return java.util.stream.StreamSupport.stream(s, false).findFirst().get();
+    }
+
+    public static Object baseStreamAndSpliterators() {
+        Object a = java.util.stream.Stream.of(new Item(1)).unordered().iterator().next();
+        Spliterator<Item> s = Spliterators.spliterator(items().iterator(), 1L, 0);
+        Spliterator<Item> t = s.trySplit();
+        s.tryAdvance(i -> {});
+        s.forEachRemaining(i -> {});
+        return List.of(a, t == null ? "none" : t);
     }
 
     public static Object streamIteratorNext() {
