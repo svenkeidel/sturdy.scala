@@ -399,6 +399,8 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
   private def declared(t: Type)(f: ClassFile => Seq[ClassMember]): Seq[ClassMember] = classFile(t).toSeq.flatMap(f)
 
   override def classForName(name: Value)(using site: Site, fixed: Fixed): Option[Value] = Some(forName(name, Some(true)))
+  // the class of the name, as Class.forName, without initializing it (Lookup.findClass)
+  def classOfName(name: Value)(using site: Site, fixed: Fixed): Value = forName(name, Some(false))
   override def classForName(name: Value, initialize: Value, loader: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(forName(name, initialize match
       case Value.Int32(IntConst(b)) => Some(b != 0)

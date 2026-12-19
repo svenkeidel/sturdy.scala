@@ -97,6 +97,8 @@ enum HandleKind:
   case LambdaFactory(interface: ClassType, name: String, sam: MethodDescriptor)
   // the string concatenation of StringConcatFactory
   case Concat
+  // a handle of a native function (Linker.downcallHandle), which calls no code of the program
+  case Native
 
 enum HandleMode:
   case Static, Virtual, Interface, Constructor

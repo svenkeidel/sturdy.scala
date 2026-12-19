@@ -361,6 +361,10 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
     op(s"java/lang/invoke/MethodHandle.type()$MTD")(a => Some(onRef(a(0))(o => handleOf(o) match
       case Some(Site.MethodHandleObject(_, Some(d), _, _)) => methodTypeObject(d)
       case _ => unknownResult(MethodTypeClass))(unknownResult(MethodTypeClass))(npe))),
+    op(s"java/lang/foreign/Linker.downcallHandle(Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/FunctionDescriptor;[Ljava/lang/foreign/Linker$$Option;)$MHD")(a =>
+      Some(nonNull(a(0))(_ => nativeHandle))),
+    op(s"java/lang/foreign/Linker.downcallHandle(Ljava/lang/foreign/FunctionDescriptor;[Ljava/lang/foreign/Linker$$Option;)$MHD")(a =>
+      Some(nonNull(a(0))(_ => nativeHandle))),
     op(s"java/lang/invoke/CallSite.getTarget()$MHD")(a => Some(callSiteTarget(a(0)))),
     op(s"java/lang/invoke/ConstantCallSite.getTarget()$MHD")(a => Some(callSiteTarget(a(0)))),
     // CallSite.dynamicInvoker is abstract; ConstantCallSite implements it with getTarget
@@ -766,6 +770,9 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
               Value.ReferenceValue(AbstractReference(objects, Set(), false, false)), Seq())(interp.invokeWrapper)
           case _ => ()
         unknownObject
+      // native code does not call methods of the program (except through upcall stubs, which are not modeled): an
+      // unknown value of the return type, and the arguments are left as they are
+      case HandleKind.Native => topOf(ret)
 
   private def convertExplicit(explicit: Boolean)(v: Value, from: Type, to: Type)(using Site): Value =
     if !explicit then convert(v, from, to)
@@ -1363,6 +1370,18 @@ class AbstractMethodHandleModel(interp: AbstractInterpreter.Instance, models: Ab
     Some(unreflectField(lookup, field, setter = false))
   override def lookupUnreflectSetter(lookup: Value, field: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(unreflectField(lookup, field, setter = true))
+
+  override def lookupFindClass(lookup: Value, name: Value)(using site: Site, fixed: Fixed): Option[Value] =
+    Some(nonNull(lookup)(_ => mayThrow(reflection.classOfName(name), IllegalAccess)))
+
+  // the handle of a native function (Linker.downcallHandle), of an unknown type. The linker checks the function
+  // descriptor and the options (IllegalArgumentException) and may be restricted (IllegalCallerException).
+  def nativeHandle(using Site): Value =
+    mayThrow(handleObject(HandleKind.Native, None), IllegalArgument, ClassType("java/lang/IllegalCallerException"))
+
+  // the methods of Linker that create handles of native functions
+  def isDowncall(declaring: ClassType, name: String): Boolean =
+    declaring.fqn == "java/lang/foreign/Linker" && name == "downcallHandle"
 
   override def methodHandlesPrivateLookupIn(targetClass: Value, caller: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(onLookup(caller): l =>

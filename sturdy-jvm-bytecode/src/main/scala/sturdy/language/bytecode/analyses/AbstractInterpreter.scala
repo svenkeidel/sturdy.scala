@@ -1518,6 +1518,9 @@ object AbstractInterpreter extends Interpreter, Numbers, Exceptions:
     // (except for the methods that the analysis assumes to only read their arguments, LibraryResults.readsArguments)
     private def unknownLibraryCall(site: Site, staticMethod: StaticMth, receiver: RefValue, args: Seq[Value]): Value =
       unknownReceiverCall(site, staticMethod)
+      // the linker of an unknown object creates handles of native functions, which call no code of the program
+      if methodHandles.isDowncall(staticMethod.declaringClass, staticMethod.name) then
+        return methodHandles.nativeHandle(using site)
       val declaringClass = staticMethod.declaringClass.fqn
       val call = s"unknown receiver ${staticMethod.declaringClass.toJava}.${staticMethod.name}${staticMethod.descriptor.toJVMDescriptor}"
       if trackOrigins then

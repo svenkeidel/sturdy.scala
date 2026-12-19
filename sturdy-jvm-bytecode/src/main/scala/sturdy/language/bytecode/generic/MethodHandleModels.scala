@@ -34,6 +34,8 @@ abstract class MethodHandleModels[V](modelProject: Project[URL]) extends MethodM
   def lookupUnreflectGetter(lookup: V, field: V)(using Site, Fixed): Option[V] = None
   def lookupUnreflectSetter(lookup: V, field: V)(using Site, Fixed): Option[V] = None
   def methodHandlesPrivateLookupIn(targetClass: V, caller: V)(using Site, Fixed): Option[V] = None
+  // Lookup.findClass: the class of the binary name, as Class.forName, without initializing it
+  def lookupFindClass(lookup: V, name: V)(using Site, Fixed): Option[V] = None
 
   // MethodHandle
   def methodHandleInvokeExact(handle: V, args: Seq[V])(using Site, Fixed): Option[V] = None
@@ -100,6 +102,7 @@ abstract class MethodHandleModels[V](modelProject: Project[URL]) extends MethodM
     op(s"$Lookup.unreflectGetter(Ljava/lang/reflect/Field;)$MHD")(a => lookupUnreflectGetter(a(0), a(1))),
     op(s"$Lookup.unreflectSetter(Ljava/lang/reflect/Field;)$MHD")(a => lookupUnreflectSetter(a(0), a(1))),
     op(s"$MHs.privateLookupIn($Cls$LookupD)$LookupD")(a => methodHandlesPrivateLookupIn(a(0), a(1))),
+    op(s"$Lookup.findClass($Str)$Cls")(a => lookupFindClass(a(0), a(1))),
 
     op(s"$MH.invokeExact([$Obj)$Obj")(a => methodHandleInvokeExact(a.head, a.tail)),
     op(s"$MH.invoke([$Obj)$Obj")(a => methodHandleInvoke(a.head, a.tail)),

@@ -460,6 +460,16 @@ public class ModelTargets {
         return r + (lookup.lookupClass() == ModelTargets.class ? 1000000 : 0) + (priv.lookupModes() != 0 ? 1 : 0) + (pub.lookupModes() != 0 ? 2 : 0);
     }
 
+    // Lookup.findClass finds the class of a binary name, as Class.forName; the handle of its constructor creates objects
+    // of that class only (and not of every class of the program)
+    public static int lookupFindClass() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        Class<?> c = lookup.findClass("sturdy.language.bytecode.programs.ModelTargets$Fields");
+        java.lang.invoke.MethodHandle make = lookup.findConstructor(c, java.lang.invoke.MethodType.methodType(void.class, int.class));
+        Fields f = (Fields) make.invoke(4);
+        return f.twice(f.i);
+    }
+
     public static int methodHandleCombinators() throws Throwable {
         java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
         java.lang.invoke.MethodHandle shout = lookup.findStatic(ModelTargets.class, "shout", java.lang.invoke.MethodType.methodType(String.class, String.class));

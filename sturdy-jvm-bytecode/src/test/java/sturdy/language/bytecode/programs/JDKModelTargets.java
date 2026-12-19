@@ -3383,6 +3383,13 @@ public class JDKModelTargets {
             (Enum.valueOf(java.util.concurrent.TimeUnit.class, "SECONDS") == java.util.concurrent.TimeUnit.SECONDS ? 100000 : 0);
     }
 
+    // Lookup.findClass finds the class of the name, so the handle of its constructor creates Items only
+    public static Object lookupFindClassConstructor() throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup = java.lang.invoke.MethodHandles.lookup();
+        Class<?> c = lookup.findClass("sturdy.language.bytecode.programs.JDKModelTargets$Item");
+        return lookup.findConstructor(c, java.lang.invoke.MethodType.methodType(void.class, int.class)).invoke(7);
+    }
+
     // the result of a task: Future.get returns it, also for an executor that the analysis does not know (the result of
     // Executors.newCachedThreadPool)
     public static Object futureResult() throws Exception {

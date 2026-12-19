@@ -30,6 +30,12 @@ class ModelPrecisionTest extends AnyFunSuite:
     val r = objects("futureResult")
     assert(r.exists(os => os.size == 1 && os.head.startsWith("JDKModelTargets$Eq@") && os.head.contains("lambda$futureResult")), r)
 
+  // Lookup.findClass of a known name gives the class (as Class.forName), not an unknown class whose constructor
+  // handles create objects of every class of the program
+  test("the constructor handle of a class of Lookup.findClass creates objects of the class"):
+    val r = objects("lookupFindClassConstructor")
+    assert(r.exists(os => os.nonEmpty && os.forall(_.startsWith("JDKModelTargets$Item@"))), r)
+
   // Enum.valueOf returns the constants of the enum (the analysis does not distinguish their names: the constructor of
   // Enum is analyzed once for all constants)
   test("Enum.valueOf returns the constants of the enum"):
