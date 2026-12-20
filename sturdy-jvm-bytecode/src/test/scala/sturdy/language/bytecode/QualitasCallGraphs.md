@@ -1146,7 +1146,7 @@ The root causes of the largest sites:
 6. **Listener callbacks.** freemind `JToolBar.add(Action)` and `JMenuItem(Action)` (90–97 each) call
    `actionPerformed` on every `Action` (≈ 95) that flows into the argument of the program's helper method.
 
-**The origins of unknown objects in jgrapht** (30-minute runs with `STURDY_UNKNOWN_ORIGINS`): after `6d34e22` the
+**The origins of unknown objects in jgrapht** (30-minute runs with `STURDY_UNKNOWN_ORIGINS`, diagnostics removed after the run of 2026-12-20): after `6d34e22` the
 largest pool of unknown receivers (177–183 call sites each) came from the elements of arrays passed to unmodeled
 library methods that only read them (`BitSet.equals`, `ArrayDeque.removeLastOccurrence`, and through them the
 `Graph` methods). `0fa54fe` keeps the array elements for the methods of `LibraryResults.keepsArgumentMethods`. The

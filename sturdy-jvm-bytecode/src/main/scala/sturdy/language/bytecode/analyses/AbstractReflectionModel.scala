@@ -98,7 +98,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
 
   // the result of an operation on an object that is unknown to the analysis: any value of the type, or any exception
   private def unknownResult(t: Type)(using Site): Value =
-    alternatives(Seq(() => withOrigin("result of reflection on an unknown object")(topOf(t)), () => throwValue(unknownObject)))
+    alternatives(Seq(() => topOf(t), () => throwValue(unknownObject)))
 
   // a decision of three-valued logic
   private def decide(b: Option[Boolean])(ifTrue: => Value)(ifFalse: => Value): Value = b match
@@ -804,7 +804,7 @@ class AbstractReflectionModel(interp: AbstractInterpreter.Instance) extends Refl
 
   override def objectGetClass(obj: Value)(using site: Site, fixed: Fixed): Option[Value] =
     // the concrete class of a view (of a library model or a proxy) is unknown, its class is a supertype
-    Some(onRef(obj)(o => if isLibraryView(o) then withOrigin("class of a view")(unknownObject) else classObject(typeOf(o)))(a => classObject(a.arrayType))(withOrigin("class of an unknown object", obj match { case Value.ReferenceValue(r) => r.origins; case _ => Set() })(unknownObject))(npe))
+    Some(onRef(obj)(o => if isLibraryView(o) then unknownObject else classObject(typeOf(o)))(a => classObject(a.arrayType))(unknownObject)(npe))
 
   // -------------------------------------------------------------------------------------------------------------
   // natives of java.lang.Class and java.lang.reflect that the JDK's implementations of the reflection API call

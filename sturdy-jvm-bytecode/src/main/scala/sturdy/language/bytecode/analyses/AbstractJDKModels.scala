@@ -210,28 +210,11 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     case Stored(addr: AddrSet)
     // the entries of a map (they are created when they are read)
     case Entries(map: Value)
-    // the contents are unknown (the origin of the unknown value and the origins it derives from, see
-    // AbstractInterpreter.trackOrigins)
-    case Unknown(origin: String, parents: Set[String] = Set())
+    // the contents are unknown
+    case Unknown
     // the contents of a collection, map or iterator of the program: read with its methods (iterator, next, ...), see
-    // programContents (unknown, with the label, outside of the models)
-    case Program(o: AbstractObject, label: String)
-
-  // without AbstractInterpreter.trackOrigins, the unknown sources have no labels (no strings are built)
-  private val unlabelledUnknown = Source.Unknown("")
-  private inline def unknownSource(inline origin: String, inline parents: Set[String] = Set()): Source =
-    if trackOrigins then Source.Unknown(origin, parents) else unlabelledUnknown
-
-  // the model that reads contents (for the labels of AbstractInterpreter.trackOrigins): the first frames of the
-  // models outside the reading of contents
-  private val contentReaders = Set("sources", "valueSources", "objectSources", "viewSources", "viewed", "read",
-    "element", "elementOrNull", "modelCaller", "contents", "joined")
-  private def modelCaller(): String =
-    import scala.jdk.CollectionConverters.*
-    StackWalker.getInstance().walk(fs => fs.limit(40).filter(f =>
-      (f.getClassName.contains("AbstractJDKModels") || f.getClassName.contains("generic.JDKModels")) &&
-        !contentReaders.exists(r => f.getMethodName == r || f.getMethodName.startsWith(r + "$"))).limit(2).toList)
-      .asScala.map(f => s"${f.getMethodName.takeWhile(_ != '$')}:${f.getLineNumber}").mkString(" < ")
+    // programContents (unknown outside of the models)
+    case Program(o: AbstractObject)
 
   private def backing(o: AbstractObject): Value = store.read(fieldAddr(o, Backing)).getOrElse(unknownValue)
 
@@ -246,10 +229,10 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     val visited = scala.collection.mutable.HashSet[(AbstractObject, Slot)]()
     def valueSources(v: Value, slot: Slot): Unit = v match
       case Value.ReferenceValue(r) =>
-        if r.unknown then result += unknownSource("contents of an unknown object", r.origins)
+        if r.unknown then result += Source.Unknown
         if slot == Slot.Elements then r.arrays.foreach(a => result += Source.Stored(a.elements))
         r.objects.foreach(o => if visited.add((o, slot)) then objectSources(o, slot))
-      case _ => result += unknownSource("contents of an untyped value")
+      case _ => result += Source.Unknown
     def objectSources(o: AbstractObject, slot: Slot): Unit = o match
       // the summaries of the contents
       case c: AbstractCollection => slot match
@@ -267,23 +250,22 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         // a collection or map of the program (or another object that is not a container of the models) that is the
         // backing object of a view or that a model reads (e.g., the copy constructor of ArrayList)
         case None =>
-          val label = if trackOrigins then s"contents of a program collection ${o.cls.thisType.toJava} read by ${modelCaller()}" else ""
-          result += (if isProgramObject(o) then Source.Program(o, label) else unknownSource(label))
+          result += (if isProgramObject(o) then Source.Program(o) else Source.Unknown)
         // the collections that the models allocate are AbstractCollections and AbstractMaps
-        case Some(ViewKind.Owned) => result += unknownSource(s"contents of an owned view ${o.cls.thisType.toJava}")
+        case Some(ViewKind.Owned) => result += Source.Unknown
         case Some(ViewKind.Map) => viewed(slot)
         case Some(ViewKind.Entry) => if slot != Slot.Comparator then viewed(slot)
         case Some(ViewKind.Elements) => if slot != Slot.Values then viewed(slot)
         case Some(ViewKind.Values) => if slot == Slot.Elements then viewed(Slot.Values)
         case Some(ViewKind.Entries) => if slot == Slot.Elements then result += Source.Entries(backing(o))
         // the contents of a proxy (whose methods call its invocation handler) are unknown
-        case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => result += unknownSource("contents of a proxy")
+        case Some(ViewKind.Proxy | ViewKind.ProxyClass | ViewKind.ProxyConstructor) => result += Source.Unknown
         // the contents of a lambda (whose method calls its implementation) are unknown
-        case Some(ViewKind.Lambda(_, _)) => result += unknownSource("contents of a lambda")
+        case Some(ViewKind.Lambda(_, _)) => result += Source.Unknown
         // the empty collections of Collections (EMPTY_SET, EMPTY_LIST, EMPTY_MAP, the empty iterators) have no contents
         case Some(ViewKind.Returned) if o.cls.thisType.fqn.startsWith("java/util/Collections$Empty") => ()
-        case Some(k @ (ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader | ViewKind.Future)) =>
-          result += unknownSource(s"contents of a ${k.productPrefix} view ${o.cls.thisType.toJava}")
+        case Some(ViewKind.Resource(_) | ViewKind.Returned | ViewKind.ClassLoader | ViewKind.Future) =>
+          result += Source.Unknown
     valueSources(v, slot)
     result.toSeq
 
@@ -295,8 +277,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         case sturdy.data.JOptionA.NoneSome(x) => Some(x)
         case sturdy.data.JOptionA.None() => None
       case Source.Entries(map) => Some(view(ViewKind.Entry, map, EntryType))
-      case Source.Unknown(origin, parents) => Some(withOrigin(origin, parents)(unknownValue))
-      case Source.Program(o, label) => programContents(o, slot, label)
+      case Source.Unknown => Some(unknownValue)
+      case Source.Program(o) => programContents(o, slot)
     values.reduceOption((v1, v2) => alternatives(Seq(() => v1, () => v2)))
 
   // the contents of a slot of a collection, map, iterator or enumeration of the program, read as the JDK reads them: the
@@ -304,8 +286,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   // of a map with entrySet().iterator() and getKey() or getValue(), the comparator of a sorted set or map with
   // comparator(). The methods of the program are analyzed, their exceptions propagate out of the model. Outside of the
   // models (no Fixed) and for other objects, the contents are unknown.
-  private def programContents(o: AbstractObject, slot: Slot, label: String)(using site: Site): Option[Value] =
-    def unknown = Some(withOrigin(label)(unknownValue))
+  private def programContents(o: AbstractObject, slot: Slot)(using site: Site): Option[Value] =
+    def unknown = Some(unknownValue)
     modelFixed match
       case None => unknown
       // a read of the contents of the object within the methods that read it (e.g., an iterator of the program whose
@@ -320,7 +302,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
           case sturdy.data.JOptionA.None() => None
       case Some(fixed) =>
         programReads = o :: programReads
-        val result = try programContentsWith(o, slot, label, fixed) finally programReads = programReads.tail
+        val result = try programContentsWith(o, slot, fixed) finally programReads = programReads.tail
         result.foreach(v => joinField(fieldAddr(o, programRead(slot)), v))
         result
 
@@ -335,8 +317,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   private var programReads: List[AbstractObject] = Nil
   private val MaxProgramReads = 3
 
-  private def programContentsWith(o: AbstractObject, slot: Slot, label: String, fixed: Fixed)(using site: Site): Option[Value] =
-    def unknown = Some(withOrigin(label)(unknownValue))
+  private def programContentsWith(o: AbstractObject, slot: Slot, fixed: Fixed)(using site: Site): Option[Value] =
+    def unknown = Some(unknownValue)
     locally:
         given Fixed = fixed
         val self = selfOf(o)
@@ -414,13 +396,8 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
       if containers.nonEmpty then
         interp.contentsMadeUnknown(cause, containers)
         val target = Value.ReferenceValue(AbstractReference(containers, Set(), false, false))
-        val contents =
-          if AbstractInterpreter.trackOrigins then
-            val c = cause
-            AbstractInterpreter.withOrigin(s"contents made unknown by $c", Seq(c))(topOf(ClassType.Object))
-          else unknownValue
-        write(target, Slot.Elements, contents)
-        write(target, Slot.Values, contents)
+        write(target, Slot.Elements, unknownValue)
+        write(target, Slot.Values, unknownValue)
       r.objects.filter(isBuilder).foreach(writeContent(_, Seq(StringPattern.Top)))
     case _ => ()
 
@@ -529,8 +506,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
   def writeArrayArguments(declaringClass: String, name: String, args: Seq[Value]): Unit =
     val readOnly = readsArrays.get(declaringClass).exists(writing => !writing.contains(name))
     if !readOnly then args.foreach:
-      case Value.ReferenceValue(r) => r.arrays.foreach(a => store.write(a.elements,
-        withOrigin(s"elements of an array passed to library method ${declaringClass.replace('/', '.')}.$name")(topOf(a.arrayType.componentType))))
+      case Value.ReferenceValue(r) => r.arrays.foreach(a => store.write(a.elements, topOf(a.arrayType.componentType)))
       case _ => ()
 
   // System.arraycopy: the destination arrays get the elements of the source arrays
@@ -545,7 +521,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         val dt = d.arrayType.componentType
         val compatible = srcArrays.toSeq.filter(s => s.arrayType.componentType == dt || !s.arrayType.componentType.isBaseType && !dt.isBaseType)
         compatible.flatMap(s => store.read(s.elements).toOption).foreach(e => store.write(d.elements, e))
-        if unknownSrc then store.write(d.elements, withOrigin("elements of an unknown array copied by arraycopy", src.asRef.origins)(topOf(dt)))
+        if unknownSrc then store.write(d.elements, topOf(dt))
       // the copy fails if the arrays are not arrays of compatible types or the ranges are not within the arrays
       val storeChecks = for s <- srcArrays.toSeq.map(_.arrayType.componentType); d <- destArrays.toSeq.map(_.arrayType.componentType) yield
         if s.isBaseType || d.isBaseType then (if s == d then Some(false) else Some(true))
@@ -574,7 +550,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     read(v, slot) match
       case Some(e) => mayThrow(e, exceptions*)
       case None if exceptions.nonEmpty => alternatives(exceptions.map(c => () => throwClass(c)))
-      case None => withOrigin("element of an empty slot")(unknownValue)
+      case None => unknownValue
 
   private def elementOrNull(v: Value, slot: Slot)(using Site): Value =
     read(v, slot).map(e => alternatives(Seq(() => e, () => nullValue))).getOrElse(nullValue)
@@ -1304,7 +1280,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
         if AbstractInterpreter.viewMayBe(o, mth.classFile.thisType)(using project) && mth.classFile.thisType != ClassType.Object &&
             !LibraryResults.readsArguments(mth.classFile.thisType, mth.name, mth.descriptor) then
           args.foreach(makeUnknown(_, s"unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)} on ${o.cls.thisType.toJava}@${sites(o).mkString(",")}"))
-        withOrigin(s"result of unmodeled view method ${sturdy.language.bytecode.generic.MethodModels.key(mth)}")(interp.libraryResultOf(mth.returnType)))
+        interp.libraryResultOf(mth.returnType))
 
   // the operation on a collection or map of the model: the receiver is a single container object (see isContainer)
   private def onContainer(v: Value)(f: AbstractObject => Option[Value]): Option[Value] = v match
@@ -1345,7 +1321,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
           val padded = joinAll(Seq(() => elements, () => interp.defaultValue(at.componentType)))
           interp.makeArrayOfLength(site)(arrayAlloc(site), padded, at, knownLength))
       val unknownCopy = Option.when(o.asRef.unknown || o.asRef.objects.nonEmpty ||
-        (newType.nonEmpty && o.asRef.arrays.nonEmpty && copies.isEmpty))(() => withOrigin("copy of an unknown array", o.asRef.origins)(unknownValue))
+        (newType.nonEmpty && o.asRef.arrays.nonEmpty && copies.isEmpty))(() => unknownValue)
       // an original without objects, arrays, unknown values or null (code that is not reachable): no copy
       if copies.isEmpty && unknownCopy.isEmpty then o
       else
@@ -1668,7 +1644,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     // and the comparator of sorted collections)
     read(selfOf(o), Slot.Elements).foreach(e => others.foreach(compareKey(_, e)))
     others.flatMap(c => read(selfOf(c), Slot.Elements)).foreach(compareKey(o, _))
-    val theirs = joined(others.flatMap(contents) ++ Option.when(other.asRef.unknown)(withOrigin("contents of an unknown object compared by equals", other.asRef.origins)(unknownValue)))
+    val theirs = joined(others.flatMap(contents) ++ Option.when(other.asRef.unknown)(unknownValue))
     for mine <- contents(o); t <- theirs do equalValues(mine, t)
   private def nothing(c: Value): Option[Value] = container(c)(_ => void)
 
@@ -2979,7 +2955,7 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
     val called = r.objects.filter(o => stringPattern(o).isEmpty && directString(o).isEmpty)
     val alts = Option.when(strs.nonEmpty)(() => Value.ReferenceValue(AbstractReference(strs, Set(), false, false))).toSeq ++
       Option.when(direct.nonEmpty)(() => strings(normalized(direct))) ++
-      Option.when(called.nonEmpty || r.unknown)(() => callResult(Value.ReferenceValue(AbstractReference(called, Set(), false, r.unknown, r.origins)),
+      Option.when(called.nonEmpty || r.unknown)(() => callResult(Value.ReferenceValue(AbstractReference(called, Set(), false, r.unknown)),
         ClassType.Object, "toString", "()Ljava/lang/String;", Seq())) ++
       Option.when(r.maybeNull)(() => interp.makeStringObj("null"))
     if alts.isEmpty then unknownOf(ClassType.String) else alternatives(alts)
