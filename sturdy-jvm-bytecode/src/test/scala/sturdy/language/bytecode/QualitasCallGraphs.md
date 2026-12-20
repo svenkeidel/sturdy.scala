@@ -1179,3 +1179,49 @@ map from `buildFieldsGroupMapping`, which fills a map of `HashMap.newHashMap(int
 modeled: its result was a view, whose contents became unknown when the program put entries into it, and the call
 on the unknown key had no targets. `5eaf297` models the sized factories of `HashMap`, `LinkedHashMap`, `WeakHashMap`,
 `HashSet` and `LinkedHashSet`; the recall rises to 0.971 (methods 0.996).
+
+### 2026-12-20 15:05 UTC: all projects after the models of `Lookup.findClass`, native functions and sized factories
+
+Commit `7f7437c` (log4j: `a2f3e32`, see below), context-insensitive, default switches, 3,600 s per project, one
+project at a time, `-Xmx12g -Xss64m`. P and R are of the edges with line numbers; the right half repeats the run of
+2026-12-15 23:49 UTC.
+
+| Project | Status (rounds) | Time (s) | P | R | P methods | R methods | Dec 15: status | time (s) | P | R | P methods | R methods |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| antlr-4.13.2 | Completed (7) | 639 | 0.659 | 0.985 | 0.875 | 0.992 | Timeout (2) | 3,660 | 0.638 | 0.142 | 0.846 | 0.069 |
+| axion-1.0-M2 | Completed (6) | 25 | 0.390 | 0.954 | 0.749 | 0.999 | Completed (6) | 30 | 0.391 | 0.954 | 0.749 | 0.999 |
+| batik-1.19 | Completed (8) | 1,386 | 0.384 | 0.917 | 0.579 | 0.953 | Completed (8) | 1,448 | 0.383 | 0.917 | 0.579 | 0.953 |
+| batik-1.7 | Completed (9) | 1,645 | 0.404 | 0.920 | 0.578 | 0.953 | Completed (12) | 2,616 | 0.404 | 0.920 | 0.578 | 0.953 |
+| checkstyle-14.3.0 | Timeout (1) | 3,602 | 0.363 | 0.092 | 0.559 | 0.311 | Timeout (1) | 3,600 | 0.366 | 0.092 | 0.565 | 0.309 |
+| commons-collections-4.6.0 | Timeout (1) | 3,600 | 0.626 | 0.228 | 0.918 | 0.255 | Timeout (1) | 3,604 | 0.648 | 0.186 | 0.913 | 0.204 |
+| freemind-1.0.1 | Completed (9) | 221 | 0.575 | 0.598 | 0.738 | 0.632 | Completed (9) | 250 | 0.575 | 0.598 | 0.738 | 0.632 |
+| hsqldb-2.0.0 | Completed (9) | 2,387 | 0.459 | 0.976 | 0.721 | 0.994 | Completed (8) | 3,044 | 0.454 | 0.976 | 0.716 | 0.994 |
+| hsqldb-2.7.4 | Timeout (2) | 3,600 | 0.383 | 0.902 | 0.675 | 0.898 | Timeout (1) | 3,600 | 0.400 | 0.866 | 0.697 | 0.865 |
+| htmlunit-5.5.0 | Timeout (1) | 3,600 | 0.381 | 0.318 | 0.491 | 0.282 | Timeout (1) | 3,600 | 0.379 | 0.240 | 0.462 | 0.201 |
+| jasml-0.10 | Completed (3) | 5 | 0.746 | 0.960 | 0.901 | 1.000 | Completed (3) | 5 | 0.740 | 0.960 | 0.901 | 1.000 |
+| javacc-5.0 | Completed (10) | 13 | 0.647 | 0.997 | 0.731 | 1.000 | Completed (10) | 14 | 0.646 | 0.997 | 0.731 | 1.000 |
+| javacc-8.1.0 | Completed (6) | 24 | 0.591 | 0.996 | 0.677 | 1.000 | Completed (6) | 25 | 0.591 | 0.996 | 0.677 | 1.000 |
+| jgrapht-1.5.3 | Timeout (2) | 3,600 | 0.275 | 0.844 | 0.771 | 0.895 | Timeout (1) | 3,600 | 0.399 | 0.796 | 0.803 | 0.864 |
+| log4j-2.26.1 | Timeout (2) | 3,600 | 0.419 | 0.587 | 0.609 | 0.626 | Timeout (52) | 3,600 | 0.389 | 0.684 | 0.583 | 0.686 |
+| lucene-10.4.0 | Completed (9) | 1,316 | 0.109 | 0.971 | 0.209 | 0.996 | Completed (10) | 2,650 | 0.067 | 0.899 | 0.100 | 0.980 |
+| proguard-4.9 | Completed (7) | 657 | 0.540 | 0.998 | 0.643 | 1.000 | Completed (6) | 805 | 0.539 | 0.998 | 0.641 | 1.000 |
+| proguard-7.9.1 | Completed (8) | 1,804 | 0.368 | 0.986 | 0.467 | 0.991 | Completed (11) | 2,032 | 0.388 | 0.984 | 0.498 | 0.990 |
+| xerces-2.10.0 | Completed (7) | 135 | 0.197 | 0.992 | 0.263 | 0.998 | Completed (7) | 135 | 0.197 | 0.992 | 0.263 | 0.998 |
+| xerces-2.12.2 | Completed (7) | 136 | 0.198 | 0.992 | 0.262 | 0.998 | Completed (7) | 129 | 0.198 | 0.992 | 0.262 | 0.998 |
+
+* antlr completes in 639 s (recall 0.142 → 0.985). In the run of 2026-12-15 it timed out in round 2.
+* lucene: the results of the section above (precision 0.067 → 0.109, recall 0.899 → 0.971, half the time).
+* The projects that time out get further: recall of commons-collections 0.186 → 0.228, htmlunit 0.240 → 0.318,
+  hsqldb-2.7.4 0.866 → 0.902 and jgrapht 0.796 → 0.844. jgrapht and hsqldb-2.7.4 reach round 2, which adds edges that
+  later rounds would remove, so their precision falls (jgrapht 0.399 → 0.275); their graphs are not final.
+* proguard-7.9.1 completes with 2,823 more false-positive edges (precision 0.388 → 0.368). They spread over many
+  call sites, mostly the Kotlin metadata (`KotlinMetadataInitializer.convertKmProperty`, `visitAnyProperty`) and
+  `ArrayUtil.hashCode`/`equal`. A guess, not checked: the array elements that `0fa54fe` keeps for the methods of
+  `LibraryResults.keepsArgumentMethods` give calls on elements that were unknown (and had no targets) before.
+* The other completed projects are within 0.01 and mostly faster (batik-1.7 2,616 → 1,645 s, hsqldb-2.0.0
+  3,044 → 2,387 s).
+* log4j crashed after 8 s in this run: `Arrays.copyOf` of an empty reference (no objects, arrays, unknown values or
+  null; code that is not reachable) joined no alternatives. `a2f3e32` gives the empty reference back. The rerun with
+  the fix times out in round 2 (round 1: 265 s, 48,217 edges; round 2 had not finished after 3,335 s, 84,056 edges).
+  The run of 2026-12-15 was in round 52 after an hour with 86,018 edges and had the higher recall (0.684 against
+  0.587). Why round 2 now takes so long is open.
