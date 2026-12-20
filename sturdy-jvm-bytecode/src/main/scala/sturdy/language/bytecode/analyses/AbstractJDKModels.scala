@@ -1346,13 +1346,16 @@ class AbstractJDKModels(interp: AbstractInterpreter.Instance) extends JDKModels[
           interp.makeArrayOfLength(site)(arrayAlloc(site), padded, at, knownLength))
       val unknownCopy = Option.when(o.asRef.unknown || o.asRef.objects.nonEmpty ||
         (newType.nonEmpty && o.asRef.arrays.nonEmpty && copies.isEmpty))(() => withOrigin("copy of an unknown array", o.asRef.origins)(unknownValue))
-      val result = alternatives(copies ++ unknownCopy)
-      val exceptions = Seq(ClassType("java/lang/NegativeArraySizeException")) ++
-        (if ranged then Seq(ClassType.ArrayIndexOutOfBoundsException, IllegalArgumentException) else Seq()) ++
-        (if newType.nonEmpty then Seq(ClassType.ArrayStoreException, ClassType.NullPointerException) else Seq())
-      knownLength match
-        case Some(_) if !ranged => mayThrow(result, exceptions.filterNot(_.fqn == "java/lang/NegativeArraySizeException")*)
-        case _ => mayThrow(result, exceptions*)
+      // an original without objects, arrays, unknown values or null (code that is not reachable): no copy
+      if copies.isEmpty && unknownCopy.isEmpty then o
+      else
+        val result = alternatives(copies ++ unknownCopy)
+        val exceptions = Seq(ClassType("java/lang/NegativeArraySizeException")) ++
+          (if ranged then Seq(ClassType.ArrayIndexOutOfBoundsException, IllegalArgumentException) else Seq()) ++
+          (if newType.nonEmpty then Seq(ClassType.ArrayStoreException, ClassType.NullPointerException) else Seq())
+        knownLength match
+          case Some(_) if !ranged => mayThrow(result, exceptions.filterNot(_.fqn == "java/lang/NegativeArraySizeException")*)
+          case _ => mayThrow(result, exceptions*)
 
   override def arraysCopyOf(original: Value, newLength: Value)(using site: Site, fixed: Fixed): Option[Value] =
     Some(copyOfArray(original, newLength, None, ranged = false))
